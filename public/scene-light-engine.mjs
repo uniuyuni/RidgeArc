@@ -100,9 +100,11 @@ export function shadeColor(rgb,grid,x,y,w,h,hit){
  const g=grid.ambient?grid:{...grid,ambient};
  let energy=ambient;
  if(hit?.kind==='land'&&g.cols&&g.rows&&Number.isFinite(hit.distance)){
-  const u=clamp(x/w*g.cols-.5,0,g.cols-1),v=clamp(y/h*g.rows-.5,0,g.rows-1),a=Math.floor(u),b=Math.floor(v),c=Math.min(a+1,g.cols-1),d=Math.min(b+1,g.rows-1),fx=u-a,fy=v-b;
-  const e00=receiverEnergy(g,b*g.cols+a,hit.distance),e10=receiverEnergy(g,b*g.cols+c,hit.distance),e01=receiverEnergy(g,d*g.cols+a,hit.distance),e11=receiverEnergy(g,d*g.cols+c,hit.distance);
-  energy=ambient.map((_,k)=>(e00[k]*(1-fx)+e10[k]*fx)*(1-fy)+(e01[k]*(1-fx)+e11[k]*fx)*fy);
+  // Flat, bounded receiver cells: never spread a lit sample across an
+  // unknown neighbor via bilinear interpolation. Geometry still determines
+  // the displayed face and its compatible depth.
+  const a=clamp(Math.floor(x/w*g.cols),0,g.cols-1),b=clamp(Math.floor(y/h*g.rows),0,g.rows-1);
+  energy=receiverEnergy(g,b*g.cols+a,hit.distance);
  }
  // Match the sky's fixed exposure and use Lambertian radiance E*rho/pi.
  // The original palette remains an uncalibrated reflectance proxy.

@@ -1,5 +1,5 @@
 import {R,DEG,panoramaY} from './core.mjs';
-import {surfaceColor} from './coast-surface.mjs';
+import {surfaceColor,duplicateWaterSlopes} from './coast-surface.mjs';
 import {shadeColor} from './scene-light-engine.mjs';
 import {textureSize} from './terrain-render-policy.mjs';
 
@@ -24,12 +24,16 @@ export function rayBands(surface,eye){
   if(p.near<p.d&&p.b!==0&&p.hi>lower){
    // Split at logarithmic distance boundaries; neighboring radial samples
    // within the same depth group form one connected display interval.
-   const near=Math.max(2,p.near),far=p.d;
+   const near=Math.max(2,p.near),far=p.d,water=duplicateWaterSlopes(surface,p,eye);
    for(let k=bucket(near);k<=bucket(far);k++){
     const a=Math.max(near,2*1.65**k),b=Math.min(far,2*1.65**(k+1));
     if(b<=a)continue;
     const lo=Math.max(lower,slopeAt(a,p.m,p.b)),hi=Math.min(p.hi,slopeAt(b,p.m,p.b));
-    addInterval(out,'land',Math.sqrt(a*b),lo,hi);
+    let remaining=[[lo,hi]];
+    for(const [u,v] of water){
+     remaining=remaining.flatMap(([l,r])=>v<=l||u>=r?[[l,r]]:[[l,Math.min(r,u)],[Math.max(l,v),r]].filter(([a,b])=>b>a));
+    }
+    for(const [l,r] of remaining)addInterval(out,'land',Math.sqrt(a*b),l,r);
    }
   }
   previous=Math.max(previous,p.hi);
@@ -110,27 +114,23 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    const pts=poly.points.map(([px,s])=>[px,y(s)]);
    if(pts.every(p=>p[1]<0)||pts.every(p=>p[1]>h))continue;
    const k=Number(poly.key.split(':')[1]),d=representative(k);
-   // Geometry and illumination are independent: batch entire depth bands,
-   // then clip a continuous depth-specific illumination raster to their path.
    const rgb=surfaceColor({kind:poly.kind,distance:poly.kind==='water'?600:d},distanceColor);
-   const key=poly.key,group=groups.get(key)??{depth:d,kind:poly.kind,rgb,polygons:[]};
-   group.polygons.push(pts);groups.set(key,group);
+   // One illumination sample per displayed face. Use actual face depth for
+   // receiver compatibility, rather than its logarithmic palette band.
+   const cx=pts.reduce((sum,p)=>sum+p[0],0)/pts.length,cy=pts.reduce((sum,p)=>sum+p[1],0)/pts.length;
+   const color=shadeColor(rgb,shade,cx,cy,w,h,{kind:poly.kind,distance:poly.distance});
+   const key=poly.key,group=groups.get(key)??{depth:d,faces:new Map()};
+   const fill='rgb('+color.join(',')+')',faces=group.faces.get(fill)??[];
+   faces.push(pts);group.faces.set(fill,faces);groups.set(key,group);
   }
   left=right;
  }
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
-  c.fillStyle='rgb('+group.rgb.join(',')+')';c.beginPath();
-  for(const p of group.polygons){c.moveTo(...p[0]);for(let i=1;i<p.length;i++)c.lineTo(...p[i]);c.closePath()}
-  if(!shade||group.kind==='water'){c.fill();continue}
-  // Supersample the interpolated irradiance before tone mapping. Directly
-  // magnifying a tiny 8-bit texture quantizes gradients into visible bands.
-  const cols=shade.cols?Math.max(16,shade.cols*2):1,rows=shade.rows?Math.max(8,shade.rows*2):1,texture=document.createElement('canvas');texture.width=cols;texture.height=rows;
-  const tc=texture.getContext('2d'),image=tc.createImageData(cols,rows),hit={kind:'land',distance:group.depth};
-  for(let iy=0;iy<rows;iy++)for(let ix=0;ix<cols;ix++){
-   const color=shadeColor(group.rgb,shade,(ix+.5)*w/cols,(iy+.5)*h/rows,w,h,hit);
-   image.data.set([...color,255],(iy*cols+ix)*4);
+  for(const [fill,faces] of group.faces){
+   c.fillStyle=fill;c.beginPath();
+   for(const p of faces){c.moveTo(...p[0]);for(let i=1;i<p.length;i++)c.lineTo(...p[i]);c.closePath()}
+   c.fill();
   }
-  tc.putImageData(image,0,0);c.save();c.clip();c.imageSmoothingEnabled=true;c.drawImage(texture,0,0,w,h);c.restore();
  }
  return canvas;
 }
