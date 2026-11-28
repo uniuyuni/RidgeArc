@@ -1,0 +1,49 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RidgeArc Terrain Lab</title><style>
+*{box-sizing:border-box}body{margin:0;background:#18242d;color:#e4e9ed;font:14px system-ui,sans-serif}header{padding:14px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}strong{font-size:19px}a{color:#a9cde4}main{padding:0 16px 16px}canvas{width:100%;height:min(65vh,620px);display:block;background:#7da3bd;touch-action:none;border-radius:4px}.controls{display:flex;flex-wrap:wrap;gap:10px 20px;margin:12px 0}label{display:flex;align-items:center;gap:6px}input{width:120px}output{min-width:48px;font-variant-numeric:tabular-nums}#status,#stats{line-height:1.7}#stats{white-space:pre-wrap;color:#b4c4ce}small{color:#b4c4ce}button{background:#344955;color:white;border:1px solid #6b7d88;padding:5px 10px;border-radius:4px}
+</style><body><header><strong>RidgeArc · Terrain Lab</strong><span>01 / Native mesh</span><a href="../field/">FIELD</a></header><main>
+<div id="status" role="status">地形読み込み準備中</div><canvas id="terrain" aria-label="高精細地形メッシュ"></canvas>
+<div class="controls"><label>方位 <input id="az" type="range" min="0" max="360" step=".1" value="113.4"><output id="azOut"></output></label>
+<label>仰角 <input id="pitch" type="range" min="-30" max="30" step=".1" value="0.4"><output id="pitchOut"></output></label>
+<label>画角 <input id="fov" type="range" min="5" max="100" step=".1" value="9"><output id="fovOut"></output></label>
+<label>地上高 <input id="height" type="range" min=".2" max="30" step=".1" value="1.6"><output id="heightOut"></output></label><button id="reset">初期構図</button></div>
+<div id="stats"></div><small>雨晴海岸固定視点。地理院DEMの画素中心から直接三角形を生成。遠景・太陽・陰影は未実装。欠損は面を作らず、水面は地図由来の暫定0m。粗いDEMの補完値は新しい1m情報ではない。透視投影（FIELDの円筒投影とは異なる）。</small>
+</main><script type="module">
+import {createMeshRenderer} from '../terrain-lab-gl.mjs';
+const $=id=>document.getElementById(id),canvas=$('terrain'),fixture=new URLSearchParams(location.search).has('fixture');
+const defaults={az:113.4,pitch:.4,fov:9,height:1.6};
+let renderer,ground=null,ready=false,frame=0;
+function draw(){
+ frame=0;const dpr=Math.min(devicePixelRatio||1,1.5),w=Math.max(1,Math.round(canvas.clientWidth*dpr)),h=Math.max(1,Math.round(canvas.clientHeight*dpr));
+ if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
+ const view={};for(const k of Object.keys(defaults)){view[k]=Number($(k).value);$(k+'Out').value=view[k].toFixed(1)+(k==='height'?'m':'°')}
+ if(renderer){const t=performance.now();renderer.draw({...view,eye:(ground??0)+view.height});canvas.dataset.submitMs=(performance.now()-t).toFixed(2)}
+}
+function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
+for(const k of Object.keys(defaults))$(k).oninput=schedule;
+$('reset').onclick=()=>{for(const [k,v] of Object.entries(defaults))$(k).value=v;schedule()};
+new ResizeObserver(schedule).observe(canvas);
+let drag=null;
+canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY,+$('az').value,+$('pitch').value];canvas.setPointerCapture(e.pointerId)};
+canvas.onpointermove=e=>{if(!drag)return;const scale=+$('fov').value/canvas.clientWidth;$('az').value=((drag[2]-(e.clientX-drag[0])*scale)%360+360)%360;$('pitch').value=Math.max(-30,Math.min(30,drag[3]+(e.clientY-drag[1])*scale));schedule()};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
+canvas.addEventListener('wheel',e=>{e.preventDefault();$('fov').value=Math.max(5,Math.min(100,+$('fov').value*Math.exp(e.deltaY*.002)));schedule()},{passive:false});
+try{
+ renderer=createMeshRenderer(canvas);schedule();
+ const worker=new Worker('../terrain-lab-worker.mjs',{type:'module'});
+ worker.onerror=e=>{$('status').textContent='Worker エラー：'+e.message};
+ worker.onmessage=({data:m})=>{
+  if(m.type==='progress'){$('status').textContent='取得 '+m.source+' '+m.done+'/'+m.total;return}
+  if(m.type==='error'){$('status').textContent='取得失敗：'+m.message;return}
+  try{
+   if(m.ground===null)throw Error('視点の標高が欠損しています');
+   ground=m.ground;renderer.upload(m);ready=true;
+   const labels=['欠損','DEM1A','DEM5A','DEM5B','DEM5C','DEM10','推定水面'];
+   $('status').textContent=(fixture?'合成検証':'実DEM')+' · '+m.region.size+'×'+m.region.size+' 頂点格子 · '+(m.indices.length/3).toLocaleString()+' 三角形';
+   $('stats').textContent='地表 '+ground.toFixed(2)+'m / 取得・構築 '+(m.buildMs/1000).toFixed(2)+'秒 / GPU入力 '+((m.positions.byteLength+m.materials.byteLength+m.indices.byteLength)/1048576).toFixed(1)+' MiB\n'+m.counts.map((v,i)=>labels[i]+': '+v.toLocaleString()).join('  |  ');
+   canvas.dataset.ready='true';canvas.dataset.triangles=String(m.indices.length/3);schedule();
+  }catch(e){$('status').textContent='描画失敗：'+e.message}
+  worker.terminate();
+ };
+ worker.postMessage({fixture});
+}catch(e){$('status').textContent=e.message}
+</script></body></html>
