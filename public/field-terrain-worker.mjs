@@ -1,7 +1,7 @@
 import {getTile} from './terrain-store.mjs';
 import {refineRidges,mergeRaySamples} from './adaptive-terrain.mjs';
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
-import {isWaterPixel,waterRanges} from './coast-surface.mjs';
+import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
@@ -63,7 +63,7 @@ async function resolveWater(rays,ground,distances,isCurrent,requests){
  const empty=()=>rays.map(()=>[]);
  if(ground.h>10||ground.h< -5)return empty();
  const candidates=[];
- for(const row of rays)for(const p of row)if(p.d<=8000&&(p.h==null||Math.abs(p.h)<=.25))candidates.push(p);
+ for(const row of rays)for(const p of row)if(p.d<=8000&&(p.h==null||Math.abs(p.h)<=SEA_LEVEL_TOLERANCE))candidates.push(p);
  const keys=[...new Set(candidates.map(p=>'pale/'+tilePixel(p.lat,p.lon,14).key))],loaded=new Map(),total=keys.length;
  let done=0;await Promise.all(Array.from({length:6},async()=>{
   while(keys.length&&isCurrent()){
@@ -74,7 +74,7 @@ async function resolveWater(rays,ground,distances,isCurrent,requests){
  if(!isCurrent())return empty();
  for(const p of candidates){
   const q=tilePixel(p.lat,p.lon,14);
-  p.water=isWaterPixel(loaded.get('pale/'+q.key),q.i);
+  p.water=isMappedWaterPixel(loaded.get('pale/'+q.key),q.i);
  }
  return rays.map(row=>waterRanges(distances,row.map(p=>p.water===true)));
 }

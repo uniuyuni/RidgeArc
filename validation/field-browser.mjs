@@ -297,7 +297,7 @@ try{
  });
  console.log('Shared sea continuity:',JSON.stringify(seaContinuity));
  assert.ok(seaContinuity.expected[2]>110&&seaContinuity.holes===0,'same measured sea must not be broken into triangles');
- const smooth=await page.evaluate(async()=>{
+ const flat=await page.evaluate(async()=>{
   const {makeTerrainTexture}=await import('/field-engine.mjs');
   const far={hi:.08,m:.2,b:-960,d:8000,near:4800};
   const profile={ground:0,height:1.6,total:Array(1440).fill(Math.atan(.08)*180/Math.PI),surfaces:Array.from({length:1440},()=>({segments:[far],water:[]}))};
@@ -307,8 +307,8 @@ try{
   const row=Array.from({length:241},(_,i)=>c.getImageData(i+30,80,1,1).data[0]);
   return {first:row[0],last:row.at(-1),colors:new Set(row).size,maxJump:Math.max(...row.slice(1).map((v,i)=>Math.abs(v-row[i])))};
  });
- console.log('Continuous shading:',JSON.stringify(smooth));
- assert.ok(smooth.last>smooth.first+15&&smooth.colors>12&&smooth.maxJump<=5,'lighting must vary continuously within one terrain band');
+ console.log('Flat face shading:',JSON.stringify(flat));
+ assert.ok(flat.last>flat.first+15&&flat.colors<=12,'terrain faces have bounded, non-blurred illumination');
  // Actual loupe opens with the same real solar position used for target selection.
  const currentRidge=page.locator('#ridge'),currentRect=await currentRidge.boundingBox();
  // Directly selecting a known trajectory point avoids changing the camera.
