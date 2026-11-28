@@ -47,7 +47,7 @@ export function createMeshRenderer(canvas){
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
-  gl.uniform2f(locations.scale,f,f*w/h);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
+  gl.uniform2f(locations.scale,f,f*w/h);if(count>0)gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
  }
  return {upload,draw,gl};
 }

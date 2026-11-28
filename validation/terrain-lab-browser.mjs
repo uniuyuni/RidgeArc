@@ -15,7 +15,9 @@ try{
  browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
  const page=await browser.newPage({viewport:{width:1100,height:760}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto('http://127.0.0.1:'+server.address().port+'/terrain-lab/?fixture');
- await page.waitForSelector('#terrain[data-ready=true]',{timeout:20000});
+ try{await page.waitForSelector('#terrain[data-ready=true]',{timeout:20000})}
+ catch(e){console.error('Terrain Lab status:',await page.locator('#status').textContent(),errors);throw e}
+ console.log('Terrain Lab status:',await page.locator('#status').textContent());
  assert.equal(await page.locator('#terrain').getAttribute('data-triangles'),String(256*256*2));
  const result=await page.evaluate(async()=>{
   const {createMeshRenderer}=await import('/terrain-lab-gl.mjs');
@@ -23,6 +25,7 @@ try{
   const positions=new Float32Array([-5,100,-5,5,100,-5,0,100,5,-.5,10,-.5,.5,10,-.5,0,10,.5]);
   const material=new Uint8Array(6);
   const view={az:0,pitch:0,fov:30,eye:0},read=()=>{const p=new Uint8Array(4);r.gl.readPixels(50,50,1,1,r.gl.RGBA,r.gl.UNSIGNED_BYTE,p);return [...p]};
+  r.draw(view);assert.equal(r.gl.getError(),r.gl.NO_ERROR,'empty initial frame must not set GL error');
   r.upload({positions,materials:material,indices:new Uint32Array([0,1,2])});r.draw(view);const far=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5])});r.draw(view);const near=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5,0,1,2])});r.draw(view);const both=read();
