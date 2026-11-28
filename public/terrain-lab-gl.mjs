@@ -61,7 +61,7 @@ uniform vec2 scale;
 uniform sampler2D fineMask,coarseMask;
 uniform vec4 fineRect,coarseRect;
 uniform vec2 factors;
-uniform bool diagnostic,landscape;
+uniform bool diagnostic,landscape,fillBackground;
 out vec4 color;
 float lookupMask(sampler2D m,vec4 rect,float factor,vec2 delta){
  vec2 uv=(rect.xy+factor*delta)/rect.zw;
@@ -74,6 +74,10 @@ void main(){
  float h=eye.z;if(h<=0.||ray.z>=0.)discard;
  float b=(R+h)*ray.z,c=h*(2.*R+h),disc=b*b-c;if(disc<0.)discard;
  float d=c/(-b+sqrt(disc));vec3 p=eye+d*ray;
+ float z=dot(p-eye,forward);if(z<.25||z>120000.)discard;
+ // Display-only completion of unmeasured pixels below the sea horizon.
+ // The depth test admits only untouched background; no inferred depth is written.
+ if(fillBackground){gl_FragDepth=1.;color=vec4((landscape?vec3(91.,126.,151.):vec3(82.,109.,132.))/255.,1.);return;}
  // Exact spherical ENU to geographic offsets, then local Mercator.
  const float lat0=0.64257228565315; // observer latitude replaced below
  float cs=cos(lat0),sn=sin(lat0);
@@ -91,7 +95,6 @@ void main(){
  // Inferred gaps must additionally agree with the coarse map.
  bool wet=fine>.9||(fine>.4&&coarse>.9)||(fine<.001&&coarse>.9);
  if(!wet)discard;
- float z=dot(p-eye,forward);if(z<.25||z>120000.)discard;
  gl_FragDepth=log2(1.+z)/log2(120001.);
  if(diagnostic){float q=floor(clamp(z/120000.,0.,1.)*16777215.+.5);color=vec4(floor(q/65536.),floor(mod(q,65536.)/256.),mod(q,256.),255.)/255.;return;}
  color=vec4((landscape?vec3(91.,126.,151.):vec3(82.,109.,132.))/255.,1.);
@@ -104,7 +107,7 @@ export function createMeshRenderer(canvas){
  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
  const seaProgram=gl.createProgram();gl.attachShader(seaProgram,shader(gl.VERTEX_SHADER,seaVS));gl.attachShader(seaProgram,shader(gl.FRAGMENT_SHADER,seaFS));gl.linkProgram(seaProgram);
  if(!gl.getProgramParameter(seaProgram,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(seaProgram));
- const seaVAO=gl.createVertexArray(),seaLocations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','fineMask','coarseMask','fineRect','coarseRect','factors'].map(n=>[n,gl.getUniformLocation(seaProgram,n)]));
+ const seaVAO=gl.createVertexArray(),seaLocations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','fineMask','coarseMask','fineRect','coarseRect','factors','fillBackground'].map(n=>[n,gl.getUniformLocation(seaProgram,n)]));
  let seaMasks=null;
  function setSeaMasks(fine,coarse){
   if(seaMasks)for(const m of seaMasks)gl.deleteTexture(m.tex);
@@ -118,12 +121,12 @@ export function createMeshRenderer(canvas){
   });
   if(gl.getError()!==gl.NO_ERROR)throw Error('水域マスクのGPU転送失敗');
  }
- function drawSea(eye,a,c,s,f,w,h,style,diagnostic){
+ function drawSea(eye,a,c,s,f,w,h,style,diagnostic,fill=false){
   if(!seaMasks)return;
   const l=seaLocations;gl.useProgram(seaProgram);gl.bindVertexArray(seaVAO);
   gl.uniform3f(l.eye,0,0,eye);gl.uniform3f(l.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(l.up,-Math.sin(a)*s,-Math.cos(a)*s,c);gl.uniform3f(l.forward,Math.sin(a)*c,Math.cos(a)*c,s);
-  gl.uniform2f(l.scale,f,f*w/h);gl.uniform1i(l.diagnostic,diagnostic?1:0);gl.uniform1i(l.landscape,style==='distance'?0:1);
+  gl.uniform2f(l.scale,f,f*w/h);gl.uniform1i(l.diagnostic,diagnostic?1:0);gl.uniform1i(l.landscape,style==='distance'?0:1);gl.uniform1i(l.fillBackground,fill?1:0);
   for(let i=0;i<2;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,seaMasks[i].tex)}
   gl.uniform1i(l.fineMask,0);gl.uniform1i(l.coarseMask,1);gl.uniform4fv(l.fineRect,seaMasks[0].rect);gl.uniform4fv(l.coarseRect,seaMasks[1].rect);gl.uniform2f(l.factors,seaMasks[0].factor,seaMasks[1].factor);
   gl.drawArrays(gl.TRIANGLES,0,3);gl.activeTexture(gl.TEXTURE0);
@@ -160,7 +163,7 @@ export function createMeshRenderer(canvas){
   gl.bindFramebuffer(gl.FRAMEBUFFER,diagnostic?depthTarget(w,h).fb:null);
   if(diagnostic)gl.disable(gl.DITHER);else gl.enable(gl.DITHER);
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  if(seaMode==='analytic')drawSea(eye,a,c,s,f,w,h,style,diagnostic);
+  if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic);
   gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'?0:1);gl.uniform1f(locations.shadeStrength,style==='natural'?.45:style==='soft'?.2:1);
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
@@ -171,6 +174,12 @@ export function createMeshRenderer(canvas){
    if(mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')continue;
    const refined=mode==='detail'&&m.refined,level=(refined?m.refinedLevels:m.levels)[meshStep],count=level?.count??(refined?m.refinedCount:m.count);
    if(!count)continue;gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,level?.index??(refined?m.refined:m.index));gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);triangles+=count/3;
+  }
+  // The continuous preview never overwrites any terrain, even terrain
+  // geometrically behind an inferred sea hit. Do not fabricate diagnostic depth.
+  if(seaMode==='continuous'&&!diagnostic&&seaMasks){
+   gl.depthFunc(gl.EQUAL);gl.depthMask(false);
+   try{drawSea(eye,a,c,s,f,w,h,style,false,true)}finally{gl.depthMask(true);gl.depthFunc(gl.LESS)}
   }
   return triangles;
  }
