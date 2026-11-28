@@ -17,9 +17,14 @@ const fs=`#version 300 es
 precision highp float;
 in vec3 world;in float water;in float depthZ;
 uniform vec3 eye;
+uniform bool diagnostic;
 out vec4 color;
 void main(){
  gl_FragDepth=log2(1.+max(0.,depthZ))/log2(120001.);
+ if(diagnostic){
+  float q=floor(clamp(depthZ/120000.,0.,1.)*16777215.+.5);
+  color=vec4(floor(q/65536.),floor(mod(q,65536.)/256.),mod(q,256.),255.)/255.;return;
+ }
  float d=length(world-eye);
  float t=clamp(log(1.+d/30.)/log(1.+70000./30.),0.,1.);
  vec3 land=vec3(25.,43.,56.)+vec3(107.,108.,112.)*t+vec3(26.,19.,-10.)*exp(-d/250.);
@@ -44,11 +49,24 @@ export function createMeshRenderer(canvas){
   if(gl.getError()!==gl.NO_ERROR)throw Error('地形メッシュのGPU転送失敗');
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale'].map(n=>[n,gl.getUniformLocation(program,n)]));
- function draw({az,pitch,fov,eye,mode='detail'}){
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ let target=null;
+ function depthTarget(w,h){
+  if(target&&target.w===w&&target.h===h)return target;
+  if(target){gl.deleteFramebuffer(target.fb);gl.deleteTexture(target.tex);gl.deleteRenderbuffer(target.depth)}
+  const fb=gl.createFramebuffer(),tex=gl.createTexture(),depth=gl.createRenderbuffer();
+  gl.bindTexture(gl.TEXTURE_2D,tex);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindRenderbuffer(gl.RENDERBUFFER,depth);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);target=null;throw Error('稜線診断バッファの初期化失敗')}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);return target={fb,tex,depth,w,h};
+ }
+ function draw({az,pitch,fov,eye,mode='detail'},diagnostic=false){
   const w=canvas.width,h=canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
-  gl.viewport(0,0,w,h);gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(program);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,diagnostic?depthTarget(w,h).fb:null);
+  if(diagnostic)gl.disable(gl.DITHER);else gl.enable(gl.DITHER);
+  gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
@@ -59,5 +77,10 @@ export function createMeshRenderer(canvas){
    if(!count)continue;gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,refined?m.refined:m.index);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
   }
  }
- return {upload,draw,gl};
+ function readDepth(view){
+  const w=canvas.width,h=canvas.height,rgba=new Uint8Array(w*h*4);
+  try{draw(view,true);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,rgba);if(gl.getError()!==gl.NO_ERROR)throw Error('稜線診断の読み出し失敗');return {rgba,w,h}}
+  finally{gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.enable(gl.DITHER)}
+ }
+ return {upload,draw,readDepth,gl};
 }

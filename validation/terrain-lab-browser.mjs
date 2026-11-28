@@ -29,10 +29,15 @@ try{
   r.upload({positions,materials:material,indices:new Uint32Array([0,1,2])});r.draw(view);const far=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5])});r.draw(view);const near=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5])});r.upload({positions,materials:material,indices:new Uint32Array([0,1,2]),refinedIndices:new Uint32Array(0)},'far','base');r.draw({...view,mode:'base'});const both=read();r.draw({...view,mode:'near'});const nearOnly=read();
-  return {far,near,both,nearOnly,initialError};
+  const {extractRidges,depthAt}=await import('/terrain-lab-ridge.mjs');
+  // Far upper rectangle and nearer lower rectangle overlap: visible second ridge.
+  const p=new Float32Array([-5000,60000,-5000,5000,60000,-5000,-5000,60000,5000,5000,60000,5000,-2000,30000,-3000,2000,30000,-3000,-2000,30000,0,2000,30000,0]);
+  r.upload({positions:p,materials:new Uint8Array(8),indices:new Uint32Array([0,1,2,1,3,2,4,5,6,5,7,6])});
+  const d=r.readDepth({...view,mode:'near'}),lines=extractRidges(d.rgba,d.w,d.h);
+  return {far,near,both,nearOnly,initialError,skyline:lines.skyline[50],edges:lines.edges.filter(e=>e.x===50),upper:depthAt(d.rgba,100,100,50,40),lower:depthAt(d.rgba,100,100,50,55)};
  });
- assert.equal(result.initialError,0,'empty initial frame must not set GL error');assert.notDeepEqual(result.far,result.near);assert.deepEqual(result.both,result.near);assert.deepEqual(result.nearOnly,result.near);
+ assert.equal(result.initialError,0,'empty initial frame must not set GL error');assert.notDeepEqual(result.far,result.near);assert.deepEqual(result.both,result.near);assert.deepEqual(result.nearOnly,result.near);assert.ok(result.skyline>0&&result.skyline<50);assert.ok(result.edges.some(e=>e.far>59000&&e.near<31000));assert.ok(Math.abs(result.upper-60000)<1&&Math.abs(result.lower-30000)<1);
  await page.locator('#height').fill('10');await page.locator('#height').dispatchEvent('input');
  await page.waitForFunction(()=>document.querySelector('#heightOut').value==='10.0m');
- assert.deepEqual(errors,[]);console.log('Terrain Lab native mesh browser and depth test',result);
+ await page.waitForSelector('#ridgeOverlay[data-ready=true]',{state:'attached',timeout:20000});await page.locator('#ridgeMode').selectOption('off');await page.waitForFunction(()=>!document.querySelector('#ridgeOverlay').dataset.ready);assert.deepEqual(errors,[]);console.log('Terrain Lab native mesh browser and depth test',result);
 }finally{await browser?.close();await new Promise(r=>server.close(r))}
