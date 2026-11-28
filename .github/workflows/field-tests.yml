@@ -26,6 +26,7 @@ jobs:
           node-version: '22'
       - run: npm install --no-save --no-package-lock playwright@1.56.1 leaflet@1.9.4 pngjs@7.0.0
       - run: node validation/field-browser.mjs
+      - run: node validation/terrain-lab-browser.mjs
   live-dem:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
