@@ -25,13 +25,13 @@ try{
   const positions=new Float32Array([-5,100,-5,5,100,-5,0,100,5,-.5,10,-.5,.5,10,-.5,0,10,.5]);
   const material=new Uint8Array(6);
   const view={az:0,pitch:0,fov:30,eye:0},read=()=>{const p=new Uint8Array(4);r.gl.readPixels(50,50,1,1,r.gl.RGBA,r.gl.UNSIGNED_BYTE,p);return [...p]};
-  r.draw(view);assert.equal(r.gl.getError(),r.gl.NO_ERROR,'empty initial frame must not set GL error');
+  r.draw(view);const initialError=r.gl.getError();
   r.upload({positions,materials:material,indices:new Uint32Array([0,1,2])});r.draw(view);const far=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5])});r.draw(view);const near=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5,0,1,2])});r.draw(view);const both=read();
-  return {far,near,both};
+  return {far,near,both,initialError};
  });
- assert.notDeepEqual(result.far,result.near);assert.deepEqual(result.both,result.near);
+ assert.equal(result.initialError,0,'empty initial frame must not set GL error');assert.notDeepEqual(result.far,result.near);assert.deepEqual(result.both,result.near);
  await page.locator('#height').fill('10');await page.locator('#height').dispatchEvent('input');
  await page.waitForFunction(()=>document.querySelector('#heightOut').value==='10.0m');
  assert.deepEqual(errors,[]);console.log('Terrain Lab native mesh browser and depth test',result);
