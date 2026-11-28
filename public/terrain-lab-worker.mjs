@@ -1,5 +1,5 @@
 import {region,loadGrid,buildMesh,fixtureGrid,triangleIndices} from './terrain-lab-mesh.mjs';
-import {farRegions,loadNative,ridgeCandidates,coverageForDetail,farMesh,outsideRegions} from './terrain-lab-far.mjs';
+import {farRegions,loadNative,classifyNativeWater,ridgeCandidates,coverageForDetail,farMesh,outsideRegions} from './terrain-lab-far.mjs';
 import {getTile} from './terrain-store.mjs';
 function send(mesh,layer,key,extra={}){
  postMessage({type:'mesh',layer,key,...mesh,...extra},[mesh.positions.buffer,mesh.materials.buffer,mesh.indices.buffer]);
@@ -12,7 +12,7 @@ self.onmessage=async({data})=>{
   if(data.fixture||data.nearOnly){postMessage({type:'done'});return}
   const patches=[],regions=farRegions(),start=performance.now();
   for(let i=0;i<regions.length;i++){
-   const q=regions[i],grid=await loadNative(q,getTile);
+   const q=regions[i],grid=await classifyNativeWater(q,await loadNative(q,getTile),getTile);
    if(grid.heights.some(Number.isFinite)){
     const m=farMesh(q,grid,[r]);patches.push({r:q,grid,mesh:m,region:q,positions:m.positions,valid:grid.sources});
    }

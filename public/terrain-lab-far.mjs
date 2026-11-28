@@ -1,5 +1,6 @@
 import {DEG} from './core.mjs';
 import {decodeElevation} from './core.mjs';
+import {isMappedWaterPixel,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {pixelXY,pixelLatLon,OBSERVER,buildMesh,region} from './terrain-lab-mesh.mjs';
 // Fixed southeast research sector, not a global LOD engine. z12 patches
 // share a full row/column at the same native sample coordinates.
@@ -29,6 +30,23 @@ export async function loadNative(r,fetchTile){
 }
 // Select high angular elevations by 1-degree bins in the visible mountain
 // sector. The coarse skyline is only a candidate, not a certified bound.
+export async function classifyNativeWater(r,g,fetchTile){
+ const n=r.size,jobs=new Map();
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const i=y*n+x,h=g.heights[i];
+  if(Number.isFinite(h)&&Math.abs(h)>SEA_LEVEL_TOLERANCE)continue;
+  const px=r.x+x,py=r.y+y,key='pale/'+r.z+'/'+Math.floor(px/256)+'/'+Math.floor(py/256);
+  let a=jobs.get(key);if(!a){a=[];jobs.set(key,a)}
+  a.push(i,((py%256)*256+px%256)*4);
+ }
+ await Promise.all([...jobs].map(async([key,items])=>{
+  const a=await fetchTile(key);if(!a)return;
+  for(let j=0;j<items.length;j+=2)if(isMappedWaterPixel(a,items[j+1])){
+   g.heights[items[j]]=0;g.sources[items[j]]=6;
+  }
+ }));
+ return g;
+}
 export function ridgeCandidates(patches,eye=2){
  const peaks=new Map();
  for(const {region:r,positions,materials,counts,indices,valid} of patches){

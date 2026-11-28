@@ -45,3 +45,12 @@ test('ridge candidates retain high angular peaks and ignore missing samples',()=
  const r={x:923000,y:409000,size:2,z:12},positions=new Float32Array([40000,-20000,2000,40000,-20000,4000,40000,-20000,9000,0,0,0]),valid=new Uint8Array([1,1,0,0]);
  const p=ridgeCandidates([{region:r,positions,valid}],2);assert.equal(p.length,1);assert.equal(p[0].z,14);
 });
+
+import {classifyNativeWater} from '../public/terrain-lab-far.mjs';
+test('mapped water resolves missing and near-zero DEM, preserves land and unknown',async()=>{
+ const rgba=new Uint8ClampedArray(256*256*4);
+ for(const i of [0,1,2])rgba.set([190,210,255,255],i*4);
+ const r={x:0,y:0,size:3,z:12},g={heights:new Float32Array([NaN,.12,4,NaN,2,3,4,5,6]),sources:new Uint8Array([0,5,5,0,5,5,5,5,5])};
+ await classifyNativeWater(r,g,async()=>rgba);
+ assert.equal(g.heights[0],0);assert.equal(g.heights[1],0);assert.equal(g.sources[0],6);assert.equal(g.sources[1],6);assert.equal(g.heights[2],4);assert.ok(Number.isNaN(g.heights[3]));
+});
