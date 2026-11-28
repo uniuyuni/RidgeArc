@@ -1,5 +1,5 @@
 import {DEG,R,decodeElevation} from './core.mjs';
-import {isWaterPixel} from './coast-surface.mjs';
+import {isMappedWaterPixel,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 export const OBSERVER={lat:36.81668,lon:137.03949},SUBJECT={lat:36.81457,lon:137.04533};
 export const Z=17,SIZE=1025;
 export function pixelXY(lat,lon,z=Z){
@@ -34,7 +34,7 @@ export async function loadGrid(r,fetchTile,progress=()=>{}){
     const [key,items]=queue.pop(),a=await fetchTile(key);
     if(a)for(let j=0;j<items.length;j+=2){
      const i=items[j],p=items[j+1];
-     if(code===6){if(isWaterPixel(a,p)){if(!Number.isFinite(heights[i])){heights[i]=0;sources[i]=6}}}
+     if(code===6){if(isMappedWaterPixel(a,p)){heights[i]=0;sources[i]=6}}
      else {const h=decodeElevation(a[p],a[p+1],a[p+2]);if(h!==null){heights[i]=h;sources[i]=code}}
     }
     progress(id,++done,total);

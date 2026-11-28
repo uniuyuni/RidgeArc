@@ -1,12 +1,12 @@
 <!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RidgeArc Terrain Lab</title><style>
 *{box-sizing:border-box}body{margin:0;background:#18242d;color:#e4e9ed;font:14px system-ui,sans-serif}header{padding:14px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}strong{font-size:19px}a{color:#a9cde4}main{padding:0 16px 16px} .scene{position:relative}#ridgeOverlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;background:transparent}canvas{width:100%;height:min(65vh,620px);display:block;background:#7da3bd;touch-action:none;border-radius:4px}.controls{display:flex;flex-wrap:wrap;gap:10px 20px;margin:12px 0}label{display:flex;align-items:center;gap:6px}input{width:120px}output{min-width:48px;font-variant-numeric:tabular-nums}#status,#stats{line-height:1.7}#stats{white-space:pre-wrap;color:#b4c4ce}small{color:#b4c4ce}button{background:#344955;color:white;border:1px solid #6b7d88;padding:5px 10px;border-radius:4px}
-</style><body><header><strong>RidgeArc · Terrain Lab</strong><span>03.1 / Fine ridge diagnostic</span><a href="../field/">FIELD</a></header><main>
+</style><body><header><strong>RidgeArc · Terrain Lab</strong><span>04 / Landscape shading</span><a href="../field/">FIELD</a></header><main>
 <div id="status" role="status">地形読み込み準備中</div><div class="scene"><canvas id="terrain" aria-label="高精細地形メッシュ"></canvas><canvas id="ridgeOverlay" aria-hidden="true"></canvas></div>
 <div class="controls"><label>方位 <input id="az" type="range" min="0" max="360" step=".1" value="113.4"><output id="azOut"></output></label>
 <label>仰角 <input id="pitch" type="range" min="-30" max="30" step=".1" value="0.4"><output id="pitchOut"></output></label>
 <label>画角 <input id="fov" type="range" min="5" max="100" step=".1" value="9"><output id="fovOut"></output></label>
-<label>地上高 <input id="height" type="range" min=".2" max="30" step=".1" value="1.6"><output id="heightOut"></output></label><button id="reset">初期構図</button><label>地形 <select id="mode"><option value="detail">近景＋広域＋稜線詳細</option><option value="base">近景＋広域</option><option value="near">近景のみ</option></select></label><label>稜線 <select id="ridgeMode"><option value="sensitive">外形＋遠景詳細境界</option><option value="double">外形＋強い奥行き境界</option><option value="distance">距離色（5km刻み）＋境界</option><option value="skyline">外形のみ</option><option value="off">なし</option></select></label></div>
-<div id="ridgeStats"><small>黒：外形　橙：強い深度差　黄：遠景の小さな深度差</small></div><div id="stats"></div><div id="farStats"></div><small>雨晴海岸固定視点。地理院DEMの画素中心から直接三角形を生成。遠景は南東側の広域DEM z12と稜線候補z14。境界の完全な接続・太陽・陰影は未実装。欠損は面を作らず、水面は地図由来の暫定0m。粗いDEMの補完値は新しい1m情報ではない。透視投影（FIELDの円筒投影とは異なる）。</small>
+<label>地上高 <input id="height" type="range" min=".2" max="30" step=".1" value="1.6"><output id="heightOut"></output></label><button id="reset">初期構図</button><label>地形 <select id="mode"><option value="detail">近景＋広域＋稜線詳細</option><option value="base">近景＋広域</option><option value="near">近景のみ</option></select></label><label>色・陰影 <select id="style"><option value="landscape">簡易風景</option><option value="distance">従来の距離色</option></select></label><label>稜線 <select id="ridgeMode"><option value="sensitive">外形＋遠景詳細境界</option><option value="double">外形＋強い奥行き境界</option><option value="distance">距離色（5km刻み）＋境界</option><option value="skyline">外形のみ</option><option value="off" selected>なし</option></select></label></div>
+<div id="ridgeStats"><small>黒：外形　橙：強い深度差　黄：遠景の小さな深度差</small></div><div id="stats"></div><div id="farStats"></div><small>雨晴海岸固定視点。地理院DEMの画素中心から直接三角形を生成。遠景は南東側の広域DEM z12と稜線候補z14。固定方向の簡易面陰影（実際の日照ではない）。境界の完全な接続・太陽の日照影は未実装。欠損は面を作らず、水面は地図由来の暫定0m。粗いDEMの補完値は新しい1m情報ではない。透視投影（FIELDの円筒投影とは異なる）。</small>
 </main><script type="module">
 import {createMeshRenderer} from '../terrain-lab-gl.mjs';
 import {paintRidges} from '../terrain-lab-ridge.mjs';
@@ -17,7 +17,7 @@ function draw(){
  frame=0;const dpr=Math.min(devicePixelRatio||1,1.5),w=Math.max(1,Math.round(canvas.clientWidth*dpr)),h=Math.max(1,Math.round(canvas.clientHeight*dpr));
  if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
  const view={};for(const k of Object.keys(defaults)){view[k]=Number($(k).value);$(k+'Out').value=view[k].toFixed(1)+(k==='height'?'m':'°')}
- if(renderer){const t=performance.now(),v={...view,eye:(ground??0)+view.height,mode:$('mode').value};renderer.draw(v);canvas.dataset.submitMs=(performance.now()-t).toFixed(2);
+ if(renderer){const t=performance.now(),v={...view,eye:(ground??0)+view.height,mode:$('mode').value,style:$('style').value};renderer.draw(v);canvas.dataset.submitMs=(performance.now()-t).toFixed(2);
   clearTimeout(overlayTimer);const overlay=$('ridgeOverlay');overlay.getContext('2d').clearRect(0,0,overlay.width,overlay.height);delete overlay.dataset.ready;
   const mode=$('ridgeMode').value;
   if(ready&&mode!=='off')overlayTimer=setTimeout(()=>{try{const d=renderer.readDepth(v);const n=paintRidges(overlay,d.rgba,d.w,d.h,mode);overlay.dataset.ready='true';overlay.dataset.edges=String(n.edges);$('ridgeStats').textContent='黒：外形　橙：強い深度差　黄：遠景の小さな深度差 / 外形 '+n.skyline+' 列・境界 '+n.edges+' 点（小差 '+n.weak+'）'+(mode==='distance'?' / 5kmごとの人工色は稜線ではない':'')+'（欠損・接続境界も含み得る）'}catch(e){$('ridgeStats').textContent='稜線診断失敗：'+e.message}},160);
@@ -26,7 +26,7 @@ function draw(){
 }
 function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
 for(const k of Object.keys(defaults))$(k).oninput=schedule;
-$('mode').onchange=schedule;$('ridgeMode').onchange=schedule;
+$('mode').onchange=schedule;$('ridgeMode').onchange=schedule;$('style').onchange=schedule;
 $('reset').onclick=()=>{for(const [k,v] of Object.entries(defaults))$(k).value=v;schedule()};
 new ResizeObserver(schedule).observe(canvas);
 let drag=null;

@@ -17,7 +17,7 @@ const fs=`#version 300 es
 precision highp float;
 in vec3 world;in float water;in float depthZ;
 uniform vec3 eye;
-uniform bool diagnostic;
+uniform bool diagnostic,landscape;
 out vec4 color;
 void main(){
  gl_FragDepth=log2(1.+max(0.,depthZ))/log2(120001.);
@@ -28,7 +28,23 @@ void main(){
  float d=length(world-eye);
  float t=clamp(log(1.+d/30.)/log(1.+70000./30.),0.,1.);
  vec3 land=vec3(25.,43.,56.)+vec3(107.,108.,112.)*t+vec3(26.,19.,-10.)*exp(-d/250.);
- color=vec4(mix(land,vec3(82.,109.,132.),step(.5,water))/255.,1.);
+ if(!landscape){color=vec4(mix(land,vec3(82.,109.,132.),step(.5,water))/255.,1.);return;}
+ // Face normal from the rendered triangle; no vertex duplication.
+ // Orient upward regardless of triangle winding.
+ vec3 n=cross(dFdx(world),dFdy(world));
+ float len=length(n);n=len>1e-8?n/len:vec3(0.,0.,1.);
+ if(n.z<0.)n=-n;
+ float diffuse=max(0.,dot(n,normalize(vec3(-.45,.55,.70))));
+ float shade=.60+.40*floor(diffuse*6.+.5)/6.;
+ // Reserve most of the distance palette for the mountain region.
+ float nearMix=clamp(log(1.+d/150.)/log(1.+15000./150.),0.,1.);
+ float farMix=clamp((d-15000.)/65000.,0.,1.);
+ land=mix(vec3(48.,65.,78.),vec3(98.,119.,139.),nearMix);
+ land=mix(land,vec3(174.,193.,208.),farMix);
+ shade=mix(shade,1.,.15*farMix);
+ land=land*shade;
+ // Water uses one neutral color. Unknown regions are not painted as water.
+ color=vec4(mix(land,vec3(91.,126.,151.),step(.5,water))/255.,1.);
 }`;
 export function createMeshRenderer(canvas){
  const gl=canvas.getContext('webgl2',{antialias:true,depth:true,alpha:false,preserveDrawingBuffer:true});
@@ -49,7 +65,7 @@ export function createMeshRenderer(canvas){
   if(gl.getError()!==gl.NO_ERROR)throw Error('地形メッシュのGPU転送失敗');
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape'].map(n=>[n,gl.getUniformLocation(program,n)]));
  let target=null;
  function depthTarget(w,h){
   if(target&&target.w===w&&target.h===h)return target;
@@ -61,12 +77,12 @@ export function createMeshRenderer(canvas){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);target=null;throw Error('稜線診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);return target={fb,tex,depth,w,h};
  }
- function draw({az,pitch,fov,eye,mode='detail'},diagnostic=false){
+ function draw({az,pitch,fov,eye,mode='detail',style='distance'},diagnostic=false){
   const w=canvas.width,h=canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   gl.bindFramebuffer(gl.FRAMEBUFFER,diagnostic?depthTarget(w,h).fb:null);
   if(diagnostic)gl.disable(gl.DITHER);else gl.enable(gl.DITHER);
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='landscape'?1:0);
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
