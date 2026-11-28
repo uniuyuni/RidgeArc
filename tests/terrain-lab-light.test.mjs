@@ -13,3 +13,12 @@ test('earth casts shadow on sea-level surface but high summit can remain lit',()
  const s=direction(270,-1);assert.equal(earthBlocks([0,0,0],s),true);assert.equal(earthBlocks([0,0,3000],s),false);assert.equal(earthBlocks([0,0,0],direction(270,1)),false);
  const p=surfacePoint(OBSERVER.lat,OBSERVER.lon,12);assert.ok(Math.abs(p[2]-12)<1e-6);
 });
+
+import {shadowRect,rectLightCoordinates} from '../public/terrain-lab-light.mjs';
+test('light-space fit encloses all AABB corners and concentrates low-sun vertical resolution',()=>{
+ const f=solarFrame('2026-11-30',960),b=[-20000,-10000,-1000,90000,30000,3000],r=shadowRect([b],f);
+ assert.ok(r[3]<90000);
+ for(const x of [b[0],b[3]])for(const y of [b[1],b[4]])for(const z of [b[2],b[5]]){
+  const [u,v]=rectLightCoordinates([x,y,z],f,r);assert.ok(u>0&&u<1&&v>0&&v<1);
+ }
+});

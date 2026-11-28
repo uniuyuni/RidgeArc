@@ -25,3 +25,18 @@ export function skyPalette(alt){
  const t=Math.max(0,Math.min(1,(alt+8)/20)),q=Math.max(0,Math.min(1,(alt+8)/8));
  return [.055+(.49-.055)*t,.075+(.64-.075)*t,.13+(.74-.13)*t].map((x,i)=>x+[.12,.045,0][i]*q*(1-t));
 }
+
+// Conservative projection of loaded mesh AABBs. A narrow light-space
+// vertical extent at low solar altitude avoids wasting shadow texels.
+export function shadowRect(bounds,frame,pad=300){
+ if(!bounds.length)return [0,0,90000,90000];
+ let lo=[Infinity,Infinity],hi=[-Infinity,-Infinity];
+ for(const b of bounds)for(const x of [b[0],b[3]])for(const y of [b[1],b[4]])for(const z of [b[2],b[5]]){
+  const p=[x,y,z],v=[dot(p,frame.right),dot(p,frame.up)];
+  for(let i=0;i<2;i++){lo[i]=Math.min(lo[i],v[i]);hi[i]=Math.max(hi[i],v[i])}
+ }
+ return [(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,Math.max(1500,(hi[0]-lo[0])/2+pad),Math.max(1500,(hi[1]-lo[1])/2+pad)];
+}
+export function rectLightCoordinates(p,frame,r){
+ return [(dot(p,frame.right)-r[0])/(2*r[2])+.5,(dot(p,frame.up)-r[1])/(2*r[3])+.5,.5-dot(p,frame.sun)/(2*LIGHT_RANGE)];
+}
