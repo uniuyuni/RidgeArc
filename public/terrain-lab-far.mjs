@@ -1,0 +1,68 @@
+import {DEG} from './core.mjs';
+import {decodeElevation} from './core.mjs';
+import {pixelXY,pixelLatLon,OBSERVER,buildMesh,region} from './terrain-lab-mesh.mjs';
+// Fixed southeast research sector, not a global LOD engine. z12 patches
+// share a full row/column at the same native sample coordinates.
+export const BASE_Z=12,DETAIL_Z=14,DETAIL_LIMIT=12;
+export function farRegions(){
+ const [x,y]=pixelXY(OBSERVER.lat,OBSERVER.lon,BASE_Z),a=Math.floor(x/256),b=Math.floor(y/256);
+ const out=[];
+ for(let j=-1;j<=4;j++)for(let i=-1;i<=8;i++)out.push({x:(a+i)*256,y:(b+j)*256,size:257,z:BASE_Z});
+ return out;
+}
+export async function loadNative(r,fetchTile){
+ const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),tiles=new Map();
+ h.fill(NaN);
+ for(const y of [r.y,r.y+n-1])for(const x of [r.x,r.x+n-1]){
+  const key=r.z+'/'+Math.floor(x/256)+'/'+Math.floor(y/256);
+  if(!tiles.has(key))tiles.set(key,fetchTile('dem_png/'+key));
+ }
+ await Promise.all([...tiles.values()]);
+ for(const [key,p] of tiles)tiles.set(key,await p);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const px=r.x+x,py=r.y+y,a=tiles.get(r.z+'/'+Math.floor(px/256)+'/'+Math.floor(py/256));
+  if(!a)continue;
+  const i=((py%256)*256+px%256)*4,v=decodeElevation(a[i],a[i+1],a[i+2]);
+  if(v!==null){h[y*n+x]=v;s[y*n+x]=5}
+ }
+ return {heights:h,sources:s};
+}
+// Select high angular elevations by 1-degree bins in the visible mountain
+// sector. The coarse skyline is only a candidate, not a certified bound.
+export function ridgeCandidates(patches,eye=2){
+ const peaks=new Map();
+ for(const {region:r,positions,materials,counts,indices,valid} of patches){
+  const n=r.size;
+  for(let i=0;i<n*n;i++){
+   if(!valid[i])continue;
+   const e=positions[i*3],north=positions[i*3+1],z=positions[i*3+2],d=Math.hypot(e,north);
+   if(d<20000||d>85000)continue;
+   const az=(Math.atan2(e,north)/DEG+360)%360;
+   if(az<95||az>145)continue;
+   const angle=Math.atan2(z-eye,d),bin=Math.floor(az);
+   const prev=peaks.get(bin);
+   if(!prev||angle>prev.angle){
+    const [lat,lon]=pixelLatLon(r.x+i%n,r.y+Math.floor(i/n),r.z),[x,y]=pixelXY(lat,lon,DETAIL_Z);
+    peaks.set(bin,{x:Math.floor(x/256)*256,y:Math.floor(y/256)*256,angle,az});
+   }
+  }
+ }
+ const votes=new Map();
+ for(const p of peaks.values()){const key=p.x+'/'+p.y,old=votes.get(key);if(old){old.votes++;old.angle=Math.max(old.angle,p.angle)}else votes.set(key,{...p,votes:1})}
+ return [...votes.values()].sort((a,b)=>b.votes-a.votes||b.angle-a.angle).slice(0,DETAIL_LIMIT).map(({x,y})=>({x,y,size:257,z:DETAIL_Z}));
+}
+// Convert a native sample-center rectangle to common pixel-edge units.
+// Suppress only base cells wholly inside the replacement region; border
+// overlaps are limited to one coarse cell and remain a seam experiment.
+export function bounds(r,z){
+ const k=2**(z-r.z);return {x0:(r.x+.5)*k,y0:(r.y+.5)*k,x1:(r.x+r.size-.5)*k,y1:(r.y+r.size-.5)*k};
+}
+export function outsideRegions(r,regions){
+ const bs=regions.map(q=>bounds(q,r.z));
+ return (x,y)=>!bs.some(b=>r.x+x+.5>=b.x0&&r.x+x+1.5<=b.x1&&r.y+y+.5>=b.y0&&r.y+y+1.5<=b.y1);
+}
+export function coverageForDetail(r,g){
+ // Do not replace a coarse patch where high detail has missing samples.
+ return g.heights.every(Number.isFinite);
+}
+export function farMesh(r,g,exclude=[]){return buildMesh(r,g.heights,g.sources,OBSERVER,outsideRegions(r,exclude))}

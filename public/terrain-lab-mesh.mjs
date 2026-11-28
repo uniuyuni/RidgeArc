@@ -43,10 +43,11 @@ export async function loadGrid(r,fetchTile,progress=()=>{}){
  }
  return {heights,sources};
 }
-export function triangleIndices(heights,n){
+export function triangleIndices(heights,n,include=()=>true){
  const idx=new Uint32Array((n-1)*(n-1)*6);let count=0;
  const add=(a,b,c)=>{if(Number.isFinite(heights[a])&&Number.isFinite(heights[b])&&Number.isFinite(heights[c])){idx[count++]=a;idx[count++]=b;idx[count++]=c}};
  for(let y=0;y<n-1;y++)for(let x=0;x<n-1;x++){
+  if(!include(x,y))continue;
   const a=y*n+x,b=a+1,c=a+n,d=c+1;add(a,c,b);add(b,c,d);
  }
  return idx.subarray(0,count);
@@ -60,7 +61,7 @@ export function groundAt(r,h,lat,lon){
 }
 // Spherical Earth, consistent radius with FIELD. Local ENU origin at
 // observer sea level. Vertices remain fixed as camera height changes.
-export function buildMesh(r,heights,sources,observer=OBSERVER){
+export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true){
  const n=r.size,positions=new Float32Array(n*n*3),materials=new Uint8Array(n*n),counts=Array(7).fill(0);
  const lat0=observer.lat*DEG,lon0=observer.lon*DEG,sp=Math.sin(lat0),cp=Math.cos(lat0);
  const longitudes=Array.from({length:n},(_,x)=>{const [,lon]=pixelLatLon(r.x+x,r.y,r.z),d=lon*DEG-lon0;return [Math.sin(d),Math.cos(d)]});
@@ -73,7 +74,7 @@ export function buildMesh(r,heights,sources,observer=OBSERVER){
    positions[k]=radius*c*sl;positions[k+1]=radius*(cp*s-sp*c*cl);positions[k+2]=radius*(sp*s+cp*c*cl)-R;
   }
  }
- return {positions,materials,indices:triangleIndices(heights,n),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
+ return {positions,materials,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
 }
 export function fixtureGrid(r){
  const heights=new Float32Array(r.size*r.size),sources=new Uint8Array(heights.length).fill(1);

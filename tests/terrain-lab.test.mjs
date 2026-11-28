@@ -25,3 +25,23 @@ test('coarse fallback and unknown sea mask are labeled, not fabricated native de
  assert.ok(g.heights.every(x=>x===2));assert.ok(g.sources.every(x=>x===2));
  const missing=await loadGrid(r,async()=>null);assert.ok(missing.heights.every(Number.isNaN));
 });
+
+import {farRegions,bounds,outsideRegions,ridgeCandidates,loadNative,coverageForDetail} from '../public/terrain-lab-far.mjs';
+test('far patches cover Tateyama and share edges without coordinate drift',()=>{
+ const rs=farRegions(),[x,y]=pixelXY(36.575,137.62,12);
+ assert.ok(rs.some(r=>x>=r.x&&x<=r.x+256&&y>=r.y&&y<=r.y+256));
+ assert.equal(rs[1].x-rs[0].x,256);
+ const a=bounds(rs[0],14),b=bounds(rs[1],14);assert.equal(a.x1,b.x0);
+});
+test('native far loading uses four adjacent tiles and preserves no-data',async()=>{
+ const a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4){a[i+2]=100;a[i+3]=255}
+ const r={x:256,y:256,size:257,z:12};
+ const keys=[];const g=await loadNative(r,async k=>{keys.push(k);return k.endsWith('/2/2')?null:a});
+ assert.equal(keys.length,4);assert.equal(g.heights[0],1);assert.ok(Number.isNaN(g.heights.at(-1)));assert.equal(coverageForDetail(r,g),false);
+ assert.equal(outsideRegions(r,[r])(0,0),false);
+});
+test('ridge candidates retain high angular peaks and ignore missing samples',()=>{
+ const r={x:923000,y:409000,size:2,z:12},positions=new Float32Array([40000,-20000,2000,40000,-20000,4000,40000,-20000,9000,0,0,0]),valid=new Uint8Array([1,1,0,0]);
+ const p=ridgeCandidates([{region:r,positions,valid}],2);assert.equal(p.length,1);assert.equal(p[0].z,14);
+});
