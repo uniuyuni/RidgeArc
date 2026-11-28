@@ -192,6 +192,7 @@ export function createMeshRenderer(canvas){
  const lightProgram=makeProgram(lightVS,lightFS),skyProgram=makeProgram(seaVS,skyFS);
  const lightL=Object.fromEntries(['sunDir','lightRight','lightUp','halfSize'].map(n=>[n,gl.getUniformLocation(lightProgram,n)]));
  const skyL=Object.fromEntries(['right','up','forward','apparent','scale','skyColor','sunRadius'].map(n=>[n,gl.getUniformLocation(skyProgram,n)]));
+ const emptyShadow=gl.createTexture();gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,emptyShadow);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));gl.activeTexture(gl.TEXTURE0);
  const meshes=new Map();let revision=0,shadowKey='',shadowTargets=null;
  function shadowTarget(size,half){
   const fb=gl.createFramebuffer(),tex=gl.createTexture(),depth=gl.createRenderbuffer();
@@ -275,7 +276,10 @@ export function createMeshRenderer(canvas){
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness);
   gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);
   if(solar){gl.uniform3fv(locations.sunDir,solarFrame.sun);gl.uniform3fv(locations.lightRight,solarFrame.right);gl.uniform3fv(locations.lightUp,solarFrame.up)}
-  if(shadows){for(let i=0;i<2;i++){gl.activeTexture(gl.TEXTURE2+i);gl.bindTexture(gl.TEXTURE_2D,shadowTargets[i].tex)}gl.uniform1i(locations.nearShadow,2);gl.uniform1i(locations.farShadow,3);gl.uniform2f(locations.shadowHalf,shadowTargets[0].half,shadowTargets[1].half);gl.activeTexture(gl.TEXTURE0)}gl.uniform1f(locations.shadeStrength,style==='natural'?.45:style==='soft'?.2:1);
+  // Active samplers must never reference the diagnostic framebuffer attachment,
+  // even when their conditional shader branch is disabled.
+  for(let i=0;i<2;i++){gl.activeTexture(gl.TEXTURE2+i);gl.bindTexture(gl.TEXTURE_2D,shadows?shadowTargets[i].tex:emptyShadow)}
+  gl.uniform1i(locations.nearShadow,2);gl.uniform1i(locations.farShadow,3);if(shadows)gl.uniform2f(locations.shadowHalf,shadowTargets[0].half,shadowTargets[1].half);gl.activeTexture(gl.TEXTURE0);gl.uniform1f(locations.shadeStrength,style==='natural'?.45:style==='soft'?.2:1);
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
