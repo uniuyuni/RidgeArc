@@ -18,6 +18,7 @@ precision highp float;
 in vec3 world;in float water;in float depthZ;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
+uniform float shadeStrength;
 out vec4 color;
 void main(){
  gl_FragDepth=log2(1.+max(0.,depthZ))/log2(120001.);
@@ -42,7 +43,8 @@ void main(){
  land=mix(vec3(48.,65.,78.),vec3(98.,119.,139.),nearMix);
  land=mix(land,vec3(174.,193.,208.),farMix);
  shade=mix(shade,1.,.15*farMix);
- land=land*shade;
+ // Strength changes contrast only, not the geometry or distance palette.
+ land=land*mix(.84,shade,shadeStrength);
  // Water uses one neutral color. Unknown regions are not painted as water.
  color=vec4(mix(land,vec3(91.,126.,151.),step(.5,water))/255.,1.);
 }`;
@@ -65,7 +67,7 @@ export function createMeshRenderer(canvas){
   if(gl.getError()!==gl.NO_ERROR)throw Error('地形メッシュのGPU転送失敗');
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength'].map(n=>[n,gl.getUniformLocation(program,n)]));
  let target=null;
  function depthTarget(w,h){
   if(target&&target.w===w&&target.h===h)return target;
@@ -82,7 +84,7 @@ export function createMeshRenderer(canvas){
   gl.bindFramebuffer(gl.FRAMEBUFFER,diagnostic?depthTarget(w,h).fb:null);
   if(diagnostic)gl.disable(gl.DITHER);else gl.enable(gl.DITHER);
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='landscape'?1:0);
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'?0:1);gl.uniform1f(locations.shadeStrength,style==='natural'?.45:style==='soft'?.2:1);
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
