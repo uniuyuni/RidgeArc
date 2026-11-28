@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {simplifiedIndices} from '../public/terrain-lab-lod.mjs';
+import {triangleIndices} from '../public/terrain-lab-mesh.mjs';
+function area(idx,n){let sum=0;for(let i=0;i<idx.length;i+=3){const [a,b,c]=idx.subarray(i,i+3),x=a%n,y=Math.floor(a/n),u=b%n-x,v=Math.floor(b/n)-y,w=c%n-x,z=Math.floor(c/n)-y;sum+=Math.abs(u*z-v*w)/2}return sum}
+test('real triangle reduction with exact patch perimeter and full planar coverage',()=>{
+ const n=65,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1),a=simplifiedIndices(h,s,n,4),b=simplifiedIndices(h,s,n,16);
+ assert.ok(b.length<a.length&&a.length<(n-1)**2*6);assert.equal(area(a,n),64**2);assert.equal(area(b,n),64**2);
+ for(const idx of [a,b]){const set=new Set(idx);for(let i=0;i<n;i++)for(const k of [i,i*n,i*n+n-1,(n-1)*n+i])assert.ok(set.has(k))}
+});
+test('holes and clipped cells never covered by coarse triangles',()=>{
+ const n=33,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1);h[9*n+9]=NaN;
+ const include=(x,y)=>!(x>=20&&x<25&&y>=20&&y<25),base=triangleIndices(h,n,include),coarse=simplifiedIndices(h,s,n,4,include);
+ assert.equal(area(coarse,n),area(base,n));assert.ok([...coarse].every(i=>Number.isFinite(h[i])));
+});
+test('mixed land/water block keeps all native triangles',()=>{
+ const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1);s[8*n+8]=6;
+ assert.deepEqual([...simplifiedIndices(h,s,n,16)],[...triangleIndices(h,n)]);
+});
