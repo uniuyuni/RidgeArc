@@ -1,0 +1,96 @@
+import {triangleIndices} from './terrain-lab-mesh.mjs';
+import {meshLevels} from './terrain-lab-lod.mjs';
+// A bounded, cartographic repair, not a general ocean fill. Only holes
+// completely surrounded by classified water qualify. Known land, missing
+// tile edges, and components exceeding the size limit are not filled.
+export function enclosedWater(heights,sources,n,maxSpan=64){
+ const seen=new Uint8Array(n*n),queue=new Int32Array(n*n);let filled=0;
+ const candidate=i=>sources[i]!==6&&(!Number.isFinite(heights[i])||Math.abs(heights[i])<=.25);
+ for(let i=0;i<queue.length;i++){
+  if(seen[i]||!candidate(i))continue;
+  let head=0,tail=1,ok=true,minX=n,maxX=0,minY=n,maxY=0;queue[0]=i;seen[i]=1;
+  while(head<tail){
+   const k=queue[head++],x=k%n,y=Math.floor(k/n);
+   minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+   if(x===0||y===0||x===n-1||y===n-1){ok=false}
+   // Eight-connected candidate regions; even a diagonal land contact vetoes repair.
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+    if((!dx&&!dy)||x+dx<0||x+dx>=n||y+dy<0||y+dy>=n)continue;
+    const q=k+dy*n+dx;
+    if(sources[q]===6)continue;
+    if(!candidate(q)){ok=false;continue}
+    if(!seen[q]){seen[q]=1;queue[tail++]=q}
+   }
+  }
+  if(ok&&maxX-minX+1<=maxSpan&&maxY-minY+1<=maxSpan){
+   for(let j=0;j<tail;j++){const k=queue[j];heights[k]=0;sources[k]=6}filled+=tail;
+  }
+ }
+ return filled;
+}
+// Choose a coarse-cell-aligned rectangle fully inside the high-res domain.
+// The fine interior is one narrow strip inside that rectangle. This leaves
+// neighboring detail regions disjoint even when their original edges touch.
+export function stitchPlan(r,z=12){
+ const k=2**(r.z-z),low=v=>Math.ceil((v+.5)/k-.5),high=v=>Math.floor((v+r.size-.5)/k-.5);
+ const x0=low(r.x),x1=high(r.x),y0=low(r.y),y1=high(r.y);
+ const start=(v,a)=>Math.ceil((a+.5)*k-.5-v),end=(v,a)=>Math.floor((a+.5)*k-.5-v);
+ const ix0=start(r.x,x0),ix1=end(r.x,x1),iy0=start(r.y,y0),iy1=end(r.y,y1);
+ if(x1<=x0||y1<=y0||ix1<=ix0||iy1<=iy0)return null;
+ return {z,x0,x1,y0,y1,ix0,ix1,iy0,iy1};
+}
+export function innerCells(p){return (x,y)=>x>=p.ix0&&x<p.ix1&&y>=p.iy0&&y<p.iy1}
+export function outsideStitched(r,plans){
+ return (x,y)=>!plans.some(p=>r.z===p.z&&r.x+x>=p.x0&&r.x+x<p.x1&&r.y+y>=p.y0&&r.y+y<p.y1);
+}
+// Lookup exactly the vertices already used by the base meshes, with
+// deterministic selection at shared edges.
+export function coarseLookup(patches){
+ const map=new Map(patches.map(p=>[p.r.x+'/'+p.r.y,p]));
+ return (x,y)=>{
+  const ax=Math.floor(x/256)*256,ay=Math.floor(y/256)*256;
+  for(const [px,py] of [[ax,ay],[ax-256,ay],[ax,ay-256],[ax-256,ay-256]]){
+   const p=map.get(px+'/'+py);if(!p)continue;
+   const i=(y-py)*p.r.size+x-px;
+   if(x<px||y<py||x>=px+p.r.size||y>=py+p.r.size||!Number.isFinite(p.grid.heights[i]))continue;
+   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),material:p.mesh.materials[i]};
+  }
+  return null;
+ };
+}
+const chain=(x0,y0,x1,y1)=>{const n=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)),a=[];for(let i=0;i<=n;i++)a.push([x0+Math.sign(x1-x0)*i,y0+Math.sign(y1-y0)*i]);return a};
+// Connect two monotone chains with a zipper; both chains retain every
+// sample. Their four corner connector edges are shared by adjacent sides.
+export function stitchMesh(mesh,g,p,lookup,protect){
+ const n=mesh.region.size,include=innerCells(p),outer=[],ids=new Map(),triangles=[];
+ function vertex(x,y){
+  const key=x+'/'+y;if(ids.has(key))return ids.get(key);
+  const v=lookup(x,y);if(!v){ids.set(key,-1);return -1}
+  const i=n*n+outer.length;outer.push(v);ids.set(key,i);return i;
+ }
+ function inside(x,y){const i=y*n+x;return Number.isFinite(g.heights[i])?i:-1}
+ const add=(a,b,c)=>{if(a>=0&&b>=0&&c>=0&&a!==b&&b!==c&&c!==a)triangles.push(a,b,c)};
+ const sides=[
+  [[p.x0,p.y0,p.x0,p.y1],[p.ix0,p.iy0,p.ix0,p.iy1]],
+  [[p.x0,p.y1,p.x1,p.y1],[p.ix0,p.iy1,p.ix1,p.iy1]],
+  [[p.x1,p.y1,p.x1,p.y0],[p.ix1,p.iy1,p.ix1,p.iy0]],
+  [[p.x1,p.y0,p.x0,p.y0],[p.ix1,p.iy0,p.ix0,p.iy0]]
+ ];
+ for(const [oc,ic] of sides){
+  const a=chain(...oc).map(([x,y])=>vertex(x,y)),b=chain(...ic).map(([x,y])=>inside(x,y));
+  let i=0,j=0;
+  while(i<a.length-1||j<b.length-1){
+   if(j===b.length-1||i<a.length-1&&(i+1)/(a.length-1)<=(j+1)/(b.length-1)){add(a[i],a[i+1],b[j]);i++}
+   else{add(a[i],b[j+1],b[j]);j++}
+  }
+ }
+ // Missing coarse vertices mean the seam cannot be trusted; fall back to
+ // the previous experiment rather than cutting out a valid base surface.
+ if([...ids.values()].some(i=>i<0))return null;
+ const positions=new Float32Array(mesh.positions.length+outer.length*3),materials=new Uint8Array(mesh.materials.length+outer.length);
+ positions.set(mesh.positions);materials.set(mesh.materials);
+ outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material});
+ const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
+ const levels=meshLevels(g.heights,g.sources,n,include,protect);
+ return {...mesh,positions,materials,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
+}

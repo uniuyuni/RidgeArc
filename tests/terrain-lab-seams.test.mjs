@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {enclosedWater,stitchPlan,stitchMesh,outsideStitched} from '../public/terrain-lab-seams.mjs';
+import {buildMesh} from '../public/terrain-lab-mesh.mjs';
+test('only bounded water holes are repaired, not shore or map edges',()=>{
+ const n=9,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(6);
+ h[4*n+4]=NaN;s[4*n+4]=0;h[0]=NaN;s[0]=0;h[2*n+2]=NaN;s[2*n+2]=0;h[1*n+1]=3;s[1*n+1]=1;
+ assert.equal(enclosedWater(h,s,n),1);assert.equal(s[4*n+4],6);assert.ok(Number.isNaN(h[0]));assert.ok(Number.isNaN(h[2*n+2]));assert.equal(h[n+1],3);
+});
+test('stitched rectangle shares exact base boundary vertices and removes only matching coarse cells',()=>{
+ const r={x:100,y:100,size:17,z:14},p=stitchPlan(r,12),h=new Float32Array(289).fill(4),s=new Uint8Array(289).fill(1);
+ const m=buildMesh(r,h,s),lookup=(x,y)=>({xyz:[x,y,8],material:0});
+ const out=stitchMesh(m,{heights:h,sources:s},p,lookup);
+ assert.ok(out.seamTriangles>0);assert.ok(out.indices.length>0);assert.ok(out.levels[4].length>0);
+ const ring=out.positions.subarray(m.positions.length),corners=new Set();
+ for(let i=0;i<ring.length;i+=3){assert.equal(ring[i+2],8);corners.add(ring[i]+'/'+ring[i+1])}
+ assert.ok(corners.has(p.x0+'/'+p.y0));assert.ok(corners.has(p.x1+'/'+p.y1));
+ const q={x:p.x0-1,y:p.y0-1,z:12},keep=outsideStitched(q,[p]);assert.equal(keep(0,0),true);assert.equal(keep(1,1),false);assert.equal(keep(p.x1-q.x,1),true);
+ assert.equal(stitchMesh(m,{heights:h,sources:s},p,()=>null),null);
+});
+test('adjacent fine patches never claim overlapping coarse cells',()=>{
+ const a=stitchPlan({x:0,y:0,size:257,z:14}),b=stitchPlan({x:256,y:0,size:257,z:14});
+ assert.ok(a.x1<=b.x0);
+});
