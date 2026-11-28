@@ -1,0 +1,48 @@
+// Experimental uniform grid simplification. Keep all original samples
+// resident; select different triangle connectivity for visual A/B tests.
+// Full resolution around missing samples, mixed land/water and clipped cells.
+// Stitch coarse blocks to their fine neighbors and to the patch perimeter.
+export function simplifiedIndices(heights,sources,n,stride,include=()=>true,protect=()=>false){
+ if(stride<2||stride%2||(n-1)%stride)throw Error('invalid grid stride');
+ const blocks=(n-1)/stride,flags=new Uint8Array(blocks*blocks);
+ const allowed=new Uint8Array((n-1)*(n-1)),cells=n-1;
+ for(let y=0;y<cells;y++)for(let x=0;x<cells;x++)allowed[y*cells+x]=include(x,y)?1:0;
+ for(let by=0;by<blocks;by++)for(let bx=0;bx<blocks;bx++){
+  const x=bx*stride,y=by*stride,water=sources[y*n+x]===6;
+  let ok=!protect(x,y,stride);
+  for(let j=0;ok&&j<=stride;j++)for(let i=0;ok&&i<=stride;i++){
+   const k=(y+j)*n+x+i;
+   if(!Number.isFinite(heights[k])||(sources[k]===6)!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
+  }
+  flags[by*blocks+bx]=ok?1:0;
+ }
+ let out=new Uint32Array(Math.min(cells*cells*6,Math.max(1024,blocks*blocks*12))),len=0;
+ function add(a,b,c){
+  if(!Number.isFinite(heights[a])||!Number.isFinite(heights[b])||!Number.isFinite(heights[c]))return;
+  if(len+3>out.length){const next=new Uint32Array(Math.max(len+3,out.length*2));next.set(out);out=next}
+  out[len++]=a;out[len++]=b;out[len++]=c;
+ }
+ const coarse=(bx,by)=>bx>=0&&by>=0&&bx<blocks&&by<blocks&&flags[by*blocks+bx]===1;
+ for(let by=0;by<blocks;by++)for(let bx=0;bx<blocks;bx++){
+  const x=bx*stride,y=by*stride,s=stride,a=y*n+x,b=a+s,c=a+s*n,d=c+s;
+  if(!coarse(bx,by)){
+   for(let j=0;j<s;j++)for(let i=0;i<s;i++)if(allowed[(y+j)*cells+x+i]){
+    const k=(y+j)*n+x+i;add(k,k+n,k+1);add(k+1,k+n,k+n+1);
+   }
+   continue;
+  }
+  const left=!coarse(bx-1,by),bottom=!coarse(bx,by+1),right=!coarse(bx+1,by),top=!coarse(bx,by-1);
+  if(!left&&!bottom&&!right&&!top){add(a,c,b);add(b,c,d);continue}
+  const ring=[a];
+  for(let i=left?1:s;i<=s;i+=left?1:s)ring.push(a+i*n);
+  for(let i=bottom?1:s;i<=s;i+=bottom?1:s)ring.push(c+i);
+  for(let i=right?1:s;i<=s;i+=right?1:s)ring.push(d-i*n);
+  for(let i=top?1:s;i<s;i+=top?1:s)ring.push(b-i);
+  const center=(y+s/2)*n+x+s/2;
+  for(let i=0;i<ring.length;i++)add(center,ring[i],ring[(i+1)%ring.length]);
+ }
+ return out.slice(0,len);
+}
+export function meshLevels(h,s,n,include,protect){
+ return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect)]));
+}
