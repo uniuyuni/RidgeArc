@@ -4,6 +4,7 @@ import {getTile} from './terrain-store.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER} from './terrain-lab-mesh.mjs';
 import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched} from './terrain-lab-seams.mjs';
+import {loadSeaMask,waterMaskCoverage} from './terrain-lab-sea.mjs';
 function send(mesh,layer,key,extra={}){
  postMessage({type:'mesh',layer,key,...mesh,...extra},[mesh.positions.buffer,mesh.materials.buffer,mesh.indices.buffer,...Object.values(mesh.levels??{}).map(a=>a.buffer)]);
 }
@@ -16,6 +17,10 @@ self.onmessage=async({data})=>{
   const near=buildMesh(r,g.heights,g.sources);near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect);
   send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair});
   if(data.fixture||data.nearOnly){postMessage({type:'done'});return}
+  postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
+  const fineMask=await loadSeaMask(14,6,getTile);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
+  const coarseMask=await loadSeaMask(12,6,getTile);
+  postMessage({type:'seaMasks',fine:fineMask,coarse:coarseMask,coverage:[waterMaskCoverage(fineMask),waterMaskCoverage(coarseMask)]},[fineMask.data.buffer,coarseMask.data.buffer]);
   const patches=[],regions=farRegions(),start=performance.now();let waterRepair=nearWaterRepair;
   for(let i=0;i<regions.length;i++){
    const q=regions[i],grid=await classifyNativeWater(q,await loadNative(q,getTile),getTile);
@@ -43,7 +48,7 @@ self.onmessage=async({data})=>{
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);
    const levels=meshLevels(grid.heights,grid.sources,q.size,baseInclude),refinedLevels=meshLevels(grid.heights,grid.sources,q.size,refinedInclude);
    // Transfer separate buffers because base and refined are independent.
-   postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
+   postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,indices:base,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
   }
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
   for(const {r:q,grid} of fallbackFine){const m=farMesh(q,grid);m.levels=meshLevels(grid.heights,grid.sources,q.size);send(m,'detail','d'+i++)}
