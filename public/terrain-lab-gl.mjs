@@ -1,4 +1,5 @@
 import {DEG} from './core.mjs';
+import {cameraPlanes,outsideFrustum} from './terrain-lab-camera.mjs';
 import {LIGHT_RANGE,earthBlocks,rectLightCoordinates,shadowRect,skyPalette} from './terrain-lab-light.mjs';
 const vs=`#version 300 es
 precision highp float;
@@ -20,7 +21,8 @@ in vec3 world;in float water;in float depthZ;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
 uniform float shadeStrength;
-uniform bool solar,shadows;
+uniform bool solar,shadows,reliefLighting;
+uniform float shadowStrength;
 uniform vec3 sunDir,lightRight,lightUp;
 uniform sampler2D nearShadow,farShadow;
 uniform vec4 nearRect,farRect;
@@ -75,7 +77,7 @@ void main(){
  // Strength changes contrast only, not the geometry or distance palette.
  land=land*mix(.84,shade,shadeStrength);
  if(solar){
-  float ndl=max(0.,dot(n,sunDir));float direct=globeShadow(world)?0.:ndl;
+  float ndl=max(0.,dot(n,sunDir));float visibility=globeShadow(world)?0.:1.;float direct=ndl*visibility;
   if(shadows&&direct>0.){
    vec2 uv=shadowUV(nearRect,world);
    float edge=min(min(uv.x,uv.y),min(1.-uv.x,1.-uv.y));
@@ -84,7 +86,7 @@ void main(){
    float nearWeight=smoothstep(0.,3./float(textureSize(nearShadow,0).x),edge);
    float farB=blocked(farShadow,farRect,world,n,filterShadow?14.+16.*(1.-ndl):95.+100.*(1.-ndl));
    float nearB=nearWeight>0.?blocked(nearShadow,nearRect,world,n,3.+4.*(1.-ndl)):0.;
-   direct*=1.-mix(farB,nearB,nearWeight);
+   visibility*=1.-mix(farB,nearB,nearWeight);direct=ndl*visibility;
   }
   // Maintain the existing distance palette but relight it. Warmth and ambient are display approximations.
   float day=smoothstep(-8.,3.,degrees(asin(sunDir.z)));
@@ -92,7 +94,16 @@ void main(){
   vec3 base=mix(mix(vec3(48.,65.,78.),vec3(98.,119.,139.),nearMix),vec3(174.,193.,208.),farMix);
   vec3 ambient=vec3(.19,.25,.36)*(.35+.65*day);
   vec3 directColor=mix(vec3(1.,.97,.90),vec3(1.25,.77,.47),warm);
-  land=base*(ambient+direct*directColor*.85);
+  if(reliefLighting){
+   // Preserve the independent relief channel in both lit and occluded areas.
+   // Direct sunlight is additive; cast shadow modulates it and adds a tint,
+   // never replaces the terrain's local contrast with a constant color.
+   float twilight=.22+.78*day;
+   vec3 relief=land*twilight*vec3(.82,.88,.98);
+   float occlusion=1.-visibility;
+   vec3 tint=mix(vec3(1.),vec3(.66,.76,.90),shadowStrength*occlusion);
+   land=relief*tint+base*directColor*direct*.42;
+  }else land=base*(ambient+direct*directColor*.85);
   // Display aerial perspective after illumination, so distant shadows
   // do not become opaque navy silhouettes. No change to occlusion.
   float haze=(1.-exp(-d/55000.))*.42*day;
@@ -282,7 +293,7 @@ export function createMeshRenderer(canvas){
   if(!bounds.every(Number.isFinite))bounds.fill(0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength','solar','shadows','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength','solar','shadows','reliefLighting','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
  let target=null;
  function depthTarget(w,h){
   if(target&&target.w===w&&target.h===h)return target;
@@ -294,7 +305,7 @@ export function createMeshRenderer(canvas){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);target=null;throw Error('稜線診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);return target={fb,tex,depth,w,h};
  }
- function draw({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true},diagnostic=false){
+ function draw({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,shadowStrength=.65,cull=true},diagnostic=false){
   const w=canvas.width,h=canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic,shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -304,7 +315,7 @@ export function createMeshRenderer(canvas){
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(solar)drawSky(solarFrame,a,c,s,f,w,h);
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness);
-  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
   if(solar){gl.uniform3fv(locations.sunDir,solarFrame.sun);gl.uniform3fv(locations.lightRight,solarFrame.right);gl.uniform3fv(locations.lightUp,solarFrame.up)}
   // Active samplers must never reference the diagnostic framebuffer attachment,
   // even when their conditional shader branch is disabled.
@@ -314,11 +325,12 @@ export function createMeshRenderer(canvas){
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
   gl.uniform2f(locations.scale,f,f*w/h);
-  let triangles=0;
+  const planes=cull?cameraPlanes(az,pitch,fov,w/h,eye):null;
+  let triangles=0,culled=0;
   for(const m of meshes.values()){
    if(mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')continue;
    const refined=mode==='detail'&&m.refined,level=(refined?m.refinedLevels:m.levels)[meshStep],count=level?.count??(refined?m.refinedCount:m.count);
-   if(!count)continue;gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,level?.index??(refined?m.refined:m.index));gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);triangles+=count/3;
+   if(!count)continue;if(planes&&outsideFrustum(m.bounds,planes)){culled+=count/3;continue}gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,level?.index??(refined?m.refined:m.index));gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);triangles+=count/3;
   }
   // The continuous preview never overwrites any terrain, even terrain
   // geometrically behind an inferred sea hit. Do not fabricate diagnostic depth.
@@ -326,7 +338,7 @@ export function createMeshRenderer(canvas){
    gl.depthFunc(gl.EQUAL);gl.depthMask(false);
    try{drawSea(eye,a,c,s,f,w,h,style,false,true,brightness)}finally{gl.depthMask(true);gl.depthFunc(gl.LESS)}
   }
-  return triangles;
+  canvas.dataset.culledTriangles=String(culled);return triangles;
  }
  function readDepth(view){
   const w=canvas.width,h=canvas.height,rgba=new Uint8Array(w*h*4);
