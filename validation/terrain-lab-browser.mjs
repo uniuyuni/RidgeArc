@@ -22,16 +22,16 @@ try{
  const result=await page.evaluate(async()=>{
   const {createMeshRenderer}=await import('/terrain-lab-gl.mjs');
   const canvas=document.createElement('canvas');canvas.width=canvas.height=100;const r=createMeshRenderer(canvas);
-  const positions=new Float32Array([-5,100,-5,5,100,-5,0,100,5,-.5,10,-.5,.5,10,-.5,0,10,.5]);
+  const positions=new Float32Array([-3000,60000,-3000,3000,60000,-3000,0,60000,3000,-.5,10,-.5,.5,10,-.5,0,10,.5]);
   const material=new Uint8Array(6);
   const view={az:0,pitch:0,fov:30,eye:0},read=()=>{const p=new Uint8Array(4);r.gl.readPixels(50,50,1,1,r.gl.RGBA,r.gl.UNSIGNED_BYTE,p);return [...p]};
   r.draw(view);const initialError=r.gl.getError();
   r.upload({positions,materials:material,indices:new Uint32Array([0,1,2])});r.draw(view);const far=read();
   r.upload({positions,materials:material,indices:new Uint32Array([3,4,5])});r.draw(view);const near=read();
-  r.upload({positions,materials:material,indices:new Uint32Array([3,4,5,0,1,2])});r.draw(view);const both=read();
-  return {far,near,both,initialError};
+  r.upload({positions,materials:material,indices:new Uint32Array([3,4,5])});r.upload({positions,materials:material,indices:new Uint32Array([0,1,2]),refinedIndices:new Uint32Array(0)},'far','base');r.draw({...view,mode:'base'});const both=read();r.draw({...view,mode:'near'});const nearOnly=read();
+  return {far,near,both,nearOnly,initialError};
  });
- assert.equal(result.initialError,0,'empty initial frame must not set GL error');assert.notDeepEqual(result.far,result.near);assert.deepEqual(result.both,result.near);
+ assert.equal(result.initialError,0,'empty initial frame must not set GL error');assert.notDeepEqual(result.far,result.near);assert.deepEqual(result.both,result.near);assert.deepEqual(result.nearOnly,result.near);
  await page.locator('#height').fill('10');await page.locator('#height').dispatchEvent('input');
  await page.waitForFunction(()=>document.querySelector('#heightOut').value==='10.0m');
  assert.deepEqual(errors,[]);console.log('Terrain Lab native mesh browser and depth test',result);
