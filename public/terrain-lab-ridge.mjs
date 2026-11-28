@@ -11,7 +11,7 @@ export function extractRidges(rgba,w,h,{ratio=1.18,minJump=5}={}){
   for(let y=0;y<h;y++){
    const d=depthAt(rgba,w,h,x,y);
    if(d!==null){
-    if(skyline[x]<0){if(y>0)skyline[x]=y;else skyline[x]=-2}
+    if(skyline[x]===-1){if(y>0)skyline[x]=y;else skyline[x]=-2}
     if(prev!==null&&prev>d*ratio&&prev-d>=minJump)edges.push({x,y,near:d,far:prev});
    }
    prev=d;
