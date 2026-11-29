@@ -112,3 +112,10 @@ import {allAroundRegions} from '../public/terrain-lab-far.mjs';
  for(let i=0;i<=32;i++){let row='';for(let j=0;j<=32;j++){const a=i/32,b=j/32;if(a+b>1){row+=' ';continue}const lat=corners[0][0]+a*(corners[1][0]-corners[0][0]),lon=corners[0][1]+b*(corners[2][1]-corners[0][1]),c=await palette(lat,lon,17);count++;if(!c)unknown++;if(wet(c))water++;row+=!c?'?':wet(c)?'W':'.'}grid.push(row.trimEnd())}
  console.log('PUDDLE reference',JSON.stringify({rows,water,count,unknown,grid}));
 }
+
+// Confirm the chosen z16 material resolution at the user-picked position.
+{
+ const lat=36.695069,lon=137.259447,p=tilePixel(lat,lon,16),a=await tile('pale',p.key);
+ console.log('MATERIAL WATER reference',JSON.stringify({lat,lon,z:16,color:a?Array.from(a.slice(p.i,p.i+4)):null,water:a?isWaterPixelReference(a,p.i):null}));
+}
+function isWaterPixelReference(a,i){return a[i]===190&&a[i+1]===210&&a[i+2]===255&&a[i+3]===255}

@@ -22,3 +22,17 @@ export async function markMappedWater(region,grid,fetchTile,z=Math.min(region.z,
  }
  return {marked,missing,minHeight:marked?minHeight:null,maxHeight:marked?maxHeight:null,z};
 }
+
+// Material texture in local Mercator coordinates. 0 = unknown or out of
+// coverage, 1 = map non-water, 255 = exact water-fill palette. Never changes
+// the terrain heights. The offset formula matches the texture shader and
+// avoids subtracting two large float32 absolute geographic coordinates.
+export const MATERIAL_WATER_Z=16,MATERIAL_WATER_TILES=8;
+export function materialWaterAt(mask,point,observer){
+ if(!mask)return 0;
+ const lat=observer.lat*Math.PI/180,cs=Math.cos(lat),sn=Math.sin(lat),[e,n,z]=point,radial=6371000+z,eq=radial*cs-n*sn;
+ const diff=e*e/(Math.hypot(eq,e)+eq),dl=Math.atan2(e,eq),dp=Math.atan2(n-sn*diff,radial+cs*diff),merc=dp/cs+.5*sn/(cs*cs)*dp*dp;
+ const [ox,oy,width,height]=mask.rect,x=Math.floor(ox+mask.factor*dl),y=Math.floor(oy-mask.factor*merc);
+ if(x<0||y<0||x>=width||y>=height)return 0;
+ return mask.data[y*mask.n+x]??0;
+}

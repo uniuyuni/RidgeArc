@@ -19,3 +19,21 @@ test('unknown and nonwater map pixels do not acquire water material',async()=>{
  const p=new Float32Array([-1,10,-1,1,10,-1,0,10,1]),idx=new Uint32Array([0,1,2]),src=new Uint8Array([129,129,129]);
  assert.ok(intersectMesh(p,idx,src,[0,0,0],[0,1,0]));assert.equal(intersectMesh(p,idx,src,[0,0,0],[0,1,0],120000,true),null);
 });
+
+import {loadSeaMask} from '../public/terrain-lab-sea.mjs';
+import {materialWaterAt} from '../public/terrain-lab-water.mjs';
+import {surfacePoint} from '../public/terrain-lab-light.mjs';
+import {pixelXY,OBSERVER} from '../public/terrain-lab-mesh.mjs';
+test('independent exact map texture retains unknown and avoids annotation repair',async()=>{
+ const a=new Uint8Array(256*256*4);for(let i=0;i<a.length;i+=4)a.set([190,210,255,255],i);a.set([100,100,100,255],(128*256+128)*4);a[3]=0;
+ const q=await loadSeaMask(16,1,async()=>a,OBSERVER,{repair:false});
+ assert.equal(q.data[128*256+128],1);assert.equal(q.data[0],0);assert.equal(q.data[1],255);
+});
+test('local fragment texture matches absolute Mercator and overrides wet vertex pick',()=>{
+ const o={lat:36.7015,lon:137.272472},p={lat:36.695069,lon:137.259447},z=16,[x,y]=pixelXY(p.lat,p.lon,z),factor=256*2**z/(2*Math.PI),[ox,oy]=pixelXY(o.lat,o.lon,z),x0=Math.floor(x+.5)-1,y0=Math.floor(y+.5)-1;
+ const mask={n:3,rect:[ox+.5-x0,oy+.5-y0,3,3],factor,data:new Uint8Array(9)};mask.data[4]=1;
+ assert.equal(materialWaterAt(mask,surfacePoint(p.lat,p.lon,19.18,o),o),1);
+ const pts=new Float32Array([-1,10,-1,1,10,-1,0,10,1]),idx=new Uint32Array([0,1,2]),src=new Uint8Array([129,129,129]);
+ assert.ok(intersectMesh(pts,idx,src,[0,0,0],[0,1,0],120000,true,.25,()=>1));
+ assert.equal(intersectMesh(pts,idx,src,[0,0,0],[0,1,0],120000,true,.25,()=>255),null);
+});
