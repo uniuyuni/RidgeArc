@@ -1,4 +1,5 @@
 import {DEG,R,decodeElevation} from './core.mjs';
+import {waterVertex} from './terrain-lab-water.mjs';
 import {isMappedWaterPixel,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 export const OBSERVER={lat:36.81668,lon:137.03949},SUBJECT={lat:36.81457,lon:137.04533};
 export const Z=17,SIZE=1025;
@@ -78,7 +79,7 @@ export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true,f
  for(let y=0;y<n;y++){
   const [lat]=pixelLatLon(r.x,r.y+y,r.z),p=lat*DEG,s=Math.sin(p),c=Math.cos(p);
   for(let x=0;x<n;x++){
-   const i=y*n+x,h=heights[i],k=i*3,code=sources[i];counts[code]++;materials[i]=code===6?1:0;
+   const i=y*n+x,h=heights[i],k=i*3,code=sources[i];counts[code]++;materials[i]=waterVertex(code,flags?.[i])?1:0;
    if(!Number.isFinite(h))continue;
    const radius=R+h,[sl,cl]=longitudes[x];
    positions[k]=radius*c*sl;positions[k+1]=radius*(cp*s-sp*c*cl);positions[k+2]=radius*(sp*s+cp*c*cl)-R;

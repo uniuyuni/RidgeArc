@@ -61,3 +61,14 @@ import {reconcileFallback} from '../public/terrain-lab-boundary.mjs';
  enclosedWater(g.heights,g.sources,r.size,256,g.flags);const q=reconcileFallback(g,r.size);
  console.log('WALL boundary reference',JSON.stringify({adjusted:q.adjusted,maxChange:q.maxChange,vertices:coords.map(([px,py],k)=>{const i=(py-y)*r.size+px-x;return {id:ids[k],latlon:pixelLatLon(full.x+px,full.y+py,17),source:g.sources[i],before:g.heights[i],after:q.heights[i],flags:g.flags[i]}})}));
 }
+
+// User's second experiment location: check actual map material coverage near
+// the observer, and sample the eastward profile beyond the near grid.
+import {markMappedWater} from '../public/terrain-lab-water.mjs';
+{
+ const observer={lat:36.7015,lon:137.272472},r=region(1025,false,observer,null),fetchTile=async key=>{const [id,...rest]=key.split('/');return tile(id,rest.join('/'))};
+ const g=await loadGrid(r,fetchTile),q=await markMappedWater(r,g,fetchTile,17);
+ console.log('INLAND WATER reference',JSON.stringify({observer,...q}));
+ const profile=[];for(let d=0;d<=1500;d+=20){const [lat,lon]=destination(observer.lat,observer.lon,90,d),p=tilePixel(lat,lon,17),a=await tile('pale',p.key);if(a&&a[p.i]===190&&a[p.i+1]===210&&a[p.i+2]===255&&a[p.i+3]===255)profile.push({d,h:await sample(lat,lon,17,'dem1a_png')??await sample(lat,lon,15,'dem5a_png')??await sample(lat,lon,14)});}
+ console.log('INLAND WATER east profile',JSON.stringify(profile));
+}
