@@ -19,9 +19,23 @@ test('original location is unchanged; custom site has no hard-coded subject',()=
 test('bounded directional coverage rotates west/east and includes local neighborhood',()=>{
  const p={lat:35.4,lon:139.1},[x,y]=pixelXY(p.lat,p.lon,12),a=Math.floor(x/256),b=Math.floor(y/256);
  for(const az of [0,90,180,270,359]){
-  const q=farRegions(p,az);assert.ok(q.length<=60&&q.length>=9);
+  const q=farRegions(p,az);assert.ok(q.length>=9&&q.length<200);assert.ok(farRegions(p,az,true).length<=60);
   assert.equal(new Set(q.map(v=>v.x+'/'+v.y)).size,q.length);
   for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)assert.ok(q.some(v=>v.x===(a+i)*256&&v.y===(b+j)*256));
  }
  const east=farRegions(p,90),west=farRegions(p,270);assert.ok(Math.max(...east.map(v=>v.x))>Math.max(...west.map(v=>v.x)));assert.ok(Math.min(...west.map(v=>v.x))<Math.min(...east.map(v=>v.x)));
+});
+
+test('expanded acquisition covers eastward reference sector to 85km instead of truncating at 60',()=>{
+ const p={lat:36.7015,lon:137.272472},old=farRegions(p,90,true),q=farRegions(p,90);
+ assert.equal(old.length,60);assert.equal(q.length,102);
+ const keys=new Set(q.map(v=>v.x+'/'+v.y));assert.ok(old.every(v=>keys.has(v.x+'/'+v.y)));
+ // Independent spherical destinations across the requested sector.
+ for(let az=55;az<=125;az+=5)for(let km=5;km<=85;km+=5){
+  const a=az*Math.PI/180,lat=p.lat*Math.PI/180,delta=km*1000/6371000;
+  const lat2=Math.asin(Math.sin(lat)*Math.cos(delta)+Math.cos(lat)*Math.sin(delta)*Math.cos(a));
+  const lon2=p.lon+Math.atan2(Math.sin(a)*Math.sin(delta)*Math.cos(lat),Math.cos(delta)-Math.sin(lat)*Math.sin(lat2))*180/Math.PI;
+  const [x,y]=pixelXY(lat2*180/Math.PI,lon2,12);
+  assert.ok(keys.has(Math.floor(x/256)*256+'/'+Math.floor(y/256)*256),'missing planned tile at '+az+'° '+km+'km');
+ }
 });

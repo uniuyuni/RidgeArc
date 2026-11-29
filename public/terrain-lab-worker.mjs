@@ -35,12 +35,14 @@ self.onmessage=async({data})=>{
   const fineMask=await loadSeaMask(14,6,getTile,observer);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
   const coarseMask=await loadSeaMask(12,6,getTile,observer);
   postMessage({type:'seaMasks',fine:fineMask,coarse:coarseMask,coverage:[waterMaskCoverage(fineMask),waterMaskCoverage(coarseMask)]},[fineMask.data.buffer,coarseMask.data.buffer]);
-  const patches=[],regions=farRegions(observer,bearing),start=performance.now();let waterRepair=nearWaterRepair;
+  const patches=[],regions=farRegions(observer,bearing,!!data.compactFar),start=performance.now();let waterRepair=nearWaterRepair,missingSamples=0,totalSamples=0;
   for(let i=0;i<regions.length;i++){
    const q=regions[i],grid=await classifyNativeWater(q,await loadNative(q,getTile),getTile);
    grid.flags=new Uint8Array(grid.sources.length);waterRepair+=enclosedWater(grid.heights,grid.sources,q.size,32,grid.flags);
    if(bearing!==null)await markMappedWater(q,grid,getTile,q.z);
-   if(grid.heights.some(Number.isFinite)){
+   let validCount=0;for(const height of grid.heights)if(Number.isFinite(height))validCount++;
+   totalSamples+=grid.heights.length;missingSamples+=grid.heights.length-validCount;
+   if(validCount){
     const m=farMesh(q,grid,[r],observer);patches.push({r:q,grid,mesh:m,region:q,positions:m.positions,valid:grid.sources});
    }
    postMessage({type:'progress',source:'広域DEM z12',done:i+1,total:regions.length});
@@ -56,7 +58,7 @@ self.onmessage=async({data})=>{
   const lookup=coarseLookup(patches),nearPlan=stitchPlan(r),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags),g,nearPlan,lookup,protect);
   if(stitchedNear){stitchedNear.ground=ground;send(stitchedNear,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
   const stitchedFine=[],fallbackFine=[];
-  for(const f of fine){const p=stitchPlan(f.r),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m)stitchedFine.push({...f,p,m});else fallbackFine.push(f)}
+  for(const f of fine){const p=stitchPlan(f.r),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m)stitchedFine.push({...f,p,m});else if(bearing===null||data.compactFar)fallbackFine.push(f)}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);
   const nearFallback=stitchedNear?[]:[r],detailFallback=fallbackFine.map(f=>f.r);
   for(let i=0;i<patches.length;i++){
@@ -67,6 +69,6 @@ self.onmessage=async({data})=>{
   }
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
   for(const {r:q,grid} of fallbackFine){const m=farMesh(q,grid,[],observer);m.levels=meshLevels(grid.heights,grid.sources,q.size,undefined,undefined,grid.flags);send(m,'detail','d'+i++)}
-  postMessage({type:'done',base:patches.length,detail:fine.length,requested:detail.length,seams:(stitchedNear?1:0)+stitchedFine.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
+  postMessage({type:'done',base:patches.length,baseRequested:regions.length,missingSamples,totalSamples,detail:stitchedFine.length+fallbackFine.length,requested:detail.length,seams:(stitchedNear?1:0)+stitchedFine.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
  }catch(e){postMessage({type:'error',message:String(e.message||e)})}
 };

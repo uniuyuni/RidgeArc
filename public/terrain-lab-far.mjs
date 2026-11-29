@@ -5,17 +5,18 @@ import {pixelXY,pixelLatLon,OBSERVER,buildMesh,region} from './terrain-lab-mesh.
 // Fixed southeast research sector, not a global LOD engine. z12 patches
 // share a full row/column at the same native sample coordinates.
 export const BASE_Z=12,DETAIL_Z=14,DETAIL_LIMIT=12;
-export function farRegions(observer=OBSERVER,bearing=null){
+export function farRegions(observer=OBSERVER,bearing=null,compact=false){
  const [x,y]=pixelXY(observer.lat,observer.lon,BASE_Z),a=Math.floor(x/256),b=Math.floor(y/256);
- if(bearing!==null)return directionalRegions(observer,bearing,a,b);
+ if(bearing!==null)return directionalRegions(observer,bearing,a,b,compact);
  const out=[];
  for(let j=-1;j<=4;j++)for(let i=-1;i<=8;i++)out.push({x:(a+i)*256,y:(b+j)*256,size:257,z:BASE_Z});
  return out;
 }
-// At most the same 60 patches as the original Lab. Prioritize the 3x3
-// neighborhood, then a forward sector (±35° with tile-radius allowance).
-// It is a bounded acquisition policy, NOT a certified full viewshed.
-function directionalRegions(observer,bearing,a,b){
+// Include the whole planned forward sector instead of silently cutting off
+// at the nearest 60 patches. The compact mode is a comparison, not coverage.
+// Tile radius allowance is a local geographic approximation; missing source
+// data and the region outside the sector remain unknown.
+function directionalRegions(observer,bearing,a,b,compact){
  const out=[],tileMeters=2*Math.PI*R*Math.cos(observer.lat*DEG)/2**BASE_Z;
  const radius=Math.ceil(85000/tileMeters)+2,halfDiag=tileMeters*Math.SQRT1_2;
  for(let j=-radius;j<=radius;j++)for(let i=-radius;i<=radius;i++){
@@ -26,7 +27,8 @@ function directionalRegions(observer,bearing,a,b){
   if(!near&&(d>85000+halfDiag||delta>35+Math.asin(Math.min(1,halfDiag/Math.max(1,d)))/DEG))continue;
   out.push({x,y,size:257,z:BASE_Z,score:near?-100000+d:d*(1+delta/180)});
  }
- return out.sort((a,b)=>a.score-b.score).slice(0,60).map(({score,...q})=>q);
+ const ordered=out.sort((a,b)=>a.score-b.score);
+ return (compact?ordered.slice(0,60):ordered).map(({score,...q})=>q);
 }
 export async function loadNative(r,fetchTile){
  const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),tiles=new Map();
