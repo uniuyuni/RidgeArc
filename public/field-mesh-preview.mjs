@@ -1,11 +1,15 @@
 import {createMeshRenderer} from './terrain-lab-gl.mjs';
 import {panoramaSource} from './terrain-lab-panorama.mjs';
-import {region} from './terrain-lab-mesh.mjs';
+import {region,OBSERVER} from './terrain-lab-mesh.mjs';
+export function fieldMeshWaterMode(observer,requested='auto'){
+ if(['analytic','continuous','mesh','off'].includes(requested))return requested;
+ return Math.abs(observer.lat-OBSERVER.lat)<1e-6&&Math.abs(observer.lon-OBSERVER.lon)<1e-6?'continuous':'analytic';
+}
 // FIELD owns the solar overlay and the full-resolution search profile.
 // This adapter shares Terrain Lab's mesh worker and renderer, never replaces
 // the search profile with a display-dependent mesh.
 export function createFieldMeshPreview(notify=()=>{}){
- let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0;
+ let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null;
  function close(){
   epoch++;worker?.terminate();worker=null;
   renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -17,7 +21,7 @@ export function createFieldMeshPreview(notify=()=>{}){
   // Distant subject changes that do not change the near footprint reuse it.
   const next=enabled?[observer.lat,observer.lon,near.x,near.y].join('/'): '';
   if(next===key)return;
-  close();key='';if(!enabled||!canStart)return;key=next;
+  close();key='';if(!enabled||!canStart)return;key=next;location={...observer};
   const token=epoch;message='3D 地形取得中';
   try{
    surface=document.createElement('canvas');
@@ -46,11 +50,12 @@ export function createFieldMeshPreview(notify=()=>{}){
   // some steep views. The existing FIELD renderer remains the fallback.
   try{panoramaSource(view,w,h)}catch{return false}
   try{
+   const seaMode=fieldMeshWaterMode(location,options.seaMode),inspectStyle=options.inspectStyle??'normal';
    const d=Math.min(globalThis.devicePixelRatio||1,1.5),width=Math.max(1,Math.round(w*d)),height=Math.max(1,Math.round(h*d));
    if(surface.width!==width)surface.width=width;if(surface.height!==height)surface.height=height;
-   renderer.draw({az:view.az,pitch:view.pitch,fov:view.fov,eye:profile.ground+view.height,projection:'panorama',mode:'detail',meshStep:'4',nearMeshStep:'1',style:options.distanceColor?'distance':'landscape',seaMode:'analytic',waterTexture:water,panoramaSamples:1});
-   ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep='1';ctx.canvas.dataset.meshGroundDelta=(ground-profile.ground).toFixed(2);return true;
+   renderer.draw({az:view.az,pitch:view.pitch,fov:view.fov,eye:profile.ground+view.height,projection:'panorama',mode:'detail',meshStep:'4',nearMeshStep:'1',style:options.distanceColor?'distance':'landscape',seaMode,waterTexture:water&&options.waterTexture!==false,inspectStyle,panoramaSamples:1.5});
+   ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep='1';ctx.canvas.dataset.meshSeaMode=seaMode;ctx.canvas.dataset.meshInspectStyle=inspectStyle;ctx.canvas.dataset.meshGroundDelta=(ground-profile.ground).toFixed(2);return true;
   }catch(e){message='3D 描画失敗：'+e.message;return false}
  }
- return {sync,paint,close,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done};
+ return {sync,paint,close,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
 }

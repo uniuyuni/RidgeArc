@@ -46,6 +46,11 @@ try{
   assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
   assert.deepEqual(await meshPage.evaluate(()=>window.__fieldMeshRequest.subject),{lat:36.81457,lon:137.04533});
   assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-near-step'),'1');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-sea-mode'),'continuous');
+  await meshPage.locator('#meshControls select').nth(0).selectOption('analytic');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-sea-mode'),'analytic');
+  await meshPage.locator('#meshControls select').nth(1).selectOption('water');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-inspect-style'),'water');
   await meshPage.locator('[data-sheet=search]').click();
   assert.equal(await meshPage.locator('[data-sheet=search]').getAttribute('aria-pressed'),'true');
   assert.deepEqual(meshErrors,[]);await meshPage.close();
