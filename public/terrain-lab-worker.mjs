@@ -1,6 +1,6 @@
 import {region,loadGrid,buildMesh,fixtureGrid,triangleIndices} from './terrain-lab-mesh.mjs';
 import {farRegions,allAroundRegions,ALL_AROUND_Z,BASE_Z,MEDIUM_LIMIT,mediumRegions,plansOverlap,loadNative,classifyNativeWater,ridgeCandidates,coverageForDetail,farMesh,outsideRegions} from './terrain-lab-far.mjs';
-import {getTile} from './terrain-store.mjs';
+import {getTile as cachedTile} from './terrain-store.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
@@ -13,6 +13,8 @@ function send(mesh,layer,key,extra={}){
 }
 self.onmessage=async({data})=>{
  try{
+  const failedTiles=new Map();
+  const getTile=async key=>{const tile=await cachedTile(key,{onFailure:({message})=>failedTiles.set(key,message)});if(tile)failedTiles.delete(key);return tile};
   const observer=data.observer??OBSERVER,subject=data.subject===undefined?SUBJECT:data.subject,bearing=data.bearing??null;
   const t=performance.now(),r=region(data.fixture?257:1025,data.fixture,observer,subject);
   const g=data.fixture?fixtureGrid(r,observer):await loadGrid(r,getTile,(source,done,total)=>postMessage({type:'progress',source,done,total}));
@@ -28,9 +30,11 @@ self.onmessage=async({data})=>{
   const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
   const subjectHeight=subject?groundAt(r,originalHeights,subject.lat,subject.lon):null,subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);
   const ground=groundAt(r,originalHeights,observer.lat,observer.lon);
+  const nearMissing=g.heights.reduce((n,h)=>n+(!Number.isFinite(h)?1:0),0);
+  const tileStatus=()=>({nearMissing,tileFailures:failedTiles.size,tileFailureExamples:[...failedTiles].slice(0,3)});
   const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);
   send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater});
-  if(data.fixture||data.nearOnly){postMessage({type:'done'});return}
+  if(data.fixture||data.nearOnly){postMessage({type:'done',...tileStatus()});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
   const fineMask=await loadSeaMask(14,6,getTile,observer);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
   const coarseMask=await loadSeaMask(12,6,getTile,observer);
@@ -106,6 +110,6 @@ self.onmessage=async({data})=>{
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
   for(const f of medium)send(f.m,'detail','d'+i++);
   for(const {r:q,grid} of fallbackFine){const m=farMesh(q,grid,[],observer);m.levels=meshLevels(grid.heights,grid.sources,q.size,undefined,undefined,grid.flags);send(m,'detail','d'+i++)}
-  postMessage({type:'done',baseZ,allAround,base:patches.length,baseRequested:regions.length,missingSamples,totalSamples,detail:stitchedFine.length+fallbackFine.length,requested:detail.length,medium:medium.length,mediumTried,seams:(stitchedNear?1:0)+stitchedFine.length+medium.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
+  postMessage({type:'done',...tileStatus(),baseZ,allAround,base:patches.length,baseRequested:regions.length,missingSamples,totalSamples,detail:stitchedFine.length+fallbackFine.length,requested:detail.length,medium:medium.length,mediumTried,seams:(stitchedNear?1:0)+stitchedFine.length+medium.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
  }catch(e){postMessage({type:'error',message:String(e.message||e)})}
 };
