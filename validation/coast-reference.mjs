@@ -119,3 +119,6 @@ import {allAroundRegions} from '../public/terrain-lab-far.mjs';
  console.log('MATERIAL WATER reference',JSON.stringify({lat,lon,z:16,color:a?Array.from(a.slice(p.i,p.i+4)):null,water:a?isWaterPixelReference(a,p.i):null}));
 }
 function isWaterPixelReference(a,i){return a[i]===190&&a[i+1]===210&&a[i+2]===255&&a[i+3]===255}
+
+import {coverRequest,classifyCoverImage} from '../public/terrain-lab-cover.mjs';
+try{const q=coverRequest({lat:36.7015,lon:137.272472});const res=await fetch(q.url,{signal:AbortSignal.timeout(25000)});if(!res.ok)throw Error('HTTP '+res.status);const a=PNG.sync.read(Buffer.from(await res.arrayBuffer()));const m=classifyCoverImage(a.data);console.log('COVER live reference',JSON.stringify({width:a.width,height:a.height,counts:m.counts,cors:res.headers.get('access-control-allow-origin')}))}catch(e){console.log('COVER live unavailable',e.message)}
