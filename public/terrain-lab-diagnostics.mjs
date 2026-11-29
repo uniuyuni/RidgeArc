@@ -37,9 +37,9 @@ export function intersectMesh(p,idx,codes,o,d,limit=120000,hideWater=false,minim
   closest=t;best={distance:t,triangle:i/3,ids,weights,codes:src,vertices:ids.map(j=>Array.from(p.subarray(j*3,j*3+3)))};
  }return best;
 }
-export function geographic(p){
- const [e,n,z]=p,lat0=OBSERVER.lat*DEG,radial=R+z,c=Math.cos(lat0),s=Math.sin(lat0),eq=radial*c-n*s;
- return {lat:Math.atan2(radial*s+n*c,Math.hypot(eq,e))/DEG,lon:OBSERVER.lon+Math.atan2(e,eq)/DEG,height:Math.hypot(e,n,radial)-R};
+export function geographic(p,observer=OBSERVER){
+ const [e,n,z]=p,lat0=observer.lat*DEG,radial=R+z,c=Math.cos(lat0),s=Math.sin(lat0),eq=radial*c-n*s;
+ return {lat:Math.atan2(radial*s+n*c,Math.hypot(eq,e))/DEG,lon:observer.lon+Math.atan2(e,eq)/DEG,height:Math.hypot(e,n,radial)-R};
 }
 export function edgeIndices(indices){
  const out=new Uint32Array(indices.length*2);
