@@ -21,7 +21,7 @@ in vec3 world;in float water;in float depthZ;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
 uniform float shadeStrength;
-uniform bool solar,shadows,reliefLighting;
+uniform bool solar,shadows,reliefLighting,coolPalette;
 uniform float shadowStrength;
 uniform vec3 sunDir,lightRight,lightUp;
 uniform sampler2D nearShadow,farShadow;
@@ -99,15 +99,28 @@ void main(){
    // Direct sunlight is additive; cast shadow modulates it and adds a tint,
    // never replaces the terrain's local contrast with a constant color.
    float twilight=.22+.78*day;
-   vec3 relief=land*twilight*vec3(.82,.88,.98);
    float occlusion=1.-visibility;
-   vec3 tint=mix(vec3(1.),vec3(.66,.76,.90),shadowStrength*occlusion);
-   land=relief*tint+base*directColor*direct*.42;
+   if(coolPalette){
+    // Exact 07.2 palette for visual comparison, not observed snow.
+    vec3 relief=land*twilight*vec3(.82,.88,.98);
+    vec3 tint=mix(vec3(1.),vec3(.66,.76,.90),shadowStrength*occlusion);
+    land=relief*tint+base*directColor*direct*.42;
+   }else{
+    // Neutral proxy reflectance: preserve the original luminance/relief,
+    // but do not encode seasonal surface colors without surface data.
+    float gray=dot(base,vec3(.2126,.7152,.0722));
+    float relief=gray*mix(.84,shade,shadeStrength)*twilight*.88;
+    // No blue tint on directly lit surfaces. A slight blue tint in
+    // terrain shadow is a display approximation of diffuse skylight.
+    vec3 tint=mix(vec3(1.),vec3(.69,.75,.84),shadowStrength*occlusion);
+    land=vec3(relief)*tint+gray*directColor*direct*.42;
+   }
   }else land=base*(ambient+direct*directColor*.85);
   // Display aerial perspective after illumination, so distant shadows
   // do not become opaque navy silhouettes. No change to occlusion.
   float haze=(1.-exp(-d/55000.))*.42*day;
-  land=mix(land,vec3(112.,143.,166.)*(.45+.55*day),haze);
+  vec3 hazeColor=reliefLighting&&!coolPalette?vec3(139.,143.,148.):vec3(112.,143.,166.);
+  land=mix(land,hazeColor*(.45+.55*day),haze);
  }
  // Water uses one neutral color. Unknown regions are not painted as water.
  vec3 sea=vec3(91.,126.,151.);if(solar)sea*=.35+.65*smoothstep(-8.,8.,degrees(asin(sunDir.z)));
@@ -293,7 +306,7 @@ export function createMeshRenderer(canvas){
   if(!bounds.every(Number.isFinite))bounds.fill(0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength','solar','shadows','reliefLighting','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
  let target=null;
  function depthTarget(w,h){
   if(target&&target.w===w&&target.h===h)return target;
@@ -305,7 +318,7 @@ export function createMeshRenderer(canvas){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);target=null;throw Error('稜線診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);return target={fb,tex,depth,w,h};
  }
- function draw({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,shadowStrength=.65,cull=true},diagnostic=false){
+ function draw({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true},diagnostic=false){
   const w=canvas.width,h=canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic,shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -315,7 +328,7 @@ export function createMeshRenderer(canvas){
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(solar)drawSky(solarFrame,a,c,s,f,w,h);
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness);
-  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
   if(solar){gl.uniform3fv(locations.sunDir,solarFrame.sun);gl.uniform3fv(locations.lightRight,solarFrame.right);gl.uniform3fv(locations.lightUp,solarFrame.up)}
   // Active samplers must never reference the diagnostic framebuffer attachment,
   // even when their conditional shader branch is disabled.
