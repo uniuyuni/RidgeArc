@@ -54,7 +54,7 @@ export function createFieldMeshPreview(notify=()=>{}){
    const seaMode=fieldMeshWaterMode(location,options.seaMode),inspectStyle=options.inspectStyle??'normal';
    const d=Math.min(globalThis.devicePixelRatio||1,1.5),width=Math.max(1,Math.round(w*d)),height=Math.max(1,Math.round(h*d));
    if(surface.width!==width)surface.width=width;if(surface.height!==height)surface.height=height;
-   lastOptions={date:options.date,minute:options.minute,lighting:options.lighting,style:options.style,meshStep:options.meshStep,seaMode,waterTexture:water&&options.waterTexture!==false,inspectStyle,ready:done};
+   lastOptions={date:options.date,minute:options.minute,lighting:options.lighting,style:options.style,meshStep:options.meshStep,seaMode,waterTexture:water&&options.waterTexture!==false,inspectStyle,ready:done,aspect:w/h};
    renderer.draw(terrainSceneView({az:view.az,pitch:view.pitch,fov:view.fov,height:view.height},location,ground,lastOptions));
    ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep=lastOptions.meshStep;ctx.canvas.dataset.meshStyle=lastOptions.style;ctx.canvas.dataset.meshLighting=lastOptions.lighting;ctx.canvas.dataset.meshEye=String(ground+view.height);ctx.canvas.dataset.meshSeaMode=seaMode;ctx.canvas.dataset.meshInspectStyle=inspectStyle;ctx.canvas.dataset.meshGroundDelta=(ground-profile.ground).toFixed(2);return true;
   }catch(e){message='3D 描画失敗：'+e.message;return false}

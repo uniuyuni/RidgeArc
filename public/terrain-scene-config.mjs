@@ -4,7 +4,8 @@ export function terrainSceneView(view,observer,ground,{date,minute,lighting='sol
  return {...view,eye:(ground??0)+view.height,projection,mode,style,meshStep,seaMode,waterTexture,inspectStyle,panoramaSamples,solarFrame:lighting==='fixed'?null:solarFrame(date,minute,observer),castShadows:lighting==='solar'&&ready,filterShadow,reliefLighting,coolPalette,shadowStrength,...extra};
 }
 export function terrainComparisonParams(observer,subject,bearing,view,options){
- const p=new URLSearchParams({lat:String(observer.lat),lon:String(observer.lon),bearing:String(bearing),allAround:'1',az:String(view.az),pitch:String(view.pitch),fov:String(view.fov),height:String(view.height),date:options.date,minute:String(options.minute),style:options.style,lighting:options.lighting,meshStep:options.meshStep,seaMode:options.seaMode,waterTexture:options.waterTexture?'1':'0'});
+ const p=new URLSearchParams({lat:String(observer.lat),lon:String(observer.lon),bearing:String(bearing),allAround:'1',az:String(view.az),pitch:String(view.pitch),fov:String(view.fov),height:String(view.height),date:options.date,minute:String(options.minute),style:options.style,lighting:options.lighting,meshStep:options.meshStep,seaMode:options.seaMode,waterTexture:options.waterTexture?'1':'0',inspectStyle:options.inspectStyle??'normal'});
+ if(Number.isFinite(options.aspect)&&options.aspect>0)p.set('aspect',String(options.aspect));
  if(subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)){p.set('subjectLat',subject.lat);p.set('subjectLon',subject.lon)}
  return p;
 }

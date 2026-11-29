@@ -32,7 +32,10 @@ if(custom&&!allAround){const a=document.createElement('a'),u=new URL(location.hr
 $('locationForm').onsubmit=e=>{e.preventDefault();const u=new URL(location.href);for(const k of ['lat','lon','bearing'])u.searchParams.set(k,new FormData(e.currentTarget).get(k));location.href=u.href};
 const defaults={az:bearing,pitch:.4,fov:9,height:1.6};$('az').value=bearing;
 if(custom||allAround)$('seaMode').value='analytic';
-for(const k of ['az','pitch','fov','height','date','minute','style','lighting','meshStep','seaMode'])if(params.has(k)){const el=$(k),v=params.get(k);if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===v))el.value=v}else if(el.type==='date'){el.value=v}else if(Number.isFinite(+v))el.value=v;}
+if(params.has('aspect')){const aspect=+params.get('aspect');if(Number.isFinite(aspect)&&aspect>=.1&&aspect<=10){const scene=canvas.parentElement;scene.style.width='min(100%, '+(Math.min(65*aspect,1000))+'vh, '+(620*aspect)+'px)';scene.style.aspectRatio=String(aspect);canvas.style.height='100%';scene.style.marginInline='auto'}}
+// Match FIELD limits only for a comparison URL, not regular Lab settings.
+if(params.has('aspect')){Object.assign($('pitch'),{min:'-65',max:'75'});$('fov').max='180';Object.assign($('height'),{min:'0',max:'300',step:'any'});$('minute').step='any'}
+for(const k of ['az','pitch','fov','height','date','minute','style','lighting','meshStep','seaMode','inspectStyle'])if(params.has(k)){const el=$(k),v=params.get(k);if(el.tagName==='SELECT'){if([...el.options].some(o=>o.value===v))el.value=v}else if(el.type==='date'){el.value=v}else if(Number.isFinite(+v))el.value=v;}
 if(params.has('pitch')&&+$('pitch').max<+params.get('pitch')){$('pitch').max='75';$('pitch').value=params.get('pitch')}
 let buildingGround=[],nearestBuilding=null;
 let renderer,ground=null,ready=false,frame=0,farTriangles=0,detailTriangles=0,farBytes=0,overlayTimer=0,subjectPoint=null,subjectHeight=null,subjectSource=null,allReady=false,lastSubjectKey='',lastSubject='unknown',drag=null,wheelTimer=0,moving=false,lastView=null;
