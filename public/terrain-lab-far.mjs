@@ -1,15 +1,32 @@
-import {DEG} from './core.mjs';
+import {DEG,R} from './core.mjs';
 import {decodeElevation} from './core.mjs';
 import {isMappedWaterPixel,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {pixelXY,pixelLatLon,OBSERVER,buildMesh,region} from './terrain-lab-mesh.mjs';
 // Fixed southeast research sector, not a global LOD engine. z12 patches
 // share a full row/column at the same native sample coordinates.
 export const BASE_Z=12,DETAIL_Z=14,DETAIL_LIMIT=12;
-export function farRegions(){
- const [x,y]=pixelXY(OBSERVER.lat,OBSERVER.lon,BASE_Z),a=Math.floor(x/256),b=Math.floor(y/256);
+export function farRegions(observer=OBSERVER,bearing=null){
+ const [x,y]=pixelXY(observer.lat,observer.lon,BASE_Z),a=Math.floor(x/256),b=Math.floor(y/256);
+ if(bearing!==null)return directionalRegions(observer,bearing,a,b);
  const out=[];
  for(let j=-1;j<=4;j++)for(let i=-1;i<=8;i++)out.push({x:(a+i)*256,y:(b+j)*256,size:257,z:BASE_Z});
  return out;
+}
+// At most the same 60 patches as the original Lab. Prioritize the 3x3
+// neighborhood, then a forward sector (±35° with tile-radius allowance).
+// It is a bounded acquisition policy, NOT a certified full viewshed.
+function directionalRegions(observer,bearing,a,b){
+ const out=[],tileMeters=2*Math.PI*R*Math.cos(observer.lat*DEG)/2**BASE_Z;
+ const radius=Math.ceil(85000/tileMeters)+2,halfDiag=tileMeters*Math.SQRT1_2;
+ for(let j=-radius;j<=radius;j++)for(let i=-radius;i<=radius;i++){
+  const x=(a+i)*256,y=(b+j)*256,[lat,lon]=pixelLatLon(x+128,y+128,BASE_Z);
+  const east=(lon-observer.lon)*DEG*R*Math.cos(observer.lat*DEG),north=(lat-observer.lat)*DEG*R,d=Math.hypot(east,north);
+  const az=(Math.atan2(east,north)/DEG+360)%360,delta=Math.abs(((az-bearing+540)%360)-180);
+  const near=Math.abs(i)<=1&&Math.abs(j)<=1;
+  if(!near&&(d>85000+halfDiag||delta>35+Math.asin(Math.min(1,halfDiag/Math.max(1,d)))/DEG))continue;
+  out.push({x,y,size:257,z:BASE_Z,score:near?-100000+d:d*(1+delta/180)});
+ }
+ return out.sort((a,b)=>a.score-b.score).slice(0,60).map(({score,...q})=>q);
 }
 export async function loadNative(r,fetchTile){
  const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),tiles=new Map();
@@ -47,7 +64,7 @@ export async function classifyNativeWater(r,g,fetchTile){
  }));
  return g;
 }
-export function ridgeCandidates(patches,eye=2){
+export function ridgeCandidates(patches,eye=2,bearing=null){
  const peaks=new Map();
  for(const {region:r,positions,materials,counts,indices,valid} of patches){
   const n=r.size;
@@ -56,7 +73,7 @@ export function ridgeCandidates(patches,eye=2){
    const e=positions[i*3],north=positions[i*3+1],z=positions[i*3+2],d=Math.hypot(e,north);
    if(d<20000||d>85000)continue;
    const az=(Math.atan2(e,north)/DEG+360)%360;
-   if(az<95||az>145)continue;
+   if(bearing===null?az<95||az>145:Math.abs(((az-bearing+540)%360)-180)>35)continue;
    const angle=Math.atan2(z-eye,d),bin=Math.floor(az);
    const prev=peaks.get(bin);
    if(!prev||angle>prev.angle){
@@ -83,4 +100,4 @@ export function coverageForDetail(r,g){
  // Do not replace a coarse patch where high detail has missing samples.
  return g.heights.every(Number.isFinite);
 }
-export function farMesh(r,g,exclude=[]){return buildMesh(r,g.heights,g.sources,OBSERVER,outsideRegions(r,exclude),g.flags)}
+export function farMesh(r,g,exclude=[],observer=OBSERVER){return buildMesh(r,g.heights,g.sources,observer,outsideRegions(r,exclude),g.flags)}

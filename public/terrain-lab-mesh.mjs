@@ -8,8 +8,9 @@ export function pixelXY(lat,lon,z=Z){
 export function pixelLatLon(x,y,z=Z){
  const n=256*2**z;return [Math.atan(Math.sinh(Math.PI*(1-2*(y+.5)/n)))/DEG,(x+.5)/n*360-180];
 }
-export function region(size=SIZE,fixture=false){
- const [x,y]=pixelXY(fixture?OBSERVER.lat:(OBSERVER.lat+SUBJECT.lat)/2,fixture?OBSERVER.lon:(OBSERVER.lon+SUBJECT.lon)/2);
+export function region(size=SIZE,fixture=false,observer=OBSERVER,subject=SUBJECT){
+ const center=fixture||!subject?observer:{lat:(observer.lat+subject.lat)/2,lon:(observer.lon+subject.lon)/2};
+ const [x,y]=pixelXY(center.lat,center.lon);
  return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z};
 }
 const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['pale',14,6]];
@@ -86,9 +87,9 @@ export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true,f
  const provenance=Uint8Array.from(sources,(s,i)=>s|(flags?.[i]??0));
  return {positions,materials,provenance,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
 }
-export function fixtureGrid(r){
+export function fixtureGrid(r,observer=OBSERVER){
  const heights=new Float32Array(r.size*r.size),sources=new Uint8Array(heights.length).fill(1);
- const [ox,oy]=pixelXY(OBSERVER.lat,OBSERVER.lon,r.z);
+ const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z);
  for(let y=0;y<r.size;y++)for(let x=0;x<r.size;x++){
   const dx=r.x+x-ox,dy=r.y+y-oy;
   heights[y*r.size+x]=2+12*Math.exp(-((dx-65)**2+(dy-30)**2)/150);

@@ -1,4 +1,5 @@
 import {DEG} from './core.mjs';
+import {OBSERVER} from './terrain-lab-mesh.mjs';
 import {cameraPlanes,outsideFrustum} from './terrain-lab-camera.mjs';
 import {selectMesh,viewRay,rayBox,intersectMesh,geographic,edgeIndices} from './terrain-lab-diagnostics.mjs';
 import {panoramaSource} from './terrain-lab-panorama.mjs';
@@ -154,7 +155,7 @@ uniform sampler2D fineMask,coarseMask;
 uniform vec4 fineRect,coarseRect;
 uniform vec2 factors;
 uniform bool diagnostic,landscape,fillBackground;
-uniform float seaBrightness;
+uniform float seaBrightness,observerLat;
 out vec4 color;
 float lookupMask(sampler2D m,vec4 rect,float factor,vec2 delta){
  vec2 uv=(rect.xy+factor*delta)/rect.zw;
@@ -172,7 +173,7 @@ void main(){
  // The depth test admits only untouched background; no inferred depth is written.
  if(fillBackground){gl_FragDepth=1.;color=vec4((landscape?vec3(91.,126.,151.):vec3(82.,109.,132.))*seaBrightness/255.,1.);return;}
  // Exact spherical ENU to geographic offsets, then local Mercator.
- const float lat0=0.64257228565315; // observer latitude replaced below
+ float lat0=observerLat;
  float cs=cos(lat0),sn=sin(lat0);
  float radial=R+p.z;
  float east=p.x,north=p.y,eq=radial*cs-north*sn;
@@ -243,7 +244,7 @@ void main(){
  color=vec4(floor(distanceCode/65536.),floor(mod(distanceCode,65536.)/256.),mod(distanceCode,256.),255.)/255.;
 }
 `;
-export function createMeshRenderer(canvas){
+export function createMeshRenderer(canvas,observer=OBSERVER){
  const gl=canvas.getContext('webgl2',{antialias:true,depth:true,alpha:false,preserveDrawingBuffer:true});
  if(!gl)throw Error('WebGL2 が利用できません');
  const shader=(kind,src)=>{const s=gl.createShader(kind);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s};
@@ -251,7 +252,7 @@ export function createMeshRenderer(canvas){
  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
  const seaProgram=gl.createProgram();gl.attachShader(seaProgram,shader(gl.VERTEX_SHADER,seaVS));gl.attachShader(seaProgram,shader(gl.FRAGMENT_SHADER,seaFS));gl.linkProgram(seaProgram);
  if(!gl.getProgramParameter(seaProgram,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(seaProgram));
- const seaVAO=gl.createVertexArray(),seaLocations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','fineMask','coarseMask','fineRect','coarseRect','factors','fillBackground','seaBrightness'].map(n=>[n,gl.getUniformLocation(seaProgram,n)]));
+ const seaVAO=gl.createVertexArray(),seaLocations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','fineMask','coarseMask','fineRect','coarseRect','factors','fillBackground','seaBrightness','observerLat'].map(n=>[n,gl.getUniformLocation(seaProgram,n)]));
  let seaMasks=null;
  function setSeaMasks(fine,coarse){
   if(seaMasks)for(const m of seaMasks)gl.deleteTexture(m.tex);
@@ -270,7 +271,7 @@ export function createMeshRenderer(canvas){
   const l=seaLocations;gl.useProgram(seaProgram);gl.bindVertexArray(seaVAO);
   gl.uniform3f(l.eye,0,0,eye);gl.uniform3f(l.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(l.up,-Math.sin(a)*s,-Math.cos(a)*s,c);gl.uniform3f(l.forward,Math.sin(a)*c,Math.cos(a)*c,s);
-  gl.uniform2f(l.scale,f,f*w/h);gl.uniform1i(l.diagnostic,diagnostic?1:0);gl.uniform1i(l.landscape,style==='distance'?0:1);gl.uniform1i(l.fillBackground,fill?1:0);gl.uniform1f(l.seaBrightness,brightness);
+  gl.uniform2f(l.scale,f,f*w/h);gl.uniform1i(l.diagnostic,diagnostic?1:0);gl.uniform1i(l.landscape,style==='distance'?0:1);gl.uniform1i(l.fillBackground,fill?1:0);gl.uniform1f(l.seaBrightness,brightness);gl.uniform1f(l.observerLat,observer.lat*DEG);
   for(let i=0;i<2;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,seaMasks[i].tex)}
   gl.uniform1i(l.fineMask,0);gl.uniform1i(l.coarseMask,1);gl.uniform4fv(l.fineRect,seaMasks[0].rect);gl.uniform4fv(l.coarseRect,seaMasks[1].rect);gl.uniform2f(l.factors,seaMasks[0].factor,seaMasks[1].factor);
   gl.drawArrays(gl.TRIANGLES,0,3);gl.activeTexture(gl.TEXTURE0);
@@ -444,7 +445,7 @@ export function createMeshRenderer(canvas){
    if(hit&&entry>hit.distance)break;
    const p=readBuffer(m.vertex,new Float32Array(m.vertexCount*3)),idx=readBuffer(q.index,new Uint32Array(q.count)),codes=readBuffer(m.provenance,new Uint8Array(m.vertexCount));
    const v=intersectMesh(p,idx,codes,o,ray,hit?.distance??120000,view.seaMode==='off');
-   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance));hit={...v,...loc,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(geographic)}}
+   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance),observer);hit={...v,...loc,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(p=>geographic(p,observer))}}
   }
   return hit;
  }
