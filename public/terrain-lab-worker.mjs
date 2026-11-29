@@ -16,7 +16,7 @@ self.onmessage=async({data})=>{
   const failedTiles=new Map();
   const getTile=async key=>{const tile=await cachedTile(key,{onFailure:({message})=>failedTiles.set(key,message)});if(tile)failedTiles.delete(key);return tile};
   const observer=data.observer??OBSERVER,subject=data.subject===undefined?SUBJECT:data.subject,bearing=data.bearing??null;
-  const mappedWaterEnabled=bearing!==null||!!data.allAround;
+  const mappedWaterEnabled=bearing!==null||!!data.allAround,lodOptions={preserveRelief:!!data.preserveRelief};
   const t=performance.now(),r=region(data.fixture?257:1025,data.fixture,observer,subject);
   const g=data.fixture?fixtureGrid(r,observer):await loadGrid(r,getTile,(source,done,total)=>postMessage({type:'progress',source,done,total}));
   g.flags??=new Uint8Array(g.sources.length);
@@ -33,7 +33,7 @@ self.onmessage=async({data})=>{
   let ground=groundAt(r,originalHeights,observer.lat,observer.lon);
   let nearMissing=g.heights.reduce((n,h)=>n+(!Number.isFinite(h)?1:0),0);
   const tileStatus=()=>({nearMissing,tileFailures:failedTiles.size,tileFailureExamples:[...failedTiles].slice(0,3)});
-  const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);
+  const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags,lodOptions);
   send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater});
   if(data.fixture||data.nearOnly){postMessage({type:'done',...tileStatus()});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
@@ -80,10 +80,10 @@ self.onmessage=async({data})=>{
   }
   // Build all replacement seams before transferring any coarse vertices.
   // Exact coarse boundary vertices are shared by the transition strips.
-  const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo),g,nearPlan,lookup,protect,true);
-  if(stitchedNear||recoveredNear){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
+  const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo),g,nearPlan,lookup,protect,true,lodOptions);
+  if(stitchedNear||recoveredNear){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags,lodOptions);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
   const stitchedFine=[],fallbackFine=[];
-  for(const f of fine){const p=stitchPlan(f.r,baseZ),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m){stitchedFine.push({...f,p,m});recoveredDetail+=f.recovered}else if(!allAround&&(bearing===null||data.compactFar)){fallbackFine.push(f);recoveredDetail+=f.recovered}}
+  for(const f of fine){const p=stitchPlan(f.r,baseZ),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup,undefined,false,lodOptions);if(m){stitchedFine.push({...f,p,m});recoveredDetail+=f.recovered}else if(!allAround&&(bearing===null||data.compactFar)){fallbackFine.push(f);recoveredDetail+=f.recovered}}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);
   // Insert medium-resolution patches only where they can replace the same
   // coarse cells without overlapping a near or high-detail replacement.
@@ -101,7 +101,7 @@ self.onmessage=async({data})=>{
     const grid=await loadNative(q,getTile),recovered=recoverDetailFromBase(q,grid,baseZ,lookup);
     if(coverageForDetail(q,grid)){
      if(mappedWaterEnabled)await markMappedWater(q,grid,getTile,q.z);
-     const m=stitchMesh(farMesh(q,grid,[],observer),grid,p,lookup,undefined,true);
+     const m=stitchMesh(farMesh(q,grid,[],observer),grid,p,lookup,undefined,true,lodOptions);
      if(m){medium.push({r:q,grid,p,m});detailPlans.push(p);recoveredDetail+=recovered}
     }
     postMessage({type:'progress',source:'中間精細DEM z12 ('+medium.length+'件接続)',done:mediumTried,total:MEDIUM_LIMIT+12});
@@ -117,13 +117,13 @@ self.onmessage=async({data})=>{
   const nearFallback=stitchedNear?[]:[r],detailFallback=fallbackFine.map(f=>f.r);
   for(let i=0;i<patches.length;i++){
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);
-   const levels=meshLevels(grid.heights,grid.sources,q.size,baseInclude,undefined,grid.flags),refinedLevels=meshLevels(grid.heights,grid.sources,q.size,refinedInclude,undefined,grid.flags);
+   const levels=meshLevels(grid.heights,grid.sources,q.size,baseInclude,undefined,grid.flags,lodOptions),refinedLevels=meshLevels(grid.heights,grid.sources,q.size,refinedInclude,undefined,grid.flags,lodOptions);
    // Transfer separate buffers because base and refined are independent.
    postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,indices:base,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,...(mesh.sampleInfo?[mesh.sampleInfo.buffer]:[]),base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
   }
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
   for(const f of medium)send(f.m,'detail','d'+i++);
-  for(const {r:q,grid} of fallbackFine){const m=farMesh(q,grid,[],observer);m.levels=meshLevels(grid.heights,grid.sources,q.size,undefined,undefined,grid.flags);send(m,'detail','d'+i++)}
+  for(const {r:q,grid} of fallbackFine){const m=farMesh(q,grid,[],observer);m.levels=meshLevels(grid.heights,grid.sources,q.size,undefined,undefined,grid.flags,lodOptions);send(m,'detail','d'+i++)}
   postMessage({type:'done',...tileStatus(),recoveredNear,recoveredDetail,baseZ,allAround,base:patches.length,baseRequested:regions.length,missingSamples,totalSamples,detail:stitchedFine.length+fallbackFine.length,requested:detail.length,medium:medium.length,mediumTried,seams:(stitchedNear?1:0)+stitchedFine.length+medium.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
  }catch(e){postMessage({type:'error',message:String(e.message||e)})}
 };

@@ -120,7 +120,7 @@ export function seamGroundAt(triangles,x,y){
 const chain=(x0,y0,x1,y1)=>{const n=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)),a=[];for(let i=0;i<=n;i++)a.push([x0+Math.sign(x1-x0)*i,y0+Math.sign(y1-y0)*i]);return a};
 // Connect two monotone chains with a zipper; both chains retain every
 // sample. Their four corner connector edges are shared by adjacent sides.
-export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false){
+export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false,lodOptions){
  const n=mesh.region.size,include=innerCells(p),outer=[],ids=new Map(),triangles=[];
  function vertex(x,y){
   const key=x+'/'+y;if(ids.has(key))return ids.get(key);
@@ -151,7 +151,7 @@ export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false){
  positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);if(sampleInfo)sampleInfo.set(mesh.sampleInfo);
  outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32;if(sampleInfo)sampleInfo[n*n+i]=v.sampleInfo??0});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
- const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags);
+ const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags,lodOptions);
  let seamGround=null;
  if(captureGround){
   const k=2**(mesh.region.z-p.z),r=mesh.region;

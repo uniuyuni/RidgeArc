@@ -49,3 +49,17 @@ test('simplified grid retains valid alternate triangles in incomplete cells',()=
  assert.deepEqual([...lod],[...native]);
  assert.ok([...lod].every(i=>Number.isFinite(h[i])));
 });
+
+test('manual LOD reduces rough real-like terrain despite strict relief rejection',()=>{
+ const n=65,h=Float32Array.from({length:n*n},(_,i)=>((i%n)%2)*7+(Math.floor(i/n)%2)*11),s=new Uint8Array(n*n).fill(1);
+ const full=triangleIndices(h,n),guarded=simplifiedIndices(h,s,n,16),manual4=simplifiedIndices(h,s,n,4,undefined,undefined,null,{preserveRelief:false}),manual16=simplifiedIndices(h,s,n,16,undefined,undefined,null,{preserveRelief:false});
+ assert.equal(guarded.length,full.length);
+ assert.ok(manual16.length<manual4.length&&manual4.length<full.length);
+ assert.equal(area(manual16,n),64**2);
+});
+test('manual coarse blocks subdivide around holes and protected cells',()=>{
+ const n=33,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1);h[9*n+9]=NaN;s[17*n+17]=6;
+ const include=(x,y)=>!(x>=20&&x<25&&y>=20&&y<25),protect=(x,y,k)=>x<=2&&x+k>=2&&y<=2&&y+k>=2;
+ const full=triangleIndices(h,n,include),coarse=simplifiedIndices(h,s,n,16,include,protect,null,{preserveRelief:false});
+ assert.equal(area(coarse,n),area(full,n));assert.ok(coarse.length<full.length);assert.ok([...coarse].every(i=>Number.isFinite(h[i])));assert.ok(coarse.includes(2*n+2));
+});

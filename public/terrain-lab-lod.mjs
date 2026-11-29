@@ -9,7 +9,7 @@ import {waterVertex} from './terrain-lab-water.mjs';
 // triangle then differ by at most 1 m in interpolated DEM height at the
 // same grid coordinate (not a bound on projected angular error).
 export const LOD_PLANE_TOLERANCE=.5;
-export function simplifiedIndices(heights,sources,n,stride,include=()=>true,protect=()=>false,provenanceFlags=null){
+export function simplifiedIndices(heights,sources,n,stride,include=()=>true,protect=()=>false,provenanceFlags=null,{preserveRelief=true}={}){
  if(stride<2||stride%2||(n-1)%stride)throw Error('invalid grid stride');
  const blocks=(n-1)/stride,flags=new Uint8Array(blocks*blocks);
  const allowed=new Uint8Array((n-1)*(n-1)),cells=n-1;
@@ -21,7 +21,7 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
   for(let j=0;ok&&j<=stride;j++)for(let i=0;ok&&i<=stride;i++){
    const k=(y+j)*n+x+i;
    if(!Number.isFinite(heights[k])||waterVertex(sources[k],provenanceFlags?.[k])!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
-   if(Math.abs(heights[k]-(h0+i*dx+j*dy))>LOD_PLANE_TOLERANCE)flat=false;
+   if(preserveRelief&&Math.abs(heights[k]-(h0+i*dx+j*dy))>LOD_PLANE_TOLERANCE)flat=false;
   }
   flags[by*blocks+bx]=ok?(flat?1:2):0;
  }
@@ -37,15 +37,14 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
   if(!coarse(bx,by)){
    // A relief-only rejection can use smaller blocks, with a fully
    // sampled perimeter matching the adjacent coarse fan or native block.
-   if(flags[by*blocks+bx]===2&&s>4&&s%4===0){
-    const side=s+1,h=new Float32Array(side*side),src=new Uint8Array(side*side);
+   if((flags[by*blocks+bx]===2||!preserveRelief)&&s>4&&s%4===0){
+    const side=s+1,h=new Float32Array(side*side),src=new Uint8Array(side*side),pf=provenanceFlags?new Uint8Array(side*side):null;
     for(let j=0;j<side;j++){
      h.set(heights.subarray((y+j)*n+x,(y+j)*n+x+side),j*side);
-     src.set(sources.subarray((y+j)*n+x,(y+j)*n+x+side),j*side);
+     src.set(sources.subarray((y+j)*n+x,(y+j)*n+x+side),j*side);if(pf)pf.set(provenanceFlags.subarray((y+j)*n+x,(y+j)*n+x+side),j*side);
     }
-    // Parent already guarantees homogeneous water material and inclusion.
-    src.fill(waterVertex(sources[a],provenanceFlags?.[a])?6:1);
-    const idx=simplifiedIndices(h,src,side,4),global=k=>(y+Math.floor(k/side))*n+x+k%side;
+    // Sub-blocks keep the real water classes, clipping and camera protection.
+    const idx=simplifiedIndices(h,src,side,4,(i,j)=>!!allowed[(y+j)*cells+x+i],(i,j,k)=>protect(x+i,y+j,k),pf,{preserveRelief}),global=k=>(y+Math.floor(k/side))*n+x+k%side;
     for(let i=0;i<idx.length;i+=3)add(global(idx[i]),global(idx[i+1]),global(idx[i+2]));
     continue;
    }
@@ -66,6 +65,6 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
  }
  return out.slice(0,len);
 }
-export function meshLevels(h,s,n,include,protect,flags){
- return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect,flags)]));
+export function meshLevels(h,s,n,include,protect,flags,options){
+ return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect,flags,options)]));
 }
