@@ -148,3 +148,11 @@ test('three known coarse corners recover an affine surface rather than a stairca
  assert.ok(Math.abs(g.heights[id]-12.25)<1e-6);
  assert.equal(g.sampleInfo[id],15|64);
 });
+
+test('layered ridge selection retains foreground and other azimuths within budget',()=>{
+ const patch=(x,y,e,n,z)=>({region:{x,y,size:2,z:12},positions:new Float32Array([e,n,z,0,0,0,0,0,0,0,0,0]),valid:new Uint8Array([1,0,0,0])});
+ const front=patch(923000,409000,40000,0,3000),near=patch(922500,409000,10000,0,500),back=patch(922000,409000,-40000,0,3000);
+ const old=ridgeCandidates([front,near,back],2,90);
+ const newer=ridgeCandidates([front,near,back],2,90,{layered:true,allAround:true});
+ assert.equal(old.length,1);assert.equal(newer.length,3);assert.ok(newer.some(q=>q.x===old[0].x&&q.y===old[0].y));
+});

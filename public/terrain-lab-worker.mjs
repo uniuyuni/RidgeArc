@@ -5,7 +5,7 @@ import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
 import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched,recoverDetailFromBase,recoveredLocationHeight} from './terrain-lab-seams.mjs';
-import {markMappedWater,MATERIAL_WATER_Z,MATERIAL_WATER_TILES} from './terrain-lab-water.mjs';
+import {markMappedWater,activateRecoveredWater,MATERIAL_WATER_Z,MATERIAL_WATER_TILES} from './terrain-lab-water.mjs';
 import {reconcileFallback} from './terrain-lab-boundary.mjs';
 import {loadSeaMask,waterMaskCoverage} from './terrain-lab-sea.mjs';
 function send(mesh,layer,key,extra={}){
@@ -27,7 +27,7 @@ self.onmessage=async({data})=>{
   g.heights=boundary.heights;
   const boundaryStats={adjusted:boundary.adjusted,maxChange:boundary.maxChange,enabled:!data.rawBoundary&&!data.fixture};
   // Preserve the accepted coastal experiment; enable the new material layer at custom sites.
-  const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17);
+  const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17,{retainUnknown:true});
   const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
   let subjectHeight=subject?groundAt(r,originalHeights,subject.lat,subject.lon):null,subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);
   let ground=groundAt(r,originalHeights,observer.lat,observer.lon);
@@ -66,11 +66,12 @@ self.onmessage=async({data})=>{
    recoveredNear=recoverDetailFromBase(r,g,baseZ,lookup);
    nearMissing-=recoveredNear;
    if(recoveredNear){
+    activateRecoveredWater(g,mappedWater);
     if(ground===null)ground=recoveredLocationHeight(r,originalHeights,g.heights,observer.lat,observer.lon)??(originalHeights===g.heights?groundAt(r,g.heights,observer.lat,observer.lon):null);
     if(subject&&subjectHeight===null){subjectHeight=recoveredLocationHeight(r,originalHeights,g.heights,subject.lat,subject.lon)??(originalHeights===g.heights?groundAt(r,g.heights,subject.lat,subject.lon):null);subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer)}
    }
   }
-  const detail=ridgeCandidates(patches,(ground??0)+1.6,allAround?(bearing??113.4):bearing),fine=[];
+  const detail=ridgeCandidates(patches,(ground??0)+1.6,allAround?(bearing??113.4):bearing,{layered:allAround||bearing!==null,allAround}),fine=[];
   for(let i=0;i<detail.length;i++){
    const q=detail[i],grid=await loadNative(q,getTile);
    const recovered=recoverDetailFromBase(q,grid,baseZ,lookup);

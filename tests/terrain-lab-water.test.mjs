@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {markMappedWater,waterVertex,MAPPED_WATER} from '../public/terrain-lab-water.mjs';
+import {markMappedWater,waterVertex,MAPPED_WATER,activateRecoveredWater} from '../public/terrain-lab-water.mjs';
 import {buildMesh,region} from '../public/terrain-lab-mesh.mjs';
 import {intersectMesh,sourceLabel} from '../public/terrain-lab-diagnostics.mjs';
 test('inland water at positive elevation retains native DEM geometry and provenance',async()=>{
@@ -36,4 +36,14 @@ test('local fragment texture matches absolute Mercator and overrides wet vertex 
  const pts=new Float32Array([-1,10,-1,1,10,-1,0,10,1]),idx=new Uint32Array([0,1,2]),src=new Uint8Array([129,129,129]);
  assert.ok(intersectMesh(pts,idx,src,[0,0,0],[0,1,0],120000,true,.25,()=>1));
  assert.equal(intersectMesh(pts,idx,src,[0,0,0],[0,1,0],120000,true,.25,()=>255),null);
+});
+
+test('water material can be retained before elevation is recovered',async()=>{
+ const r={x:0,y:0,z:17,size:2},g={heights:new Float32Array([NaN,2,3,4]),sources:new Uint8Array([0,5,5,5])};
+ const a=new Uint8Array(256*256*4);a.set([190,210,255,255],0);
+ const stats=await markMappedWater(r,g,async()=>a,17,{retainUnknown:true});
+ assert.equal(stats.pendingCount,1);assert.equal(g.flags[0],0);assert.ok(Number.isNaN(g.heights[0]));
+ g.heights[0]=21;g.sources[0]=5;
+ assert.equal(activateRecoveredWater(g,stats),1);assert.equal(stats.marked,1);assert.equal(stats.minHeight,21);assert.equal(g.flags[0],128);
+ assert.equal(activateRecoveredWater(g,stats),0);
 });
