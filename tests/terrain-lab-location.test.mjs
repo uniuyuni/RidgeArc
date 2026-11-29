@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {labLocation} from '../public/terrain-lab-location.mjs';
 import {region,pixelXY,fixtureGrid,buildMesh,OBSERVER,SUBJECT} from '../public/terrain-lab-mesh.mjs';
-import {farRegions,allAroundRegions,ALL_AROUND_Z,FAR_RADIUS} from '../public/terrain-lab-far.mjs';
+import {farRegions,allAroundRegions,ALL_AROUND_Z,FAR_RADIUS,mediumRegions,plansOverlap} from '../public/terrain-lab-far.mjs';
 import {destination} from '../public/core.mjs';
 import {stitchPlan,outsideStitched} from '../public/terrain-lab-seams.mjs';
 import {surfacePoint,solarFrame} from '../public/terrain-lab-light.mjs';
@@ -57,4 +57,11 @@ test('coarse all-around base supports both near and distant detail stitch plans'
  assert.ok(p&&p.x1>p.x0&&p.ix1>p.ix0);assert.equal(p.z,ALL_AROUND_Z);
  const detail={x:923000,y:409000,z:14,size:257},q=stitchPlan(detail,ALL_AROUND_Z);
  assert.ok(q&&q.x1>q.x0);assert.equal(outsideStitched({x:q.x0,y:q.y0,z:ALL_AROUND_Z},[q])(0,0),false);
+});
+
+test('medium replacements are native z12 and disjoint plans preserve coarse shared cells',()=>{
+ const o={lat:36.7015,lon:137.272472},q=mediumRegions(o,90);
+ assert.ok(q.length>40&&q.every(r=>r.z===12));
+ const a=stitchPlan(q[0],ALL_AROUND_Z),b=stitchPlan(q[1],ALL_AROUND_Z);assert.ok(a&&b);assert.equal(plansOverlap(a,b),false);
+ assert.equal(plansOverlap(a,{...a}),true);assert.equal(plansOverlap(a,{...a,x0:a.x1,x1:a.x1+10}),false);
 });

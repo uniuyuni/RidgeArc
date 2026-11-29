@@ -1,5 +1,5 @@
 import {region,loadGrid,buildMesh,fixtureGrid,triangleIndices} from './terrain-lab-mesh.mjs';
-import {farRegions,allAroundRegions,ALL_AROUND_Z,BASE_Z,loadNative,classifyNativeWater,ridgeCandidates,coverageForDetail,farMesh,outsideRegions} from './terrain-lab-far.mjs';
+import {farRegions,allAroundRegions,ALL_AROUND_Z,BASE_Z,MEDIUM_LIMIT,mediumRegions,plansOverlap,loadNative,classifyNativeWater,ridgeCandidates,coverageForDetail,farMesh,outsideRegions} from './terrain-lab-far.mjs';
 import {getTile} from './terrain-store.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
@@ -61,6 +61,28 @@ self.onmessage=async({data})=>{
   const stitchedFine=[],fallbackFine=[];
   for(const f of fine){const p=stitchPlan(f.r,baseZ),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m)stitchedFine.push({...f,p,m});else if(!allAround&&(bearing===null||data.compactFar))fallbackFine.push(f)}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);
+  // Insert medium-resolution patches only where they can replace the same
+  // coarse cells without overlapping a near or high-detail replacement.
+  const medium=[];let mediumTried=0;
+  if(allAround&&!data.coarseAround){
+   const candidates=mediumRegions(observer,bearing??113.4);
+   for(const q of candidates){
+    if(medium.length>=MEDIUM_LIMIT||mediumTried>=MEDIUM_LIMIT+12)break;
+    const p=stitchPlan(q,baseZ);
+    if(!p||[nearPlan,...detailPlans].some(a=>a&&plansOverlap(a,p)))continue;
+    if(!stitchedNear&&!outsideRegions(q,[r])(0,0))continue;
+    // A failed near stitch keeps its original fine mesh; do not overlap it.
+    if(!stitchedNear){const k=2**(q.z-r.z),x0=(r.x+.5)*k,y0=(r.y+.5)*k,x1=(r.x+r.size-.5)*k,y1=(r.y+r.size-.5)*k;if(q.x+.5<x1&&q.x+q.size-.5>x0&&q.y+.5<y1&&q.y+q.size-.5>y0)continue}
+    mediumTried++;
+    const grid=await loadNative(q,getTile);
+    if(coverageForDetail(q,grid)){
+     if(bearing!==null)await markMappedWater(q,grid,getTile,q.z);
+     const m=stitchMesh(farMesh(q,grid,[],observer),grid,p,lookup);
+     if(m){medium.push({r:q,grid,p,m});detailPlans.push(p)}
+    }
+    postMessage({type:'progress',source:'中間精細DEM z12 ('+medium.length+'件接続)',done:mediumTried,total:MEDIUM_LIMIT+12});
+   }
+  }
   // Retain just the displayed near grid and local base patches intersecting
   // the building search square. Structured clone keeps worker grids intact.
   const [bx,by]=pixelXY(observer.lat,observer.lon,baseZ),pad=1000/(2*Math.PI*6371000*Math.cos(observer.lat*Math.PI/180)/2**(baseZ+8))+2;
@@ -74,7 +96,8 @@ self.onmessage=async({data})=>{
    postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,indices:base,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
   }
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
+  for(const f of medium)send(f.m,'detail','d'+i++);
   for(const {r:q,grid} of fallbackFine){const m=farMesh(q,grid,[],observer);m.levels=meshLevels(grid.heights,grid.sources,q.size,undefined,undefined,grid.flags);send(m,'detail','d'+i++)}
-  postMessage({type:'done',baseZ,allAround,base:patches.length,baseRequested:regions.length,missingSamples,totalSamples,detail:stitchedFine.length+fallbackFine.length,requested:detail.length,seams:(stitchedNear?1:0)+stitchedFine.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
+  postMessage({type:'done',baseZ,allAround,base:patches.length,baseRequested:regions.length,missingSamples,totalSamples,detail:stitchedFine.length+fallbackFine.length,requested:detail.length,medium:medium.length,mediumTried,seams:(stitchedNear?1:0)+stitchedFine.length+medium.length,seamFallback:(stitchedNear?0:1)+fallbackFine.length,waterRepair,ms:performance.now()-start});
  }catch(e){postMessage({type:'error',message:String(e.message||e)})}
 };

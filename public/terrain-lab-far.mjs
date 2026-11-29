@@ -5,7 +5,17 @@ import {pixelXY,pixelLatLon,OBSERVER,buildMesh,region} from './terrain-lab-mesh.
 // Fixed southeast research sector, not a global LOD engine. z12 patches
 // share a full row/column at the same native sample coordinates.
 export const BASE_Z=12,ALL_AROUND_Z=11,DETAIL_Z=14,DETAIL_LIMIT=12;
-export const FAR_RADIUS=85000;
+export const FAR_RADIUS=85000,MEDIUM_LIMIT=40;
+// Additional native z12 patches in the initial viewing direction; keep
+// the coarse all-round base and independently stitched z14 ridge patches.
+export function mediumRegions(observer,bearing){
+ const lat=observer.lat*DEG;
+ return farRegions(observer,bearing).map(q=>{
+  const [a,b]=pixelLatLon(q.x+128,q.y+128,q.z),e=(b-observer.lon)*DEG*R*Math.cos(lat),n=(a-observer.lat)*DEG*R,d=Math.hypot(e,n),az=(Math.atan2(e,n)/DEG+360)%360,delta=Math.abs(((az-bearing+540)%360)-180);
+  return {q,d,delta};
+ }).filter(p=>p.d<=12000||p.delta<=35).sort((a,b)=> (a.delta/35+a.d/85000*.45)-(b.delta/35+b.d/85000*.45)).map(p=>p.q);
+}
+export function plansOverlap(a,b){return a.z===b.z&&a.x0<b.x1&&a.x1>b.x0&&a.y0<b.y1&&a.y1>b.y0}
 // A coarse complete radial domain, independent of camera bearing. Include
 // every tile intersecting a conservative geographic bounding rectangle;
 // discard tiles whose center is farther than radius + a safe tile bound.
