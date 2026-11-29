@@ -77,3 +77,8 @@ import {markMappedWater} from '../public/terrain-lab-water.mjs';
 // not misclassified as a regression of the terrain pipeline.
 import {loadBridgeWays} from '../public/terrain-lab-bridge.mjs';
 try{const ways=await loadBridgeWays({lat:36.7015,lon:137.272472},fetch,{timeout:18000,onProgress:p=>console.log('BRIDGE provider',JSON.stringify(p))});console.log('BRIDGE live reference',JSON.stringify(ways.map(w=>({ids:w.ids,name:w.name,points:w.points,width:w.width}))))}catch(e){console.log('BRIDGE live unavailable',e.message)}
+
+// Probe the legacy GSI rail centerline endpoint; do not assume its schema or availability.
+for(const y of [25575,25576,25577])for(const x of [57757,57758,57759]){
+ try{const r=await fetch('https://cyberjapandata.gsi.go.jp/xyz/experimental_railcl/16/'+x+'/'+y+'.geojson',{signal:AbortSignal.timeout(4000)});if(!r.ok){console.log('RAIL GSI',x,y,r.status);continue}const j=await r.json();console.log('RAIL GSI',x,y,JSON.stringify(j.features?.map(f=>({p:f.properties,g:f.geometry}))).slice(0,12000))}catch(e){console.log('RAIL GSI',x,y,e.message)}
+}
