@@ -38,7 +38,19 @@ uniform vec3 sunDir,lightRight,lightUp;
 uniform sampler2D nearShadow,farShadow;
 uniform vec4 nearRect,farRect;
 uniform bool filterShadow;
+uniform bool edgeFog;
+uniform vec2 coverageDirection;
+uniform vec3 fogColor;
 out vec4 color;
+// Presentation-only fade at the planned sector boundary, not atmospheric visibility.
+vec3 fogged(vec3 rgb){
+ if(!edgeFog)return rgb;
+ float d=length(world.xy);
+ float align=dot(world.xy/max(d,1.),coverageDirection);
+ float lateral=(1.-smoothstep(cos(radians(35.)),cos(radians(25.)),align))*smoothstep(2000.,6500.,d);
+ float radial=smoothstep(70000.,85000.,d);
+ return mix(rgb,fogColor,max(lateral,radial));
+}
 float shadowDepth(sampler2D t,vec2 uv){vec3 q=texture(t,uv).rgb;return dot(q,vec3(65536.,256.,1.))*255./16777215.;}
 vec2 shadowUV(vec4 r,vec3 p){return (vec2(dot(p,lightRight),dot(p,lightUp))-r.xy)/(2.*r.zw)+.5;}
 float blocked(sampler2D t,vec4 r,vec3 p,vec3 n,float bias){
@@ -74,7 +86,7 @@ void main(){
  float d=length(world-eye);
  float t=clamp(log(1.+d/30.)/log(1.+70000./30.),0.,1.);
  vec3 land=vec3(25.,43.,56.)+vec3(107.,108.,112.)*t+vec3(26.,19.,-10.)*exp(-d/250.);
- if(!landscape){color=vec4(mix(land,vec3(82.,109.,132.),step(.5,water))/255.,1.);return;}
+ if(!landscape){color=vec4(fogged(mix(land,vec3(82.,109.,132.),step(.5,water))/255.),1.);return;}
  // Face normal from the rendered triangle; no vertex duplication.
  // Orient upward regardless of triangle winding.
  vec3 n=cross(dFdx(world),dFdy(world));
@@ -139,7 +151,7 @@ void main(){
  }
  // Water uses one neutral color. Unknown regions are not painted as water.
  vec3 sea=vec3(91.,126.,151.);if(solar)sea*=.35+.65*smoothstep(-8.,8.,degrees(asin(sunDir.z)));
- color=vec4(mix(land,sea,step(.5,water))/255.,1.);
+ color=vec4(fogged(mix(land,sea,step(.5,water))/255.),1.);
 }`;
 const seaVS=`#version 300 es
 precision highp float;
@@ -358,7 +370,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(!bounds.every(Number.isFinite))bounds.fill(0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
  function depthTarget(w,h,key='diagnostic'){
   const target=targets.get(key);
@@ -371,7 +383,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal'},diagnostic=false,destination=null){
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false},diagnostic=false,destination=null){
   const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic&&inspectStyle==='normal',shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -382,6 +394,8 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(solar)drawSky(solarFrame,a,c,s,f,w,h);
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness);
   gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.inspectStyle,diagnostic?0:({sources:1,flags:2,slope:3,wire:1}[inspectStyle]??0));gl.uniform1i(locations.wirePass,0);gl.uniform1i(locations.hideWater,seaMode==='off'?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar&&inspectStyle==='normal'?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
+  gl.uniform1i(locations.edgeFog,edgeFog&&Number.isFinite(coverageBearing)&&!diagnostic&&inspectStyle==='normal'?1:0);
+  const fogAz=(coverageBearing??0)*DEG;gl.uniform2f(locations.coverageDirection,Math.sin(fogAz),Math.cos(fogAz));gl.uniform3fv(locations.fogColor,solar?skyPalette(solarFrame.geo):[.49,.64,.74]);
   if(solar){gl.uniform3fv(locations.sunDir,solarFrame.sun);gl.uniform3fv(locations.lightRight,solarFrame.right);gl.uniform3fv(locations.lightUp,solarFrame.up)}
   // Active samplers must never reference the diagnostic framebuffer attachment,
   // even when their conditional shader branch is disabled.
