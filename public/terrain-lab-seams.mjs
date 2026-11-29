@@ -1,4 +1,4 @@
-import {triangleIndices} from './terrain-lab-mesh.mjs';
+import {triangleIndices,groundAt} from './terrain-lab-mesh.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 // A bounded, cartographic repair, not a general ocean fill. Only holes
 // completely surrounded by classified water qualify. Known land, missing
@@ -89,6 +89,17 @@ export function recoverDetailFromBase(r,g,baseZ,lookup){
   recovered++;
  }
  return recovered;
+}
+// Retain unmodified original samples for location queries, even when the
+// display grid has undergone a boundary correction. Fill only query holes
+// for which a real base DEM interpolation was recovered.
+export function recoveredLocationHeight(r,original,display,lat,lon){
+ const raw=groundAt(r,original,lat,lon);
+ if(raw!==null)return raw;
+ if(original===display)return null;
+ const merged=original.slice();
+ for(let i=0;i<merged.length;i++)if(!Number.isFinite(merged[i])&&Number.isFinite(display[i]))merged[i]=display[i];
+ return groundAt(r,merged,lat,lon);
 }
 const chain=(x0,y0,x1,y1)=>{const n=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)),a=[];for(let i=0;i<=n;i++)a.push([x0+Math.sign(x1-x0)*i,y0+Math.sign(y1-y0)*i]);return a};
 // Connect two monotone chains with a zipper; both chains retain every

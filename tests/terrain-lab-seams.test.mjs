@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {enclosedWater,stitchPlan,stitchMesh,outsideStitched,recoverDetailFromBase} from '../public/terrain-lab-seams.mjs';
-import {buildMesh} from '../public/terrain-lab-mesh.mjs';
+import {enclosedWater,stitchPlan,stitchMesh,outsideStitched,recoverDetailFromBase,recoveredLocationHeight} from '../public/terrain-lab-seams.mjs';
+import {buildMesh,pixelLatLon} from '../public/terrain-lab-mesh.mjs';
 test('only bounded water holes are repaired, not shore or map edges',()=>{
  const n=9,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(6);
  h[4*n+4]=NaN;s[4*n+4]=0;h[0]=NaN;s[0]=0;h[2*n+2]=NaN;s[2*n+2]=0;h[1*n+1]=3;s[1*n+1]=1;
@@ -57,4 +57,16 @@ test('a known water corner does not change the geometric base diagonal',()=>{
  const lookup=(x,y)=>x===0&&y===-1?({height:0,provenance:6}):({height:10+2*x+4*y,provenance:5});
  recoverDetailFromBase(r,g,12,lookup);
  assert.ok(Number.isNaN(g.heights[4]));
+});
+
+test('near recovery preserves original location samples and only fills unknown ones',()=>{
+ const r={x:1024,y:1024,size:2,z:17},original=new Float32Array([10,NaN,20,30]),display=new Float32Array([100,NaN,200,300]);
+ const g={heights:display,sources:new Uint8Array([5,0,5,5])};
+ const [lat,lon]=pixelLatLon(r.x+.75,r.y+.25,r.z);
+ assert.equal(recoverDetailFromBase(r,g,11,()=>({height:40,provenance:5})),1);
+ assert.ok(Math.abs(recoveredLocationHeight(r,original,display,lat,lon)-35)<1e-5);
+ assert.ok(Number.isNaN(original[1]));
+ assert.equal(display[0],100);
+ const [lat2,lon2]=pixelLatLon(r.x+.25,r.y+.75,r.z);
+ assert.ok(Math.abs(recoveredLocationHeight(r,original,display,lat2,lon2)-20)<1e-5);
 });
