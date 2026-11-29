@@ -1,3 +1,4 @@
+import {alternateCellDiagonal} from './terrain-lab-mesh.mjs';
 import {waterVertex} from './terrain-lab-water.mjs';
 // Experimental uniform grid simplification. Keep all original samples
 // resident; select different triangle connectivity for visual A/B tests.
@@ -28,7 +29,7 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
   const x=bx*stride,y=by*stride,s=stride,a=y*n+x,b=a+s,c=a+s*n,d=c+s;
   if(!coarse(bx,by)){
    for(let j=0;j<s;j++)for(let i=0;i<s;i++)if(allowed[(y+j)*cells+x+i]){
-    const k=(y+j)*n+x+i;add(k,k+n,k+1);add(k+1,k+n,k+n+1);
+    const k=(y+j)*n+x+i;if(alternateCellDiagonal(heights,k,k+1,k+n,k+n+1)){add(k,k+n,k+n+1);add(k,k+n+1,k+1)}else{add(k,k+n,k+1);add(k+1,k+n,k+n+1)}
    }
    continue;
   }

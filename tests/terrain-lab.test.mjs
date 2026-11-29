@@ -10,7 +10,9 @@ test('native geographic grid contains observer and subject and preserves pixel c
 test('full regular mesh keeps all triangles, never fills missing vertices',()=>{
  assert.deepEqual([...triangleIndices([1,2,3,4],2)],[0,2,1,1,2,3]);
  assert.deepEqual([...triangleIndices([NaN,2,3,4],2)],[1,2,3]);
- assert.equal(triangleIndices([1,NaN,3,4],2).length,0);
+ assert.deepEqual([...triangleIndices([1,NaN,3,4],2)],[0,2,3]);
+ assert.deepEqual([...triangleIndices([1,2,NaN,4],2)],[0,3,1]);
+ assert.equal(triangleIndices([1,NaN,NaN,4],2).length,0);
 });
 test('mesh retains heights and uses a camera-independent ENU coordinate',()=>{
  const r=region(3,true),h=new Float32Array(9).fill(5),s=new Uint8Array(9).fill(1);
@@ -74,4 +76,12 @@ test('coarse fallback reconstructs a sampled plane without staircase; native and
   assert.equal(g.sources[y*9+x],2);
  }
  const missing=await loadGrid(r,async()=>null);assert.ok(missing.heights.every(Number.isNaN));
+});
+
+test('ground sampling follows alternate diagonal when three vertices survive',()=>{
+ const r={x:1024,y:1024,size:2,z:17},h=new Float32Array([10,NaN,20,30]);
+ const [lat,lon]=pixelLatLon(r.x+.25,r.y+.75,r.z);
+ assert.ok(Math.abs(groundAt(r,h,lat,lon)-20)<1e-5);
+ const [lat2,lon2]=pixelLatLon(r.x+.75,r.y+.25,r.z);
+ assert.equal(groundAt(r,h,lat2,lon2),null);
 });
