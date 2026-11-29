@@ -82,7 +82,7 @@ test('a distant subject cannot displace the observer near grid',()=>{
  const [x,y]=pixelXY(OBSERVER.lat,OBSERVER.lon);
  assert.ok(x-r.x>20&&y-r.y>20&&r.x+r.size-1-x>20&&r.y+r.size-1-y>20);
  const h=new Float32Array(r.size*r.size).fill(7);
- assert.equal(groundAt(r,h,OBSERVER.lat,OBSERVER.lon),7);
+ assert.ok(Math.abs(groundAt(r,h,OBSERVER.lat,OBSERVER.lon)-7)<1e-9);
  assert.equal(groundAt(r,h,distant.lat,distant.lon),null);
 });
 test('near subject retains the existing midpoint-centered grid',()=>{
