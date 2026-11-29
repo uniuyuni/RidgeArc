@@ -10,10 +10,10 @@ export function createFieldMeshPreview(notify=()=>{}){
   renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
   renderer=null;surface=null;ready=false;done=false;ground=null;water=false;
  }
- function sync(observer,bearing,enabled){
+ function sync(observer,bearing,enabled,canStart=true){
   const next=enabled?[observer.lat,observer.lon].join('/'): '';
   if(next===key)return;
-  close();key=next;if(!enabled)return;
+  close();key='';if(!enabled||!canStart)return;key=next;
   const token=epoch;message='3D 地形取得中';
   try{
    surface=document.createElement('canvas');
