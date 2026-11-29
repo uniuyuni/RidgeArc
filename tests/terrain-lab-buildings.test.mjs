@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {polygonRings,readPolygonLayer} from '../public/terrain-lab-mvt.mjs';
-import {triangulateRing,footprints,buildingMesh,buildingTiles,loadBuildings} from '../public/terrain-lab-buildings.mjs';
+import {triangulateRing,footprints,buildingMesh,buildingTiles,loadBuildings,displayGround,buildingLocations} from '../public/terrain-lab-buildings.mjs';
 const o={lat:36.7015,lon:137.272472};
 const u=v=>{const a=[];while(v>=128){a.push(v%128+128);v=Math.floor(v/128)}return [...a,v]};
 const f=(k,b)=>[...u(k*8+2),...u(b.length),...b],i=(k,v)=>[...u(k*8),...u(v)];
@@ -13,3 +13,15 @@ test('building extrusion with missing ground skipped and holes excluded',()=>{
  assert.equal(q.skipped,1);assert.equal(q.out.length,1);const m=buildingMesh(q.out,[20],o);assert.equal(m.built,1);assert.equal(m.indices.length,30);assert.equal(buildingMesh(q.out,[NaN],o).built,0);
 });
 test('all unavailable tiles fail explicitly',async()=>{await assert.rejects(loadBuildings(o,async()=>({status:503,ok:false})),/503/)});
+
+import {pixelXY,pixelLatLon} from '../public/terrain-lab-mesh.mjs';
+test('building bases use displayed triangles, missing and transition grids excluded',()=>{
+ const [x,y]=pixelXY(o.lat,o.lon,17),region={x:Math.floor(x)-2,y:Math.floor(y)-2,z:17,size:6},heights=new Float32Array(36);
+ for(let j=0;j<6;j++)for(let i=0;i<6;i++)heights[j*6+i]=10+i*.5;
+ const g={region,heights},p=(x,y)=>{const [lat,lon]=pixelLatLon(region.x+x,region.y+y,17);return {lat,lon}};
+ const points=[p(1,1),p(3,1),p(3,3),p(1,3)],center=p(2,2),item={center,points,roof:[0,1,2,0,2,3],height:6,distance:1};
+ assert.ok(Math.abs(displayGround([g],center)-11)<1e-6);
+ const m=buildingMesh([item],null,o,[g]);assert.equal(m.built,1);assert.ok(m.positions[5]-m.positions[2]>.9);assert.equal(m.locations.length,1);
+ assert.equal(buildingMesh([item],null,o,[{...g,plan:{ix0:2,ix1:4,iy0:2,iy1:4}}]).groundSkipped,1);
+ const q=buildingLocations([item],o,90,360);assert.equal(q.forwardCount,1);assert.equal(q.bins[0],1);
+});

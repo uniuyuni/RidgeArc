@@ -1,5 +1,6 @@
 import {readPolygonLayer} from './terrain-lab-mvt.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
+import {groundAt,pixelXY} from './terrain-lab-mesh.mjs';
 export const BUILDING_RADIUS=1000,BUILDING_LIMIT=1500,ASSUMED_HEIGHT=6,Z=16;
 const n=2**Z;
 export function buildingTiles(o){
@@ -44,15 +45,43 @@ export async function loadBuildings(o,fetcher=fetch,{onProgress=()=>{},timeout=2
   const res=await fetcher('https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/'+tile.key+'.pbf',{signal:c.signal});if(res.status!==404){if(!res.ok)throw Error('HTTP '+res.status);const q=footprints(readPolygonLayer(await res.arrayBuffer()),tile,o);out.push(...q.out);skipped+=q.skipped}
  }catch(e){failures.push(tile.key+' '+e.message)}onProgress(++done,tiles.length)}}));
  if(c.signal.aborted||queue.length)failures.push('未完了 '+queue.length+' タイル');if(failures.length===tiles.length||!out.length&&failures.length)throw Error(failures.join(' ／ '));
- out.sort((a,b)=>a.distance-b.distance);return {footprints:out.slice(0,BUILDING_LIMIT),found:out.length,skipped,failures};
+ out.sort((a,b)=>a.distance-b.distance||a.center.lat-b.center.lat||a.center.lon-b.center.lon);return {footprints:out.slice(0,BUILDING_LIMIT),found:out.length,skipped,failures};
  }finally{clearTimeout(timer)}
 }
-export function buildingMesh(items,heights,o){
- const positions=[],indices=[];let built=0;
- for(let i=0;i<items.length;i++){const h=heights[i],b=items[i];if(!Number.isFinite(h))continue;const k=positions.length/3,n=b.points.length;
-  for(const p of b.points)positions.push(...surfacePoint(p.lat,p.lon,h,o));for(const p of b.points)positions.push(...surfacePoint(p.lat,p.lon,h+b.height,o));
-  for(const j of b.roof)indices.push(k+n+j);
-  for(let j=0;j<n;j++){const l=(j+1)%n;indices.push(k+j,k+l,k+n+j,k+l,k+n+l,k+n+j)}built++;
+// Use the same terrain grids as the preview, not a second elevation source.
+// The narrow stitched transition band is deliberately excluded; it has its
+// own triangles rather than the native grid interpolation.
+export function displayGround(grids,p){
+ for(const g of grids){
+  const r=g.region,[x,y]=pixelXY(p.lat,p.lon,r.z),u=x-r.x,v=y-r.y;
+  if(u<0||v<0||u>=r.size-1||v>=r.size-1)continue;
+  if(g.plan){
+   const q=g.plan;if(u<q.ix0||u>=q.ix1||v<q.iy0||v>=q.iy1)return null;
+  }
+  return groundAt(r,g.heights,p.lat,p.lon);
  }
- return {positions:new Float32Array(positions),indices:new Uint32Array(indices),materials:new Uint8Array(positions.length/3),built};
+ return null;
+}
+export function buildingLocations(items,o,bearing=90,fov=9){
+ const rows=items.map(b=>{const p=surfacePoint(b.center.lat,b.center.lon,0,o);return {distance:b.distance,az:(Math.atan2(p[0],p[1])*180/Math.PI+360)%360,lat:b.center.lat,lon:b.center.lon}});
+ const nearest=rows.reduce((a,b)=>!a||b.distance<a.distance?b:a,null);
+ const front=rows.filter(q=>Math.abs(((q.az-bearing+540)%360)-180)<=fov/2);
+ return {nearest,forward:front.reduce((a,b)=>!a||b.distance<a.distance?b:a,null),forwardCount:front.length,bins:[100,250,500,1000].map((max,i)=>rows.filter(q=>q.distance>([0,100,250,500][i])&&q.distance<=max).length)};
+}
+export function buildingMesh(items,heights,o,groundGrids=null){
+ const positions=[],indices=[],locations=[];let built=0,groundSkipped=0,steepSkipped=0;
+ for(let i=0;i<items.length;i++){
+  const b=items[i],h=groundGrids?displayGround(groundGrids,b.center):heights[i],bottom=groundGrids?b.points.map(p=>displayGround(groundGrids,p)):b.points.map(()=>h);
+  if(!Number.isFinite(h)||!bottom.every(Number.isFinite)){groundSkipped++;continue}
+  const roof=h+b.height;
+  if(bottom.some(z=>z>=roof)){steepSkipped++;continue}
+  const k=positions.length/3,n=b.points.length;
+  // Follow the displayed ground at wall vertices; small buried foot for
+  // raster/triangle approximation. Keep the assumed roof level horizontal.
+  for(let j=0;j<n;j++){const p=b.points[j];positions.push(...surfacePoint(p.lat,p.lon,bottom[j]-(groundGrids?0.25:0),o))}
+  for(const p of b.points)positions.push(...surfacePoint(p.lat,p.lon,roof,o));
+  for(const j of b.roof)indices.push(k+n+j);
+  for(let j=0;j<n;j++){const l=(j+1)%n;indices.push(k+j,k+l,k+n+j,k+l,k+n+l,k+n+j)}built++;locations.push(b);
+ }
+ return {positions:new Float32Array(positions),indices:new Uint32Array(indices),materials:new Uint8Array(positions.length/3),built,groundSkipped,steepSkipped,locations};
 }
