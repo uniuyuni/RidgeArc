@@ -38,12 +38,14 @@ try{
    const Original=window.Worker;
    window.Worker=class extends Original{
     constructor(url,...args){super(url,...args);this.meshFixture=String(url).includes('terrain-lab-worker.mjs')}
-    postMessage(data,...args){return super.postMessage(this.meshFixture?{...data,fixture:true}:data,...args)}
+    postMessage(data,...args){if(this.meshFixture)window.__fieldMeshRequest=data;return super.postMessage(this.meshFixture?{...data,fixture:true}:data,...args)}
    };
   });
   await meshPage.goto('http://127.0.0.1:'+server.address().port+'/field/?renderer=mesh');
   await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000});
   assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
+  assert.deepEqual(await meshPage.evaluate(()=>window.__fieldMeshRequest.subject),{lat:36.81457,lon:137.04533});
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-near-step'),'1');
   await meshPage.locator('[data-sheet=search]').click();
   assert.equal(await meshPage.locator('[data-sheet=search]').getAttribute('aria-pressed'),'true');
   assert.deepEqual(meshErrors,[]);await meshPage.close();

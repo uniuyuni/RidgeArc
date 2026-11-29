@@ -156,3 +156,11 @@ test('layered ridge selection retains foreground and other azimuths within budge
  const newer=ridgeCandidates([front,near,back],2,90,{layered:true,allAround:true});
  assert.equal(old.length,1);assert.equal(newer.length,3);assert.ok(newer.some(q=>q.x===old[0].x&&q.y===old[0].y));
 });
+
+test('default FIELD subject is beyond observer-only near grid but included in joint grid',()=>{
+ const a=region(1025,false,OBSERVER,null),b=region(1025,false,OBSERVER,SUBJECT),[x,y]=pixelXY(SUBJECT.lat,SUBJECT.lon);
+ assert.ok(x>=a.x+a.size-1||y>=a.y+a.size-1||x<a.x||y<a.y);
+ // The subject must remain inside even after clipping to a z11 seam
+ // (at most 64 fine cells removed on either side).
+ assert.ok(x>b.x+64&&x<b.x+b.size-1-64&&y>b.y+64&&y<b.y+b.size-1-64);
+});

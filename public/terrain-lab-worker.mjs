@@ -28,7 +28,7 @@ self.onmessage=async({data})=>{
   const boundaryStats={adjusted:boundary.adjusted,maxChange:boundary.maxChange,enabled:!data.rawBoundary&&!data.fixture};
   // Preserve the accepted coastal experiment; enable the new material layer at custom sites.
   const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17,{retainUnknown:g.heights.some(h=>!Number.isFinite(h))});
-  const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
+  const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protectedPoints=[[ox,oy],...(subject?[pixelXY(subject.lat,subject.lon,r.z)]:[])],protect=(x,y,s)=>protectedPoints.some(([px,py])=>x<=px-r.x+20&&x+s>=px-r.x-20&&y<=py-r.y+20&&y+s>=py-r.y-20);
   let subjectHeight=subject?groundAt(r,originalHeights,subject.lat,subject.lon):null,subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);
   let ground=groundAt(r,originalHeights,observer.lat,observer.lon),subjectSource=subjectHeight===null?null:'near';
   let nearMissing=g.heights.reduce((n,h)=>n+(!Number.isFinite(h)?1:0),0);

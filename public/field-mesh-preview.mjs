@@ -1,5 +1,6 @@
 import {createMeshRenderer} from './terrain-lab-gl.mjs';
 import {panoramaSource} from './terrain-lab-panorama.mjs';
+import {region} from './terrain-lab-mesh.mjs';
 // FIELD owns the solar overlay and the full-resolution search profile.
 // This adapter shares Terrain Lab's mesh worker and renderer, never replaces
 // the search profile with a display-dependent mesh.
@@ -10,8 +11,11 @@ export function createFieldMeshPreview(notify=()=>{}){
   renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
   renderer=null;surface=null;ready=false;done=false;ground=null;water=false;
  }
- function sync(observer,bearing,enabled,canStart=true){
-  const next=enabled?[observer.lat,observer.lon].join('/'): '';
+ function sync(observer,bearing,enabled,canStart=true,subject=null){
+  const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
+  const near=region(1025,false,observer,target);
+  // Distant subject changes that do not change the near footprint reuse it.
+  const next=enabled?[observer.lat,observer.lon,near.x,near.y].join('/'): '';
   if(next===key)return;
   close();key='';if(!enabled||!canStart)return;key=next;
   const token=epoch;message='3D 地形取得中';
@@ -26,14 +30,14 @@ export function createFieldMeshPreview(notify=()=>{}){
     try{
      if(m.type==='progress'){message='3D '+m.source+' '+m.done+'/'+m.total}
      else if(m.type==='error'){fail(Error(m.message));return}
-     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){ground=m.ground;ready=true}}
+     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){ground=m.ground;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
      else if(m.type==='done'){done=true;worker?.terminate();worker=null;message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
      notify();
     }catch(e){fail(e)}
    };
-   worker.postMessage({observer,subject:null,bearing,allAround:true,preserveRelief:true});
+   worker.postMessage({observer,subject:target,bearing,allAround:true,preserveRelief:true});
   }catch(e){close();message='3D 失敗：'+e.message;notify()}
  }
  function paint(ctx,w,h,view,profile,options={}){
@@ -44,8 +48,8 @@ export function createFieldMeshPreview(notify=()=>{}){
   try{
    const d=Math.min(globalThis.devicePixelRatio||1,1.5),width=Math.max(1,Math.round(w*d)),height=Math.max(1,Math.round(h*d));
    if(surface.width!==width)surface.width=width;if(surface.height!==height)surface.height=height;
-   renderer.draw({az:view.az,pitch:view.pitch,fov:view.fov,eye:profile.ground+view.height,projection:'panorama',mode:'detail',meshStep:'4',style:options.distanceColor?'distance':'landscape',seaMode:'analytic',waterTexture:water,panoramaSamples:1});
-   ctx.drawImage(surface,0,0,w,h);return true;
+   renderer.draw({az:view.az,pitch:view.pitch,fov:view.fov,eye:profile.ground+view.height,projection:'panorama',mode:'detail',meshStep:'4',nearMeshStep:'1',style:options.distanceColor?'distance':'landscape',seaMode:'analytic',waterTexture:water,panoramaSamples:1});
+   ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep='1';ctx.canvas.dataset.meshGroundDelta=(ground-profile.ground).toFixed(2);return true;
   }catch(e){message='3D 描画失敗：'+e.message;return false}
  }
  return {sync,paint,close,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done};

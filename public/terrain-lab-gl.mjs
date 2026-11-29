@@ -445,7 +445,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false,showBuildings=false,waterTexture=false,showCover=false},diagnostic=false,destination=null){
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',nearMeshStep=meshStep,seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false,showBuildings=false,waterTexture=false,showCover=false},diagnostic=false,destination=null){
   const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic&&inspectStyle==='normal',shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -472,7 +472,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   const planes=cull?cameraPlanes(az,pitch,fov,w/h,eye):null;
   let triangles=0,culled=0;const visible=[];
   for(const m of meshes.values()){
-   const q=m.layer==='preview'?(!diagnostic&&inspectStyle==='normal'&&inspectLayer==='all'&&(m.previewKind===2?showBuildings:showBridges)&&mode!=='near'?{index:m.index,count:m.count}:null):selectMesh(m,{mode,meshStep,inspectLayer});if(!q?.count)continue;
+   const q=m.layer==='preview'?(!diagnostic&&inspectStyle==='normal'&&inspectLayer==='all'&&(m.previewKind===2?showBuildings:showBridges)&&mode!=='near'?{index:m.index,count:m.count}:null):selectMesh(m,{mode,meshStep:m.layer==='near'?nearMeshStep:meshStep,inspectLayer});if(!q?.count)continue;
    if(planes&&outsideFrustum(m.bounds,planes)){culled+=q.count/3;continue}
    gl.uniform1i(locations.previewObject,m.layer==='preview'?m.previewKind:0);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
   }
@@ -518,7 +518,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
  }
  function inspect(view,x,y){
   const o=[0,0,view.eye],ray=viewRay(view,x,y,canvas.width/canvas.height);
-  const candidates=[...meshes.entries()].map(([key,m])=>({key,m,q:selectMesh(m,view),entry:rayBox(o,ray,m.bounds)})).filter(v=>v.q?.count&&Number.isFinite(v.entry)).sort((a,b)=>a.entry-b.entry);
+  const candidates=[...meshes.entries()].map(([key,m])=>({key,m,q:selectMesh(m,{...view,meshStep:m.layer==='near'?(view.nearMeshStep??view.meshStep):view.meshStep}),entry:rayBox(o,ray,m.bounds)})).filter(v=>v.q?.count&&Number.isFinite(v.entry)).sort((a,b)=>a.entry-b.entry);
   let hit=null;
   for(const {key,m,q,entry} of candidates){
    if(hit&&entry>hit.distance)break;
