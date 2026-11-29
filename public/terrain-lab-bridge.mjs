@@ -65,3 +65,55 @@ export async function loadBridgeWays(observer,fetcher=fetch,{onProgress=()=>{},t
  }
  throw Error(errors.join(' ／ '));
 }
+
+// The GSI experimental railway centerline tiles identify bridge/elevated
+// sections explicitly (railState="橋・高架"). The observed tile schema uses
+// geographic LineStrings and stable route/feature IDs. No inferred bridge tag.
+export const GSI_RADIUS=1200;
+export function gsiRailTiles(o){
+ const dy=GSI_RADIUS/6371000*180/Math.PI,dx=dy/Math.cos(o.lat*Math.PI/180),n=65536;
+ const x=lon=>Math.floor((lon+180)/360*n),y=lat=>Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n);
+ const out=[];for(let j=y(o.lat+dy);j<=y(o.lat-dy);j++)for(let i=x(o.lon-dx);i<=x(o.lon+dx);i++)out.push({x:i,y:j,key:'16/'+i+'/'+j});
+ return out;
+}
+export function gsiBridgeWays(collections,o){
+ const elements=[],seen=new Set(),n=65536;
+ for(const j of collections){
+  if(j?.type!=='FeatureCollection'||!Array.isArray(j.features))throw Error('地理院鉄道タイルの形式不明');
+  for(const f of j.features){
+   const p=f.properties,coords=f.geometry?.coordinates;
+   if(p?.class!=='RailCL'||p.railState!=='橋・高架'||!p.rtCode||!p.rID||f.geometry?.type!=='LineString'||!Array.isArray(coords)||coords.length<2||coords.length>300)continue;
+   if(!coords.every(c=>Array.isArray(c)&&Number.isFinite(c[0])&&Number.isFinite(c[1])))continue;
+   const route=p.rtCode+'/'+p.type+'/'+p.lvOrder,points=coords.map(c=>({lon:c[0],lat:c[1]}));
+   const nodes=points.map(c=>route+'/'+c.lon.toFixed(7)+'/'+c.lat.toFixed(7));
+   const signature=nodes.join('|'),reverse=nodes.slice().reverse().join('|');if(seen.has(signature)||seen.has(reverse))continue;seen.add(signature);
+   elements.push({type:'way',id:p.rID,nodes,geometry:points,tags:{railway:'rail',bridge:'yes',name:'鉄道橋・高架（地理院）'}});
+  }
+ }
+ return bridgeWays({elements},o).map(q=>({...q,ids:[...new Set(q.ids)],source:'GSI'}));
+}
+export async function loadGsiBridgeWays(o,fetcher=fetch,{onProgress=()=>{},timeout=25000}={}){
+ const tiles=gsiRailTiles(o),queue=tiles.slice(),collections=[],errors=[];
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
+ let done=0;
+ try{
+  await Promise.all(Array.from({length:4},async()=>{while(queue.length&&!controller.signal.aborted){
+   const tile=queue.pop();
+   try{
+    const res=await fetcher('https://cyberjapandata.gsi.go.jp/xyz/experimental_railcl/'+tile.key+'.geojson',{signal:controller.signal});
+    if(res.status!==404){if(!res.ok)throw Error('HTTP '+res.status);collections.push(await res.json())}
+   }catch(e){errors.push(tile.key+' '+String(e.message||e))}
+   onProgress({host:'国土地理院',attempt:++done,total:tiles.length});
+  }}));
+  if(controller.signal.aborted||errors.length)throw Error('地理院鉄道タイル未取得 '+(errors.length+queue.length)+'/'+tiles.length);
+  const ways=gsiBridgeWays(collections,o);onProgress({host:'国土地理院',success:true,count:ways.length});
+  return ways;
+ }finally{clearTimeout(timer)}
+}
+export async function loadRailwayBridges(o,fetcher=fetch,options={}){
+ let gsiError='';
+ try{const ways=await loadGsiBridgeWays(o,fetcher,options);if(ways.length)return {ways,provider:'国土地理院（鉄道中心線提供実験）'};gsiError='地理院：該当する橋・高架の線なし'}catch(e){gsiError=String(e.message||e)}
+ let provider='';
+ try{const ways=await loadBridgeWays(o,fetcher,{...options,onProgress:p=>{if(p.success)provider=p.host;options.onProgress?.(p)}});return {ways,provider:'OSM '+provider}}
+ catch(e){throw Error(gsiError+' ／ '+e.message)}
+}
