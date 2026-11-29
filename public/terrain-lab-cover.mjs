@@ -8,10 +8,20 @@ export const COVER_CLASSES=[
  [70,240,240,240,'雪氷'],[80,0,100,200,'恒常水域'],[90,0,150,160,'湿地'],
  [95,0,207,117,'マングローブ'],[100,250,230,160,'苔・地衣類']
 ];
+// WMS is a rendered image, not native category values. Accept only very
+// small channel deviations observed in the actual delivery (e.g. f096fe).
+// Mixed boundary colors and transparent pixels stay unknown.
 const colors=new Map(COVER_CLASSES.map(([id,r,g,b])=>[(r<<16)|(g<<8)|b,id]));
+export const PALETTE_TOLERANCE=3;
+export function coverDisplayCode(r,g,b,a){
+ if(a<254)return 0;
+ const exact=colors.get((r<<16)|(g<<8)|b);if(exact)return exact;
+ const match=COVER_CLASSES.find(([,x,y,z])=>Math.max(Math.abs(r-x),Math.abs(g-y),Math.abs(b-z))<=PALETTE_TOLERANCE);
+ return match?.[0]??0;
+}
 export function classifyCoverImage(rgba){
  const data=new Uint8Array(rgba.length/4),counts={};
- for(let i=0;i<data.length;i++){const j=i*4,k=(rgba[j]<<16)|(rgba[j+1]<<8)|rgba[j+2],id=rgba[j+3]===255?colors.get(k)??0:0;data[i]=id;counts[id]=(counts[id]??0)+1}
+ for(let i=0;i<data.length;i++){const j=i*4,id=coverDisplayCode(rgba[j],rgba[j+1],rgba[j+2],rgba[j+3]);data[i]=id;counts[id]=(counts[id]??0)+1}
  return {data,counts};
 }
 export function coverRequest(o,n=COVER_SIZE,half=COVER_HALF){
