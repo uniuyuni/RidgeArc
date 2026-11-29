@@ -27,7 +27,7 @@ self.onmessage=async({data})=>{
   g.heights=boundary.heights;
   const boundaryStats={adjusted:boundary.adjusted,maxChange:boundary.maxChange,enabled:!data.rawBoundary&&!data.fixture};
   // Preserve the accepted coastal experiment; enable the new material layer at custom sites.
-  const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17,{retainUnknown:true});
+  const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17,{retainUnknown:g.heights.some(h=>!Number.isFinite(h))});
   const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
   let subjectHeight=subject?groundAt(r,originalHeights,subject.lat,subject.lon):null,subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);
   let ground=groundAt(r,originalHeights,observer.lat,observer.lon);
@@ -101,7 +101,7 @@ self.onmessage=async({data})=>{
     const grid=await loadNative(q,getTile),recovered=recoverDetailFromBase(q,grid,baseZ,lookup);
     if(coverageForDetail(q,grid)){
      if(mappedWaterEnabled)await markMappedWater(q,grid,getTile,q.z);
-     const m=stitchMesh(farMesh(q,grid,[],observer),grid,p,lookup);
+     const m=stitchMesh(farMesh(q,grid,[],observer),grid,p,lookup,undefined,true);
      if(m){medium.push({r:q,grid,p,m});detailPlans.push(p);recoveredDetail+=recovered}
     }
     postMessage({type:'progress',source:'中間精細DEM z12 ('+medium.length+'件接続)',done:mediumTried,total:MEDIUM_LIMIT+12});
@@ -110,8 +110,10 @@ self.onmessage=async({data})=>{
   // Retain just the displayed near grid and local base patches intersecting
   // the building search square. Structured clone keeps worker grids intact.
   const [bx,by]=pixelXY(observer.lat,observer.lon,baseZ),pad=1000/(2*Math.PI*6371000*Math.cos(observer.lat*Math.PI/180)/2**(baseZ+8))+2;
-  const localGround=patches.filter(({r:q})=>q.x<=bx+pad&&q.x+q.size-1>=bx-pad&&q.y<=by+pad&&q.y+q.size-1>=by-pad).map(({r,grid})=>({region:r,heights:grid.heights}));
-  postMessage({type:'buildingGround',grids:[{region:r,heights:g.heights,plan:stitchedNear?nearPlan:null,seamGround:stitchedNear?.seamGround??null},...localGround]});
+  const local=q=>{const k=2**(baseZ-q.z),x0=(q.x+.5)*k-.5,y0=(q.y+.5)*k-.5,x1=(q.x+q.size-.5)*k-.5,y1=(q.y+q.size-.5)*k-.5;return x0<=bx+pad&&x1>=bx-pad&&y0<=by+pad&&y1>=by-pad};
+  const localGround=patches.filter(({r:q})=>local(q)).map(({r,grid})=>({region:r,heights:grid.heights}));
+  const localMedium=medium.filter(({r:q})=>local(q)).map(({r,grid,p,m})=>({region:r,heights:grid.heights,plan:p,seamGround:m.seamGround}));
+  postMessage({type:'buildingGround',grids:[{region:r,heights:g.heights,plan:stitchedNear?nearPlan:null,seamGround:stitchedNear?.seamGround??null},...localMedium,...localGround]});
   const nearFallback=stitchedNear?[]:[r],detailFallback=fallbackFine.map(f=>f.r);
   for(let i=0;i<patches.length;i++){
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);
