@@ -23,8 +23,8 @@ export function region(size=SIZE,fixture=false,observer=OBSERVER,subject=SUBJECT
 // Use lower DEM zooms before map-derived water fallback.
 const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['dem_png',13,5],['dem_png',12,5],['dem_png',11,5],['pale',14,6]];
 // Native 1m samples stay exact. A coarse sample may be interpolated
-// from all four known neighbors, or within a surviving triangle when
-// the nearest sample is absent. Never extrapolate.
+// from all four known neighbors, or within a surviving triangle.
+// Otherwise retain only the existing nearest-neighbor fallback.
 export async function loadGrid(r,fetchTile,progress=()=>{}){
  const n=r.size,N=n*n,heights=new Float32Array(N),sources=new Uint8Array(N),flags=new Uint8Array(N),sampleInfo=new Uint8Array(N);
  heights.fill(NaN);
@@ -55,9 +55,9 @@ export async function loadGrid(r,fetchTile,progress=()=>{}){
    if(interpolate){
     const v=[sample(a.lo,b.lo),sample(a.lo+1,b.lo),sample(a.lo,b.lo+1),sample(a.lo+1,b.lo+1)],u=a.f,y=b.f;
     if(v.every(q=>q!==null)){h=(v[0]*(1-u)+v[1]*u)*(1-y)+(v[2]*(1-u)+v[3]*u)*y;flags[i]=8}
-    else if(h===null){
-     // Only interpolate inside a surviving triangle; never extrapolate
-     // from a single remote sample when the nearest pixel is absent.
+    else{
+     // Prefer a surviving triangle to nearest-neighbor sampling. If no
+     // triangle contains the point, preserve the existing nearest fallback.
      const alt=v[0]!==null&&v[3]!==null&&((v[1]===null)!==(v[2]===null));
      const st=alt?(u<=y?[[0,1-y],[2,y-u],[3,u]]:[[0,1-u],[3,y],[1,u-y]]):u+y<=1?[[0,1-u-y],[1,u],[2,y]]:[[1,1-y],[2,1-u],[3,u+y-1]];
      if(st.every(([j])=>v[j]!==null)){h=st.reduce((sum,[j,k])=>sum+v[j]*k,0);flags[i]=8;method=64}

@@ -136,3 +136,15 @@ test('coarse sampling does not extrapolate across an absent nearest sample',asyn
  // is in the missing corner, not in the surviving triangle.
  assert.ok(Number.isNaN(g.heights[3*r.size+3]));
 });
+
+test('three known coarse corners recover an affine surface rather than a staircase',async()=>{
+ const r={x:1024,y:1024,size:5,z:17},a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4)a.set([0,4,176,255],i);
+ // At (0.375,0.375) relative to coarse pixel (256,256),
+ // the missing bottom-right corner does not affect the containing triangle.
+ a.set([0,3,232,255],0);a.set([0,4,176,255],4);
+ a.set([0,5,120,255],256*4);a.set([128,0,0,255],257*4);
+ const g=await loadGrid(r,async k=>k.startsWith('dem5a_png/')?a:null),id=3*r.size+3;
+ assert.ok(Math.abs(g.heights[id]-12.25)<1e-6);
+ assert.equal(g.sampleInfo[id],15|64);
+});

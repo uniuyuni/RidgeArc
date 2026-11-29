@@ -32,3 +32,14 @@ test('buildings can use known stitched ground rather than being skipped',()=>{
  const g={region,heights,plan:{ix0:2,ix1:4,iy0:2,iy1:4},seamGround:new Float32Array([0,0,12,2,0,16,0,2,20])};
  assert.ok(Math.abs(displayGround([g],{lat,lon})-15)<1e-5);
 });
+
+test('multipart buildings retain independent exteriors without filling courtyards',()=>{
+ const tile=buildingTiles(o).find(t=>t.x===57757&&t.y===25576);
+ const a=[[2700,1500],[2800,1500],[2800,1600],[2700,1600]],
+       hole=[[2720,1520],[2720,1580],[2780,1580],[2780,1520]],
+       b=[[2810,1500],[2850,1500],[2850,1550],[2810,1550]];
+ const all=footprints([{extent:4096,rings:[a,b]}],tile,o);
+ assert.equal(all.out.length,2);
+ const partial=footprints([{extent:4096,rings:[a,hole,b]}],tile,o);
+ assert.equal(partial.out.length,1);assert.equal(partial.skipped,1);
+});
