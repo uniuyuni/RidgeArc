@@ -18,7 +18,7 @@ const server=createServer(async(req,res)=>{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser;
 try{
- browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox']});
+ browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
  const context=await browser.newContext({viewport:{width:1280,height:900}});
  const pixels=new PNG({width:256,height:256});
  for(let i=0;i<pixels.data.length;i+=4){pixels.data[i+2]=100;pixels.data[i+3]=255;}
@@ -32,6 +32,22 @@ try{
   await route.fulfill({status:200,contentType:'image/png',headers:{'access-control-allow-origin':'*'},body:tile});
  });
  await context.route('https://mreversegeocoder.gsi.go.jp/reverse-geocoder/**',route=>route.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({results:{lv01Nm:'検証用地名'}})}));
+ if(!live){
+  const meshPage=await context.newPage(),meshErrors=[];meshPage.on('pageerror',e=>meshErrors.push(e.message));
+  await meshPage.addInitScript(()=>{
+   const Original=window.Worker;
+   window.Worker=class extends Original{
+    constructor(url,...args){super(url,...args);this.meshFixture=String(url).includes('terrain-lab-worker.mjs')}
+    postMessage(data,...args){return super.postMessage(this.meshFixture?{...data,fixture:true}:data,...args)}
+   };
+  });
+  await meshPage.goto('http://127.0.0.1:'+server.address().port+'/field/?renderer=mesh');
+  await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000});
+  assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
+  await meshPage.locator('[data-sheet=search]').click();
+  assert.equal(await meshPage.locator('[data-sheet=search]').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(meshErrors,[]);await meshPage.close();
+ }
  const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();

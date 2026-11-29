@@ -1,0 +1,52 @@
+import {createMeshRenderer} from './terrain-lab-gl.mjs';
+import {panoramaSource} from './terrain-lab-panorama.mjs';
+// FIELD owns the solar overlay and the full-resolution search profile.
+// This adapter shares Terrain Lab's mesh worker and renderer, never replaces
+// the search profile with a display-dependent mesh.
+export function createFieldMeshPreview(notify=()=>{}){
+ let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0;
+ function close(){
+  epoch++;worker?.terminate();worker=null;
+  renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  renderer=null;surface=null;ready=false;done=false;ground=null;water=false;
+ }
+ function sync(observer,bearing,enabled){
+  const next=enabled?[observer.lat,observer.lon].join('/'): '';
+  if(next===key)return;
+  close();key=next;if(!enabled)return;
+  const token=epoch;message='3D 地形取得中';
+  try{
+   surface=document.createElement('canvas');
+   renderer=createMeshRenderer(surface,observer,{transparentSky:true});
+   worker=new Worker(new URL('./terrain-lab-worker.mjs',import.meta.url),{type:'module'});
+   const fail=e=>{if(token!==epoch)return;close();message='3D 失敗：'+(e?.message||String(e));notify()};
+   worker.onerror=fail;worker.onmessageerror=()=>fail(Error('Worker受信失敗'));
+   worker.onmessage=({data:m})=>{
+    if(token!==epoch)return;
+    try{
+     if(m.type==='progress'){message='3D '+m.source+' '+m.done+'/'+m.total}
+     else if(m.type==='error'){fail(Error(m.message));return}
+     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){ground=m.ground;ready=true}}
+     else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
+     else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
+     else if(m.type==='done'){done=true;worker?.terminate();worker=null;message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
+     notify();
+    }catch(e){fail(e)}
+   };
+   worker.postMessage({observer,subject:null,bearing,allAround:true,preserveRelief:true});
+  }catch(e){close();message='3D 失敗：'+e.message;notify()}
+ }
+ function paint(ctx,w,h,view,profile,options={}){
+  if(!renderer||!ready||!profile||options.shade||!(w>0&&h>0))return false;
+  // The perspective intermediate cannot represent a 180-degree frame or
+  // some steep views. The existing FIELD renderer remains the fallback.
+  try{panoramaSource(view,w,h)}catch{return false}
+  try{
+   const d=Math.min(globalThis.devicePixelRatio||1,1.5),width=Math.max(1,Math.round(w*d)),height=Math.max(1,Math.round(h*d));
+   if(surface.width!==width)surface.width=width;if(surface.height!==height)surface.height=height;
+   renderer.draw({az:view.az,pitch:view.pitch,fov:view.fov,eye:profile.ground+view.height,projection:'panorama',mode:'detail',meshStep:'4',style:options.distanceColor?'distance':'landscape',seaMode:'analytic',waterTexture:water,panoramaSamples:1});
+   ctx.drawImage(surface,0,0,w,h);return true;
+  }catch(e){message='3D 描画失敗：'+e.message;return false}
+ }
+ return {sync,paint,close,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done};
+}

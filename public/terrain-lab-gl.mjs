@@ -288,13 +288,14 @@ uniform vec3 angles;
 uniform vec2 sourceScale;
 uniform float sourcePitch;
 uniform bool diagnostic;
+uniform bool transparentSky;
 out vec4 color;
 void main(){
  float a=ndc.x*angles.x,t=sinh(angles.y+ndc.y*angles.z);
  float c=cos(sourcePitch),s=sin(sourcePitch);
  float z=c*cos(a)+s*t;
  vec2 uv=.5+.5*sourceScale*vec2(sin(a),c*t-s*cos(a))/z;
- if(z<=0.||any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))){color=diagnostic?vec4(0.):vec4(.49,.64,.74,1.);return;}
+ if(z<=0.||any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))){color=diagnostic||transparentSky?vec4(0.):vec4(.49,.64,.74,1.);return;}
  vec4 q=texture(source,uv);
  if(!diagnostic||q.a<.5){color=q;return;}
  // Source packs forward depth. Convert to distance along the actual
@@ -304,8 +305,8 @@ void main(){
  color=vec4(floor(distanceCode/65536.),floor(mod(distanceCode,65536.)/256.),mod(distanceCode,256.),255.)/255.;
 }
 `;
-export function createMeshRenderer(canvas,observer=OBSERVER){
- const gl=canvas.getContext('webgl2',{antialias:true,depth:true,alpha:false,preserveDrawingBuffer:true});
+export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=false}={}){
+ const gl=canvas.getContext('webgl2',{antialias:true,depth:true,alpha:transparentSky,preserveDrawingBuffer:true});
  if(!gl)throw Error('WebGL2 が利用できません');
  const shader=(kind,src)=>{const s=gl.createShader(kind);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s};
  const program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vs));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(program);
@@ -348,7 +349,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
  }
  const makeProgram=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,shader(gl.VERTEX_SHADER,v));gl.attachShader(p,shader(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p};
  const lightProgram=makeProgram(lightVS,lightFS),skyProgram=makeProgram(seaVS,skyFS),panoramaProgram=makeProgram(seaVS,panoramaFS);
- const panoramaL=Object.fromEntries(['source','angles','sourceScale','sourcePitch','diagnostic'].map(n=>[n,gl.getUniformLocation(panoramaProgram,n)]));
+ const panoramaL=Object.fromEntries(['source','angles','sourceScale','sourcePitch','diagnostic','transparentSky'].map(n=>[n,gl.getUniformLocation(panoramaProgram,n)]));
  const lightL=Object.fromEntries(['sunDir','lightRight','lightUp','shadowRect'].map(n=>[n,gl.getUniformLocation(lightProgram,n)]));
  const skyL=Object.fromEntries(['right','up','forward','apparent','scale','skyColor','sunRadius'].map(n=>[n,gl.getUniformLocation(skyProgram,n)]));
  const emptyShadow=gl.createTexture();gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,emptyShadow);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));gl.activeTexture(gl.TEXTURE0);
@@ -451,8 +452,8 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   const day=solar?Math.max(0,Math.min(1,(solarFrame.geo+8)/16)):1,brightness=solar?.35+.65*day*day*(3-2*day):1;
   gl.bindFramebuffer(gl.FRAMEBUFFER,destination?.fb??(diagnostic?depthTarget(w,h).fb:null));
   if(diagnostic)gl.disable(gl.DITHER);else gl.enable(gl.DITHER);
-  gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else if(inspectStyle==='water')gl.clearColor(.85,.15,.65,1);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  if(solar)drawSky(solarFrame,a,c,s,f,w,h);
+  gl.viewport(0,0,w,h);if(diagnostic||transparentSky)gl.clearColor(0,0,0,0);else if(inspectStyle==='water')gl.clearColor(.85,.15,.65,1);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  if(solar&&!transparentSky)drawSky(solarFrame,a,c,s,f,w,h);
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness,!diagnostic&&inspectStyle==='water');
   gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.inspectStyle,diagnostic?0:({sources:1,flags:2,slope:3,wire:1,water:4}[inspectStyle]??0));gl.uniform1i(locations.wirePass,0);gl.uniform1i(locations.previewObject,0);gl.uniform1i(locations.hideWater,seaMode==='off'?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar&&inspectStyle==='normal'?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
   gl.uniform1i(locations.edgeFog,edgeFog&&Number.isFinite(coverageBearing)&&!diagnostic&&inspectStyle==='normal'?1:0);
@@ -501,7 +502,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
    gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,src.tex);
    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,diagnostic||(view.inspectStyle&&view.inspectStyle!=='normal')?gl.NEAREST:gl.LINEAR);
    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,diagnostic||(view.inspectStyle&&view.inspectStyle!=='normal')?gl.NEAREST:gl.LINEAR);
-   gl.uniform1i(panoramaL.source,4);gl.uniform1i(panoramaL.diagnostic,diagnostic?1:0);
+   gl.uniform1i(panoramaL.source,4);gl.uniform1i(panoramaL.diagnostic,diagnostic?1:0);gl.uniform1i(panoramaL.transparentSky,transparentSky?1:0);
    gl.uniform3f(panoramaL.angles,source.half,source.center,source.halfY);
    gl.uniform1f(panoramaL.sourcePitch,source.pitch*DEG);
    const f=1/Math.tan(source.fov*DEG/2);gl.uniform2f(panoramaL.sourceScale,f,f*source.w/source.h);
