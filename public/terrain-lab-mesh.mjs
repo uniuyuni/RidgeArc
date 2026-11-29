@@ -14,7 +14,9 @@ export function region(size=SIZE,fixture=false,observer=OBSERVER,subject=SUBJECT
  const [x,y]=pixelXY(center.lat,center.lon);
  return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z};
 }
-const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['pale',14,6]];
+// Use the same lower DEM zooms as the broad terrain before classifying
+// missing samples as water; never overwrite already valid DEM samples.
+const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['dem_png',13,5],['dem_png',12,5],['dem_png',11,5],['pale',14,6]];
 // Native 1m samples stay exact. A coarse sample may be interpolated
 // only if the original nearest sample and all contributing neighbors are
 // known, so coverage and source precedence are unchanged.

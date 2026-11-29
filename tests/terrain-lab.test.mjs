@@ -75,3 +75,19 @@ test('coarse fallback reconstructs a sampled plane without staircase; native and
  }
  const missing=await loadGrid(r,async()=>null);assert.ok(missing.heights.every(Number.isNaN));
 });
+
+test('near mesh recovers missing high-resolution DEM from broad DEM zooms',async()=>{
+ const r={x:8192,y:8192,size:5,z:17};
+ const native=new Uint8ClampedArray(256*256*4),coarse=new Uint8ClampedArray(native.length);
+ for(let i=0;i<native.length;i+=4){native.set([128,0,0,255],i);coarse.set([0,4,176,255],i)}
+ native.set([0,7,208,255],0);
+ for(const z of [13,12,11]){
+  const g=await loadGrid(r,async k=>k.startsWith('dem1a_png/')?native:k.startsWith('dem_png/'+z+'/')?coarse:null);
+  assert.equal(g.heights[0],20);assert.equal(g.sources[0],1);
+  assert.ok(g.heights.slice(1).every(v=>v===12));
+  assert.ok(g.sources.slice(1).every(v=>v===5));
+  assert.equal(triangleIndices(g.heights,r.size).length,96);
+ }
+ const unknown=await loadGrid(r,async()=>null);
+ assert.ok(unknown.heights.every(Number.isNaN));
+});
