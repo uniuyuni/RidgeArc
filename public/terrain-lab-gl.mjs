@@ -28,7 +28,7 @@ const fs=`#version 300 es
 precision highp float;
 in vec3 world;in float water;in float depthZ;
 in vec3 sourceColor,flagColor;in float seamWeight;
-uniform int inspectStyle;uniform bool wirePass,hideWater,previewObject;
+uniform int inspectStyle,previewObject;uniform bool wirePass,hideWater;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
 uniform float shadeStrength;
@@ -86,13 +86,13 @@ void main(){
  float d=length(world-eye);
  float t=clamp(log(1.+d/30.)/log(1.+70000./30.),0.,1.);
  vec3 land=vec3(25.,43.,56.)+vec3(107.,108.,112.)*t+vec3(26.,19.,-10.)*exp(-d/250.);
- if(!landscape){color=vec4(fogged(mix(land,vec3(82.,109.,132.),step(.5,water))/255.),1.);return;}
+ if(!landscape&&previewObject==0){color=vec4(fogged(mix(land,vec3(82.,109.,132.),step(.5,water))/255.),1.);return;}
  // Face normal from the rendered triangle; no vertex duplication.
  // Orient upward regardless of triangle winding.
  vec3 n=cross(dFdx(world),dFdy(world));
  float len=length(n);n=len>1e-8?n/len:vec3(0.,0.,1.);
  if(n.z<0.)n=-n;
- if(previewObject){float diffuse=.55+.45*max(0.,dot(n,solar?sunDir:normalize(vec3(-.45,.55,.70))));color=vec4(fogged(vec3(.48,.40,.30)*diffuse),1.);return;}
+ if(previewObject!=0){float diffuse=.55+.45*max(0.,dot(n,solar?sunDir:normalize(vec3(-.45,.55,.70))));vec3 base=previewObject==2?vec3(.69,.67,.63):vec3(.48,.40,.30);color=vec4(fogged(base*diffuse),1.);return;}
  if(inspectStyle==3){float slope=acos(clamp(n.z,0.,1.))/1.57079632679;color=vec4(mix(vec3(.18,.65,.3),vec3(1.,.12,.12),slope),1.);return;}
  float diffuse=max(0.,dot(n,normalize(vec3(-.45,.55,.70))));
  float shade=.60+.40*floor(diffuse*6.+.5)/6.;
@@ -369,7 +369,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
   for(let i=0;i<mesh.positions.length;i+=3)for(let j=0;j<3;j++){const v=mesh.positions[i+j];if(Number.isFinite(v)){bounds[j]=Math.min(bounds[j],v);bounds[j+3]=Math.max(bounds[j+3],v)}}
   if(!bounds.every(Number.isFinite))bounds.fill(0);
-  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
+  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
  }
  const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
@@ -384,7 +384,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false},diagnostic=false,destination=null){
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false,showBuildings=false},diagnostic=false,destination=null){
   const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic&&inspectStyle==='normal',shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -409,9 +409,9 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   const planes=cull?cameraPlanes(az,pitch,fov,w/h,eye):null;
   let triangles=0,culled=0;const visible=[];
   for(const m of meshes.values()){
-   const q=m.layer==='preview'?(!diagnostic&&inspectStyle==='normal'&&inspectLayer==='all'&&showBridges&&mode!=='near'?{index:m.index,count:m.count}:null):selectMesh(m,{mode,meshStep,inspectLayer});if(!q?.count)continue;
+   const q=m.layer==='preview'?(!diagnostic&&inspectStyle==='normal'&&inspectLayer==='all'&&(m.previewKind===2?showBuildings:showBridges)&&mode!=='near'?{index:m.index,count:m.count}:null):selectMesh(m,{mode,meshStep,inspectLayer});if(!q?.count)continue;
    if(planes&&outsideFrustum(m.bounds,planes)){culled+=q.count/3;continue}
-   gl.uniform1i(locations.previewObject,m.layer==='preview'?1:0);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
+   gl.uniform1i(locations.previewObject,m.layer==='preview'?m.previewKind:0);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
   }
   gl.uniform1i(locations.previewObject,0);
   if(!diagnostic&&inspectStyle==='wire'){

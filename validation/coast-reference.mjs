@@ -84,3 +84,6 @@ try{
  }
  console.log('BRIDGE live reference',JSON.stringify({provider:q.provider,rows}));
 }catch(e){console.log('BRIDGE live unavailable',e.message)}
+
+import {loadBuildings,buildingMesh} from '../public/terrain-lab-buildings.mjs';
+try{const o={lat:36.7015,lon:137.272472},q=await loadBuildings(o);const subset=q.footprints.slice(0,12),heights=await Promise.all(subset.map(b=>sample(b.center.lat,b.center.lon,14)));const m=buildingMesh(subset,heights,o);console.log('BUILDING live reference',JSON.stringify({found:q.found,selected:q.footprints.length,skipped:q.skipped,failures:q.failures,builtSample:m.built}))}catch(e){console.log('BUILDING live unavailable',e.message)}
