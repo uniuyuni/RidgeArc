@@ -21,7 +21,7 @@ let browser;
 try{
  browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
  const context=await browser.newContext({viewport:{width:1100,height:900},deviceScaleFactor:1});
- async function capture(name,prefix){
+ async function capture(name,prefix,comparison=null){
   const page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>{
@@ -32,8 +32,8 @@ try{
    };
   });
   try{
-   await page.goto('http://127.0.0.1:'+server.address().port+prefix+'/terrain-lab/');
-   await page.evaluate(()=>{for(const [id,value] of Object.entries({az:116.6,pitch:4.5,fov:9,height:1.6,date:'2026-11-30',minute:422,style:'landscape',lighting:'solar',meshStep:'1',seaMode:'continuous'})){const e=document.getElementById(id);e.value=String(value);e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'))}});
+   await page.goto('http://127.0.0.1:'+server.address().port+prefix+'/terrain-lab/'+(comparison?.search??''));
+   if(comparison){await page.evaluate(({width,height})=>{const c=document.querySelector('#terrain');c.style.width=width+'px';c.style.height=height+'px'},comparison)}else await page.evaluate(()=>{for(const [id,value] of Object.entries({az:116.6,pitch:4.5,fov:9,height:1.6,date:'2026-11-30',minute:422,style:'landscape',lighting:'solar',meshStep:'1',seaMode:'continuous'})){const e=document.getElementById(id);e.value=String(value);e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'))}});
    await page.waitForFunction(()=>document.querySelector('#terrain').dataset.farReady==='true'||window.__labError,null,{timeout:420000});
    assert.equal(await page.evaluate(()=>window.__labError),undefined);
    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
@@ -46,6 +46,7 @@ try{
    return {metadata,pixels:PNG.sync.read(bytes)};
   }finally{await page.close()}
  }
+ await context.route('https://unpkg.com/leaflet@1.9.4/dist/**',async route=>{const name=new URL(route.request().url()).pathname.split('/dist/')[1];await route.fulfill({path:resolve('node_modules/leaflet/dist',name)})});
  const old=await capture('before-field','/baseline'),current=await capture('current-lab','');
  assert.deepEqual(old.metadata.view,current.metadata.view);
  assert.equal(old.pixels.width,current.pixels.width);assert.equal(old.pixels.height,current.pixels.height);
@@ -56,4 +57,42 @@ try{
  // Missing data may vary across runs; treat differences as evidence, not
  // proof of a regression until acquisition completeness has been checked.
  assert.equal(report.changed,0,'Lab image differs; inspect artifacts and DEM acquisition status');
+ // Test the real FIELD call path, before its 2D UI overlays are applied.
+ // No renderer or worker changes for this test.
+ const page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>{
+  const Original=window.Worker;
+  window.Worker=class extends Original{
+   constructor(url,...args){super(url,...args);this.isMesh=String(url).includes('terrain-lab-worker.mjs');if(this.isMesh)this.addEventListener('message',e=>{if(e.data.type==='done')window.__meshDone=e.data;if(e.data.type==='error')window.__meshError=e.data.message})}
+   postMessage(data,...args){if(this.isMesh){window.__meshRequest=data;window.__meshDone=null}return super.postMessage(data,...args)}
+  };
+  const original=CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+   if(this.canvas.id==='ridge'&&source instanceof HTMLCanvasElement&&source.dataset.nearRegion)window.__meshSurface=source;
+   return original.call(this,source,...args);
+  };
+ });
+ await page.goto('http://127.0.0.1:'+server.address().port+'/field/?renderer=mesh');
+ await page.waitForFunction(()=>window.__meshError||window.__meshDone&&window.__meshSurface&&document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:420000});
+ assert.equal(await page.evaluate(()=>window.__meshError),undefined);
+ await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const field=await page.evaluate(()=>{const c=window.__meshSurface;return {image:c.toDataURL('image/png'),width:c.width,height:c.height,url:document.querySelector('#meshCompare').href,request:window.__meshRequest,done:window.__meshDone,diagnostics:{...document.querySelector('#ridge').dataset}}});
+ const {image,...fieldMeta}=field,fieldBytes=Buffer.from(image.split(',')[1],'base64');
+ await writeFile('validation-output/field-terrain.png',fieldBytes);await writeFile('validation-output/field-terrain.json',JSON.stringify({...fieldMeta,errors},null,2));assert.deepEqual(errors,[]);
+ await page.close();
+ const link=new URL(field.url),matched=await capture('field-matched-lab','',{search:link.search,width:field.width,height:field.height}),fp=PNG.sync.read(fieldBytes);
+ assert.equal(fp.width,matched.pixels.width);assert.equal(fp.height,matched.pixels.height);
+ const keys=['observer','subject','bearing','allAround','preserveRelief'];for(const k of keys)assert.deepEqual(field.request[k],matched.metadata.request[k],k);
+ let opaque=0,nonopaque=0,different=0,max=0;const fieldDiff=new PNG({width:fp.width,height:fp.height});
+ for(let i=0;i<fp.data.length;i+=4){
+  // The Lab has an opaque sky; compare the actual opaque ground only.
+  if(fp.data[i+3]!==255){nonopaque++;fieldDiff.data[i+3]=255;continue}
+  opaque++;let delta=0;for(let k=0;k<3;k++)delta=Math.max(delta,Math.abs(fp.data[i+k]-matched.pixels.data[i+k]));
+  if(delta>0)different++;max=Math.max(max,delta);fieldDiff.data[i]=Math.min(255,delta*8);fieldDiff.data[i+3]=255;
+ }
+ const fieldReport={opaque,nonopaque,different,max,request:field.request,labRequest:matched.metadata.request,fieldDone:field.done,labDone:matched.metadata.done};
+ await writeFile('validation-output/field-difference.png',PNG.sync.write(fieldDiff));await writeFile('validation-output/field-comparison.json',JSON.stringify(fieldReport,null,2));console.log('FIELD LIVE PARITY',JSON.stringify(fieldReport));
+ assert.ok(opaque>1000&&nonopaque>1000,'expected ground and sky');
+ assert.equal(different,0,'actual FIELD opaque terrain differs from matched Lab');
 }finally{await browser?.close();server.close()}
