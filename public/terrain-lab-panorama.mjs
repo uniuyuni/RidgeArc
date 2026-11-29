@@ -1,7 +1,7 @@
 import {DEG,panoramaY,panoramaAltitude,wrap,clamp} from './core.mjs';
 // Same Mercator-altitude projection as FIELD. Render a conservative
 // perspective envelope, then sample it in angular coordinates.
-export function panoramaSource(view,w,h,limit=4096){
+export function panoramaSource(view,w,h,limit=4096,samples=1){
  const half=view.fov*DEG/2,center=panoramaY(view.pitch)*DEG,halfY=half*h/w;
  const lo=panoramaAltitude((center-halfY)/DEG)*DEG,hi=panoramaAltitude((center+halfY)/DEG)*DEG;
  const p=(lo+hi)/2,c=Math.cos(p),s=Math.sin(p),t0=Math.tan(lo),t1=Math.tan(hi),cd=Math.cos(half);
@@ -13,8 +13,10 @@ export function panoramaSource(view,w,h,limit=4096){
  const margin=1.02;
  const x=Math.max(.001,maxX*margin),y=Math.max(.001,maxY*margin);
  // Native central angular density; cap both dimensions together.
- const density=w/(2*half),factor=Math.min(density,limit/(2*x),limit/(2*y));
- const sw=Math.max(2,Math.min(limit,Math.ceil(2*x*factor))),sh=Math.max(2,Math.min(limit,Math.ceil(2*y*factor)));
+ const density=w/(2*half)*Math.max(1,samples),factor=Math.min(density,limit/(2*x),limit/(2*y));
+ // Bucket allocations so tiny zoom/tilt changes do not recreate the FBO.
+ const bucket=v=>Math.max(2,Math.min(limit,Math.ceil(v/32)*32));
+ const sw=bucket(2*x*factor),sh=bucket(2*y*factor);
  const scale=Math.min(1/x,sh/(y*sw));
  return {az:view.az,pitch:p/DEG,fov:2*Math.atan(1/scale)/DEG,w:sw,h:sh,center,half,halfY};
 }
