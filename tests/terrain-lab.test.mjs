@@ -124,4 +124,15 @@ test('near grid retains the actual source zoom of fallback DEM',async()=>{
  assert.ok(g.sampleInfo.every(v=>v===11));
  const m=buildMesh(r,g.heights,g.sources,OBSERVER,undefined,g.flags,g.sampleInfo);
  assert.equal(m.sampleInfo[0],11);
+ structuredClone(m.sampleInfo,{transfer:[m.sampleInfo.buffer]});assert.equal(g.sampleInfo[0],11);
+});
+
+test('coarse sampling does not extrapolate across an absent nearest sample',async()=>{
+ const r={x:1024,y:1024,size:5,z:17},a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4)a.set([0,4,176,255],i);
+ a.set([128,0,0,255],0);
+ const g=await loadGrid(r,async k=>k.startsWith('dem5a_png/')?a:null);
+ // (0,0) coarse pixel missing; the fine point at (0.375,0.375)
+ // is in the missing corner, not in the surviving triangle.
+ assert.ok(Number.isNaN(g.heights[3*r.size+3]));
 });

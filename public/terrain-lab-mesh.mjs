@@ -23,8 +23,8 @@ export function region(size=SIZE,fixture=false,observer=OBSERVER,subject=SUBJECT
 // Use lower DEM zooms before map-derived water fallback.
 const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['dem_png',13,5],['dem_png',12,5],['dem_png',11,5],['pale',14,6]];
 // Native 1m samples stay exact. A coarse sample may be interpolated
-// only if the original nearest sample and all contributing neighbors are
-// known, so coverage and source precedence are unchanged.
+// from all four known neighbors, or within a surviving triangle when
+// the nearest sample is absent. Never extrapolate.
 export async function loadGrid(r,fetchTile,progress=()=>{}){
  const n=r.size,N=n*n,heights=new Float32Array(N),sources=new Uint8Array(N),flags=new Uint8Array(N),sampleInfo=new Uint8Array(N);
  heights.fill(NaN);
@@ -51,12 +51,20 @@ export async function loadGrid(r,fetchTile,progress=()=>{}){
    const i=y*n+x;if(!eligible(i,code))continue;
    const a=xs[x],b=ys[y];
    if(code===6){const t=tiles.get(key(a.near,b.near)),p=(mod256(b.near)*256+mod256(a.near))*4;if(t&&isMappedWaterPixel(t,p)){heights[i]=0;sources[i]=6;flags[i]=0;sampleInfo[i]=z}continue}
-   let h=sample(a.near,b.near);if(h===null)continue;
+   let h=sample(a.near,b.near),method=0;
    if(interpolate){
-    const h00=sample(a.lo,b.lo),h10=sample(a.lo+1,b.lo),h01=sample(a.lo,b.lo+1),h11=sample(a.lo+1,b.lo+1);
-    if(h00!==null&&h10!==null&&h01!==null&&h11!==null){h=(h00*(1-a.f)+h10*a.f)*(1-b.f)+(h01*(1-a.f)+h11*a.f)*b.f;flags[i]=8}
+    const v=[sample(a.lo,b.lo),sample(a.lo+1,b.lo),sample(a.lo,b.lo+1),sample(a.lo+1,b.lo+1)],u=a.f,y=b.f;
+    if(v.every(q=>q!==null)){h=(v[0]*(1-u)+v[1]*u)*(1-y)+(v[2]*(1-u)+v[3]*u)*y;flags[i]=8}
+    else if(h===null){
+     // Only interpolate inside a surviving triangle; never extrapolate
+     // from a single remote sample when the nearest pixel is absent.
+     const alt=v[0]!==null&&v[3]!==null&&((v[1]===null)!==(v[2]===null));
+     const st=alt?(u<=y?[[0,1-y],[2,y-u],[3,u]]:[[0,1-u],[3,y],[1,u-y]]):u+y<=1?[[0,1-u-y],[1,u],[2,y]]:[[1,1-y],[2,1-u],[3,u+y-1]];
+     if(st.every(([j])=>v[j]!==null)){h=st.reduce((sum,[j,k])=>sum+v[j]*k,0);flags[i]=8;method=64}
+    }
    }
-   heights[i]=h;sources[i]=code;sampleInfo[i]=z;
+   if(h===null)continue;
+   heights[i]=h;sources[i]=code;sampleInfo[i]=z|method;
   }
  }
  return {heights,sources,flags,sampleInfo};
@@ -98,7 +106,7 @@ export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true,f
   }
  }
  const provenance=Uint8Array.from(sources,(s,i)=>s|(flags?.[i]??0));
- return {positions,materials,provenance,sampleInfo,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
+ return {positions,materials,provenance,sampleInfo:sampleInfo?.slice()??null,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
 }
 export function fixtureGrid(r,observer=OBSERVER){
  const heights=new Float32Array(r.size*r.size),sources=new Uint8Array(heights.length).fill(1);
