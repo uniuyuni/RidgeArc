@@ -119,3 +119,8 @@ import {allAroundRegions} from '../public/terrain-lab-far.mjs';
  console.log('MATERIAL WATER reference',JSON.stringify({lat,lon,z:16,color:a?Array.from(a.slice(p.i,p.i+4)):null,water:a?isWaterPixelReference(a,p.i):null}));
 }
 function isWaterPixelReference(a,i){return a[i]===190&&a[i+1]===210&&a[i+2]===255&&a[i+3]===255}
+
+import {coverRequest,classifyCoverImage} from '../public/terrain-lab-cover.mjs';
+try{const q=coverRequest({lat:36.7015,lon:137.272472});const res=await fetch(q.url,{signal:AbortSignal.timeout(25000)});if(!res.ok)throw Error('HTTP '+res.status);const a=PNG.sync.read(Buffer.from(await res.arrayBuffer()));const m=classifyCoverImage(a.data),hist=new Map();for(let i=0;i<a.data.length;i+=4){const k=a.data.readUInt32BE(i);hist.set(k,(hist.get(k)||0)+1)}console.log('COVER live reference',JSON.stringify({width:a.width,height:a.height,counts:m.counts,cors:res.headers.get('access-control-allow-origin'),colors:[...hist].sort((a,b)=>b[1]-a[1]).slice(0,40).map(([k,n])=>[k.toString(16).padStart(8,'0'),n])}))}catch(e){console.log('COVER live unavailable',e.message)}
+
+try{const r=await fetch('https://esa-worldcover.s3.amazonaws.com/v100/2020/docs/ESAWorldCover_ColorLegend.qml',{signal:AbortSignal.timeout(10000)});const s=await r.text();console.log('COVER official palette',r.status,s.match(/<paletteEntry[^>]*>/g)?.slice(0,25)??s.slice(0,1000))}catch(e){console.log('COVER palette unavailable',e.message)}
