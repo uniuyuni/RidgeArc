@@ -99,3 +99,16 @@ import {allAroundRegions} from '../public/terrain-lab-far.mjs';
  }
  console.log('ALL AROUND live reference',JSON.stringify({patches:regions.length,validZ11:rows.filter(r=>r.coarse!=null).length,validZ12:rows.filter(r=>r.old!=null).length,rows}));
 }
+
+// User's picked z11 water-colored triangle, 2026-11-29. Compare the
+// actual cartographic palette at the hit and vertices across resolutions;
+// sample the entire footprint at fine resolution rather than assuming a pond.
+{
+ const corners=[[36.6951262,137.2594070],[36.6945757,137.2594070],[36.6951262,137.2600937]],hit=[36.695069,137.259447];
+ const palette=async (lat,lon,z)=>{const p=tilePixel(lat,lon,z),a=await tile('pale',p.key);return a?Array.from(a.slice(p.i,p.i+4)):null};
+ const rows=[];for(const [lat,lon] of [hit,...corners]){const colors=await Promise.all([11,12,14,15,16,17].map(z=>palette(lat,lon,z)));rows.push({lat,lon,colors})}
+ const wet=c=>c?.[0]===190&&c[1]===210&&c[2]===255&&c[3]===255;
+ const grid=[];let unknown=0,count=0,water=0;
+ for(let i=0;i<=32;i++){let row='';for(let j=0;j<=32;j++){const a=i/32,b=j/32;if(a+b>1){row+=' ';continue}const lat=corners[0][0]+a*(corners[1][0]-corners[0][0]),lon=corners[0][1]+b*(corners[2][1]-corners[0][1]),c=await palette(lat,lon,17);count++;if(!c)unknown++;if(wet(c))water++;row+=!c?'?':wet(c)?'W':'.'}grid.push(row.trimEnd())}
+ console.log('PUDDLE reference',JSON.stringify({rows,water,count,unknown,grid}));
+}
