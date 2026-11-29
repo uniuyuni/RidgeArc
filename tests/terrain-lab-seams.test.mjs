@@ -50,3 +50,11 @@ test('detail recovery uses the surviving coarse triangle when its other corner i
  assert.equal(g.heights[4],9.25);
  assert.equal(g.flags[4],8);
 });
+
+test('a known water corner does not change the geometric base diagonal',()=>{
+ const r={x:0,y:0,size:3,z:14},g={heights:new Float32Array(9).fill(NaN),sources:new Uint8Array(9)};
+ g.heights[0]=42;g.sources[0]=5;
+ const lookup=(x,y)=>x===0&&y===-1?({height:0,provenance:6}):({height:10+2*x+4*y,provenance:5});
+ recoverDetailFromBase(r,g,12,lookup);
+ assert.ok(Number.isNaN(g.heights[4]));
+});

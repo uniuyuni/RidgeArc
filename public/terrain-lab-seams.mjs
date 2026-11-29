@@ -71,8 +71,10 @@ export function recoverDetailFromBase(r,g,baseZ,lookup){
   const px=(r.x+x+.5)*k-.5,py=(r.y+y+.5)*k-.5;
   const a=Math.floor(px),b=Math.floor(py),u=px-a,v=py-b;
   const samples=[[a,b],[a+1,b],[a,b+1],[a+1,b+1]].map(([xx,yy])=>lookup(xx,yy));
-  const valid=q=>!!q&&Number.isFinite(q.height)&&(q.provenance&7)===5;
-  const alt=valid(samples[0])&&valid(samples[3])&&valid(samples[1])!==valid(samples[2]);
+  const finite=q=>!!q&&Number.isFinite(q.height);
+  // Choose the same geometric diagonal as the base mesh, even if a
+  // finite water proxy cannot be used for DEM interpolation below.
+  const alt=finite(samples[0])&&finite(samples[3])&&finite(samples[1])!==finite(samples[2]);
   const stencil=alt?(u<=v?[[0,1-v],[2,v-u],[3,u]]:[[0,1-u],[3,v],[1,u-v]]):u+v<=1?[[0,1-u-v],[1,u],[2,v]]:[[1,1-v],[2,1-u],[3,u+v-1]];
   let h=0,ok=true;
   for(const [id,weight] of stencil){
