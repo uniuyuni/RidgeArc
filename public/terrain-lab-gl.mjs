@@ -335,7 +335,8 @@ export function createMeshRenderer(canvas){
  function wireFor(q){
   const key=q.index,old=wires.get(key);if(old){wires.delete(key);wires.set(key,old);return old}
   const edges=edgeIndices(readBuffer(key,new Uint32Array(q.count))),buffer=gl.createBuffer(),bytes=edges.byteLength;
-  gl.bindBuffer(gl.COPY_WRITE_BUFFER,buffer);gl.bufferData(gl.COPY_WRITE_BUFFER,edges,gl.STATIC_DRAW);gl.bindBuffer(gl.COPY_WRITE_BUFFER,null);
+  // WebGL element buffers must first be bound as element buffers, not as generic copy buffers.
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffer);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,edges,gl.STATIC_DRAW);
   while(wires.size&&wireBytes+bytes>WIRE_BUDGET)dropWire(wires.keys().next().value);
   const item={buffer,count:edges.length,bytes,transient:bytes>WIRE_BUDGET};if(!item.transient){wires.set(key,item);wireBytes+=bytes}return item;
  }
