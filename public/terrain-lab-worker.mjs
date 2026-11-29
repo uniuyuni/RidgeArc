@@ -1,7 +1,7 @@
 import {region,loadGrid,buildMesh,fixtureGrid,triangleIndices} from './terrain-lab-mesh.mjs';
 import {farRegions,allAroundRegions,ALL_AROUND_Z,BASE_Z,MEDIUM_LIMIT,mediumRegions,plansOverlap,loadNative,classifyNativeWater,ridgeCandidates,coverageForDetail,farMesh,outsideRegions} from './terrain-lab-far.mjs';
 import {getTile as cachedTile} from './terrain-store.mjs';
-import {meshLevels} from './terrain-lab-lod.mjs';
+import {meshLevels,pairedMeshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
 import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched,recoverDetailFromBase,recoveredLocationHeight,baseHeightAt} from './terrain-lab-seams.mjs';
@@ -117,10 +117,10 @@ self.onmessage=async({data})=>{
   postMessage({type:'buildingGround',grids:[{region:r,heights:g.heights,plan:stitchedNear?nearPlan:null,seamGround:stitchedNear?.seamGround??null},...localMedium,...localGround]});
   const nearFallback=stitchedNear?[]:[r],detailFallback=fallbackFine.map(f=>f.r);
   for(let i=0;i<patches.length;i++){
-   const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);
-   const levels=meshLevels(grid.heights,grid.sources,q.size,baseInclude,undefined,grid.flags,lodOptions),refinedLevels=meshLevels(grid.heights,grid.sources,q.size,refinedInclude,undefined,grid.flags,lodOptions);
-   // Transfer separate buffers because base and refined are independent.
-   postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,indices:base,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,...(mesh.sampleInfo?[mesh.sampleInfo.buffer]:[]),base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
+   const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y);
+   const topology=pairedMeshLevels(grid.heights,grid.sources,q.size,baseInclude,refinedInclude,grid.flags,lodOptions,triangleIndices);
+   const transfers=[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,...(mesh.sampleInfo?[mesh.sampleInfo.buffer]:[]),topology.indices.buffer,topology.refinedIndices.buffer,...Object.values(topology.levels).map(a=>a.buffer),...Object.values(topology.refinedLevels).map(a=>a.buffer)];
+   postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,...topology},[...new Set(transfers)]);
   }
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
   for(const f of medium)send(f.m,'detail','d'+i++);

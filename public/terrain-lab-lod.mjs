@@ -68,3 +68,18 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
 export function meshLevels(h,s,n,include,protect,flags,options){
  return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect,flags,options)]));
 }
+
+// Evaluate clipping once for the two render modes. If the masks are equal,
+// share native/LOD index buffers rather than generating an identical copy.
+export function pairedMeshLevels(h,s,n,baseInclude,refinedInclude,flags,options,native){
+ const width=n-1,baseMask=new Uint8Array(width*width),refinedMask=new Uint8Array(width*width);
+ let changed=false;
+ for(let y=0;y<width;y++)for(let x=0;x<width;x++){
+  const k=y*width+x,a=baseInclude(x,y)?1:0,b=refinedInclude(x,y)?1:0;
+  baseMask[k]=a;refinedMask[k]=b;if(a!==b)changed=true;
+ }
+ const base=(x,y)=>!!baseMask[y*width+x],refined=(x,y)=>!!refinedMask[y*width+x];
+ const indices=native(h,n,base),levels=meshLevels(h,s,n,base,undefined,flags,options);
+ if(!changed)return {indices,refinedIndices:indices,levels,refinedLevels:levels};
+ return {indices,refinedIndices:native(h,n,refined),levels,refinedLevels:meshLevels(h,s,n,refined,undefined,flags,options)};
+}

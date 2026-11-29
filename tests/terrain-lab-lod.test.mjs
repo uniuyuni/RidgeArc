@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {simplifiedIndices} from '../public/terrain-lab-lod.mjs';
+import {simplifiedIndices,pairedMeshLevels} from '../public/terrain-lab-lod.mjs';
 import {triangleIndices} from '../public/terrain-lab-mesh.mjs';
 function area(idx,n){let sum=0;for(let i=0;i<idx.length;i+=3){const [a,b,c]=idx.subarray(i,i+3),x=a%n,y=Math.floor(a/n),u=b%n-x,v=Math.floor(b/n)-y,w=c%n-x,z=Math.floor(c/n)-y;sum+=Math.abs(u*z-v*w)/2}return sum}
 test('real triangle reduction with exact patch perimeter and full planar coverage',()=>{
@@ -62,4 +62,15 @@ test('manual coarse blocks subdivide around holes and protected cells',()=>{
  const include=(x,y)=>!(x>=20&&x<25&&y>=20&&y<25),protect=(x,y,k)=>x<=2&&x+k>=2&&y<=2&&y+k>=2;
  const full=triangleIndices(h,n,include),coarse=simplifiedIndices(h,s,n,16,include,protect,null,{preserveRelief:false});
  assert.equal(area(coarse,n),area(full,n));assert.ok(coarse.length<full.length);assert.ok([...coarse].every(i=>Number.isFinite(h[i])));assert.ok(coarse.includes(2*n+2));
+});
+
+test('identical base/refined coverage shares topology and survives one transfer',()=>{
+ const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(5),q=pairedMeshLevels(h,s,n,()=>true,()=>true,null,{},triangleIndices);
+ assert.equal(q.indices,q.refinedIndices);assert.equal(q.levels,q.refinedLevels);
+ const a=structuredClone(q,{transfer:[...new Set([q.indices.buffer,q.refinedIndices.buffer,...Object.values(q.levels).map(v=>v.buffer)])]});
+ assert.equal(a.indices,a.refinedIndices);assert.equal(a.levels,a.refinedLevels);assert.ok(a.indices.length>0);
+});
+test('different coverage never shares an incompatible triangle buffer',()=>{
+ const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(5),q=pairedMeshLevels(h,s,n,()=>true,(x,y)=>x>=8,null,{},triangleIndices);
+ assert.notEqual(q.indices,q.refinedIndices);assert.equal(area(q.refinedIndices,n),128);assert.equal(area(q.levels[4],n),256);
 });

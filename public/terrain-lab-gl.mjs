@@ -427,7 +427,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   function loadLevels(levels){return Object.fromEntries(Object.entries(levels??{}).map(([k,a])=>[k,{index:register(a),count:a.length}]))}
   const levels=loadLevels(mesh.levels),refinedLevels=loadLevels(mesh.refinedLevels);
   if(gl.getError()!==gl.NO_ERROR){for(const b of buffers)gl.deleteBuffer(b);gl.deleteVertexArray(vao);meshes.delete(key);throw Error('地形メッシュのGPU転送失敗')}
-  const bounds=referencedBounds(mesh.positions,topologies.map(q=>q.array));
+  const bounds=referencedBounds(mesh.positions,mesh.refinedIndices?[mesh.indices,mesh.refinedIndices]:[mesh.indices]);
   const gpuBytes=mesh.positions.byteLength+mesh.materials.byteLength+(mesh.provenance?.byteLength??mesh.materials.length)+topologies.reduce((n,q)=>n+q.array.byteLength,0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,gpuBytes,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region});return gpuBytes;
  }
