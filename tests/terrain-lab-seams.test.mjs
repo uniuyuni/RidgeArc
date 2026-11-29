@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {enclosedWater,stitchPlan,stitchMesh,outsideStitched} from '../public/terrain-lab-seams.mjs';
+import {enclosedWater,stitchPlan,stitchMesh,outsideStitched,recoverDetailFromBase} from '../public/terrain-lab-seams.mjs';
 import {buildMesh} from '../public/terrain-lab-mesh.mjs';
 test('only bounded water holes are repaired, not shore or map edges',()=>{
  const n=9,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(6);
@@ -21,4 +21,32 @@ test('stitched rectangle shares exact base boundary vertices and removes only ma
 test('adjacent fine patches never claim overlapping coarse cells',()=>{
  const a=stitchPlan({x:0,y:0,size:257,z:14}),b=stitchPlan({x:256,y:0,size:257,z:14});
  assert.ok(a.x1<=b.x0);
+});
+
+test('detail recovery preserves native data and reuses only known base DEM triangles',()=>{
+ const r={x:0,y:0,size:3,z:14},g={heights:new Float32Array(9).fill(NaN),sources:new Uint8Array(9)};
+ g.heights[0]=42;g.sources[0]=5;
+ const lookup=(x,y)=>({height:10+2*x+4*y,provenance:5});
+ assert.equal(recoverDetailFromBase(r,g,12,lookup),8);
+ assert.equal(g.heights[0],42);assert.equal(g.flags[0],0);
+ assert.equal(g.heights[4],9.25);assert.equal(g.flags[4],8);
+ assert.ok(g.heights.every(Number.isFinite));
+});
+test('detail recovery does not invent heights from map-derived sea or absent base data',()=>{
+ const r={x:0,y:0,size:3,z:14},g={heights:new Float32Array(9).fill(NaN),sources:new Uint8Array(9)};
+ g.heights[0]=4;g.sources[0]=5;
+ assert.equal(recoverDetailFromBase(r,g,12,()=>({height:0,provenance:6})),0);
+ assert.equal(recoverDetailFromBase(r,g,12,()=>null),0);
+ assert.ok(g.heights.slice(1).every(Number.isNaN));
+ const empty={heights:new Float32Array(9).fill(NaN),sources:new Uint8Array(9)};
+ assert.equal(recoverDetailFromBase(r,empty,12,()=>({height:3,provenance:5})),0);
+});
+
+test('detail recovery uses the surviving coarse triangle when its other corner is missing',()=>{
+ const r={x:0,y:0,size:3,z:14},g={heights:new Float32Array(9).fill(NaN),sources:new Uint8Array(9)};
+ g.heights[0]=42;g.sources[0]=5;
+ const lookup=(x,y)=>x===0&&y===-1?null:({height:10+2*x+4*y,provenance:5});
+ recoverDetailFromBase(r,g,12,lookup);
+ assert.equal(g.heights[4],9.25);
+ assert.equal(g.flags[4],8);
 });

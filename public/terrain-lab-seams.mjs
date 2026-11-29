@@ -53,10 +53,40 @@ export function coarseLookup(patches){
    const p=map.get(px+'/'+py);if(!p)continue;
    const i=(y-py)*p.r.size+x-px;
    if(x<px||y<py||x>=px+p.r.size||y>=py+p.r.size||!Number.isFinite(p.grid.heights[i]))continue;
-   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
+   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),height:p.grid.heights[i],material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
   }
   return null;
  };
+}
+// Recover missing detail samples from the already loaded base DEM, not
+// from a guessed height or the map-derived sea-level proxy. Interpolate
+// only within a triangle of known DEM samples, matching the regular mesh
+// diagonal. Keep all native detail values and record interpolated provenance.
+export function recoverDetailFromBase(r,g,baseZ,lookup){
+ if(r.z<=baseZ||!g.heights.some(Number.isFinite))return 0;
+ const n=r.size,k=2**(baseZ-r.z);
+ let recovered=0;
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const i=y*n+x;if(Number.isFinite(g.heights[i]))continue;
+  const px=(r.x+x+.5)*k-.5,py=(r.y+y+.5)*k-.5;
+  const a=Math.floor(px),b=Math.floor(py),u=px-a,v=py-b;
+  const samples=[[a,b],[a+1,b],[a,b+1],[a+1,b+1]].map(([xx,yy])=>lookup(xx,yy));
+  const valid=q=>!!q&&Number.isFinite(q.height)&&(q.provenance&7)===5;
+  const alt=valid(samples[0])&&valid(samples[3])&&valid(samples[1])!==valid(samples[2]);
+  const stencil=alt?(u<=v?[[0,1-v],[2,v-u],[3,u]]:[[0,1-u],[3,v],[1,u-v]]):u+v<=1?[[0,1-u-v],[1,u],[2,v]]:[[1,1-v],[2,1-u],[3,u+v-1]];
+  let h=0,ok=true;
+  for(const [id,weight] of stencil){
+   if(weight<=1e-10)continue;
+   const q=samples[id];
+   if(!q||!Number.isFinite(q.height)||(q.provenance&7)!==5){ok=false;break}
+   h+=q.height*weight;
+  }
+  if(!ok)continue;
+  g.heights[i]=h;g.sources[i]=5;
+  (g.flags??=new Uint8Array(g.heights.length))[i]=8;
+  recovered++;
+ }
+ return recovered;
 }
 const chain=(x0,y0,x1,y1)=>{const n=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)),a=[];for(let i=0;i<=n;i++)a.push([x0+Math.sign(x1-x0)*i,y0+Math.sign(y1-y0)*i]);return a};
 // Connect two monotone chains with a zipper; both chains retain every

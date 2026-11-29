@@ -17,3 +17,35 @@ test('mixed land/water block keeps all native triangles',()=>{
  const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1);s[8*n+8]=6;
  assert.deepEqual([...simplifiedIndices(h,s,n,16)],[...triangleIndices(h,n)]);
 });
+
+test('isolated sub-block peaks and trenches retain their native vertices',()=>{
+ const n=17,s=new Uint8Array(n*n).fill(1);
+ for(const z of [20,-20]){
+  const h=new Float32Array(n*n),peak=5*n+7;h[peak]=z;
+  const idx=simplifiedIndices(h,s,n,16);
+  assert.equal(area(idx,n),16**2);
+  assert.ok(idx.includes(peak));
+ }
+});
+test('steep affine slopes still simplify without losing planar coverage',()=>{
+ const n=65,h=Float32Array.from({length:n*n},(_,i)=>3*(i%n)-2*Math.floor(i/n)),s=new Uint8Array(n*n).fill(1);
+ const idx=simplifiedIndices(h,s,n,16);
+ assert.ok(idx.length<(n-1)**2*6);assert.equal(area(idx,n),64**2);
+});
+
+test('relief rejection refines locally instead of inverting fixture LOD levels',()=>{
+ const n=257,h=Float32Array.from({length:n*n},(_,i)=>{
+  const x=i%n-128,y=Math.floor(i/n)-128;
+  return 2+12*Math.exp(-((x-65)**2+(y-30)**2)/150);
+ }),s=new Uint8Array(n*n).fill(1);
+ const protect=(x,y,k)=>x<=148&&x+k>=108&&y<=148&&y+k>=108;
+ const a=simplifiedIndices(h,s,n,4,undefined,protect),b=simplifiedIndices(h,s,n,16,undefined,protect);
+ assert.ok(b.length<a.length);assert.equal(area(b,n),256**2);
+});
+
+test('simplified grid retains valid alternate triangles in incomplete cells',()=>{
+ const n=5,h=new Float32Array(n*n).fill(1),s=new Uint8Array(n*n).fill(1);h[1]=NaN;
+ const native=triangleIndices(h,n),lod=simplifiedIndices(h,s,n,4);
+ assert.deepEqual([...lod],[...native]);
+ assert.ok([...lod].every(i=>Number.isFinite(h[i])));
+});

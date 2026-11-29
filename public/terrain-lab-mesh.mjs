@@ -11,10 +11,17 @@ export function pixelLatLon(x,y,z=Z){
 }
 export function region(size=SIZE,fixture=false,observer=OBSERVER,subject=SUBJECT){
  const center=fixture||!subject?observer:{lat:(observer.lat+subject.lat)/2,lon:(observer.lon+subject.lon)/2};
- const [x,y]=pixelXY(center.lat,center.lon);
- return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z};
+ const around=p=>{const [x,y]=pixelXY(p.lat,p.lon);return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z}};
+ const preferred=around(center);
+ // Keep the existing shared near grid only when both locations fit and
+ // the observer retains the protected near-camera neighborhood.
+ if(fixture||!subject)return preferred;
+ const margin=Math.min(20,Math.floor((size-1)/4));
+ const inside=(p,pad)=>{const [x,y]=pixelXY(p.lat,p.lon);return x>=preferred.x+pad&&x<preferred.x+size-1-pad&&y>=preferred.y+pad&&y<preferred.y+size-1-pad};
+ return inside(observer,margin)&&inside(subject,0)?preferred:around(observer);
 }
-const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['pale',14,6]];
+// Use lower DEM zooms before map-derived water fallback.
+const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['dem_png',13,5],['dem_png',12,5],['dem_png',11,5],['pale',14,6]];
 // Native 1m samples stay exact. A coarse sample may be interpolated
 // only if the original nearest sample and all contributing neighbors are
 // known, so coverage and source precedence are unchanged.
@@ -54,12 +61,17 @@ export async function loadGrid(r,fetchTile,progress=()=>{}){
  }
  return {heights,sources,flags};
 }
+// If the default diagonal contains a missing sample, the opposite
+// diagonal can still represent a triangle of three known samples.
+export function alternateCellDiagonal(h,a,b,c,d){
+ return Number.isFinite(h[a])&&Number.isFinite(h[d])&&(Number.isFinite(h[b])!==Number.isFinite(h[c]));
+}
 export function triangleIndices(heights,n,include=()=>true){
  const idx=new Uint32Array((n-1)*(n-1)*6);let count=0;
  const add=(a,b,c)=>{if(Number.isFinite(heights[a])&&Number.isFinite(heights[b])&&Number.isFinite(heights[c])){idx[count++]=a;idx[count++]=b;idx[count++]=c}};
  for(let y=0;y<n-1;y++)for(let x=0;x<n-1;x++){
   if(!include(x,y))continue;
-  const a=y*n+x,b=a+1,c=a+n,d=c+1;add(a,c,b);add(b,c,d);
+  const a=y*n+x,b=a+1,c=a+n,d=c+1;if(alternateCellDiagonal(heights,a,b,c,d)){add(a,c,d);add(a,d,b)}else{add(a,c,b);add(b,c,d)}
  }
  return idx.subarray(0,count);
 }
@@ -67,7 +79,7 @@ export function groundAt(r,h,lat,lon){
  const [px,py]=pixelXY(lat,lon,r.z),x=px-r.x,y=py-r.y,i=Math.floor(x),j=Math.floor(y);
  if(i<0||j<0||i>=r.size-1||j>=r.size-1)return null;
  const u=x-i,v=y-j,a=j*r.size+i,b=a+1,c=a+r.size,d=c+1;
- const samples=u+v<=1?[[a,1-u-v],[b,u],[c,v]]:[[b,1-v],[c,1-u],[d,u+v-1]];
+ const samples=alternateCellDiagonal(h,a,b,c,d)?(u<=v?[[a,1-v],[c,v-u],[d,u]]:[[a,1-u],[d,v],[b,u-v]]):u+v<=1?[[a,1-u-v],[b,u],[c,v]]:[[b,1-v],[c,1-u],[d,u+v-1]];
  let out=0;for(const [k,w] of samples){if(w<=1e-10)continue;if(!Number.isFinite(h[k]))return null;out+=h[k]*w}return out;
 }
 // Spherical Earth, consistent radius with FIELD. Local ENU origin at
