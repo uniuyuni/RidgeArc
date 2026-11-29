@@ -72,3 +72,15 @@ import {markMappedWater} from '../public/terrain-lab-water.mjs';
  const profile=[];for(let d=0;d<=1500;d+=20){const [lat,lon]=destination(observer.lat,observer.lon,90,d),p=tilePixel(lat,lon,17),a=await tile('pale',p.key);if(a&&a[p.i]===190&&a[p.i+1]===210&&a[p.i+2]===255&&a[p.i+3]===255)profile.push({d,h:await sample(lat,lon,17,'dem1a_png')??await sample(lat,lon,15,'dem5a_png')??await sample(lat,lon,14)});}
  console.log('INLAND WATER east profile',JSON.stringify(profile));
 }
+
+// Real reference: independent GSI railway centerline, then bounded OSM fallback.
+import {loadRailwayBridges,bridgeMesh} from '../public/terrain-lab-bridge.mjs';
+try{
+ const observer={lat:36.7015,lon:137.272472},q=await loadRailwayBridges(observer,fetch);
+ const rows=[];
+ for(const w of q.ways){
+  const heights=await Promise.all([w.points[0],w.points.at(-1)].map(async p=>await sample(p.lat,p.lon,17,'dem1a_png')??await sample(p.lat,p.lon,15,'dem5a_png')??await sample(p.lat,p.lon,14)));
+  const m=bridgeMesh(w,heights,observer);rows.push({ids:w.ids,points:w.points,heights,length:m?.length??null});
+ }
+ console.log('BRIDGE live reference',JSON.stringify({provider:q.provider,rows}));
+}catch(e){console.log('BRIDGE live unavailable',e.message)}
