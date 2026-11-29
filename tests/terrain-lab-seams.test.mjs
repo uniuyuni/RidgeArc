@@ -9,8 +9,9 @@ test('only bounded water holes are repaired, not shore or map edges',()=>{
 });
 test('stitched rectangle shares exact base boundary vertices and removes only matching coarse cells',()=>{
  const r={x:100,y:100,size:17,z:14},p=stitchPlan(r,12),h=new Float32Array(289).fill(4),s=new Uint8Array(289).fill(1);
- const m=buildMesh(r,h,s),lookup=(x,y)=>({xyz:[x,y,8],material:0});
- const out=stitchMesh(m,{heights:h,sources:s},p,lookup);
+ const m=buildMesh(r,h,s),lookup=(x,y)=>({xyz:[x,y,8],height:8,material:0});
+ const out=stitchMesh(m,{heights:h,sources:s},p,lookup,undefined,true);
+ assert.equal(out.seamGround.length,out.seamTriangles*9);assert.ok(out.seamGround.every(Number.isFinite));
  assert.ok(out.seamTriangles>0);assert.ok(out.indices.length>0);assert.ok(out.levels[4].length>0);
  const ring=out.positions.subarray(m.positions.length),corners=new Set();
  for(let i=0;i<ring.length;i+=3){assert.equal(ring[i+2],8);corners.add(ring[i]+'/'+ring[i+1])}

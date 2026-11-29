@@ -102,15 +102,30 @@ export function recoveredLocationHeight(r,original,display,lat,lon){
  for(let i=0;i<merged.length;i++)if(!Number.isFinite(merged[i])&&Number.isFinite(display[i]))merged[i]=display[i];
  return groundAt(r,merged,lat,lon);
 }
+// Sample the actual stitched topology in its local Mercator grid. The
+// height interpolation is a local approximation to the spherical mesh.
+export function seamGroundAt(triangles,x,y){
+ if(!triangles)return null;
+ for(let j=0;j<triangles.length;j+=9){
+  const ax=triangles[j],ay=triangles[j+1],bx=triangles[j+3],by=triangles[j+4],cx=triangles[j+6],cy=triangles[j+7];
+  if(x<Math.min(ax,bx,cx)-1e-6||x>Math.max(ax,bx,cx)+1e-6||y<Math.min(ay,by,cy)-1e-6||y>Math.max(ay,by,cy)+1e-6)continue;
+  const den=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy);if(Math.abs(den)<1e-10)continue;
+  const u=((by-cy)*(x-cx)+(cx-bx)*(y-cy))/den,v=((cy-ay)*(x-cx)+(ax-cx)*(y-cy))/den,z=1-u-v;
+  if(u>=-1e-6&&v>=-1e-6&&z>=-1e-6){
+   const h=u*triangles[j+2]+v*triangles[j+5]+z*triangles[j+8];if(Number.isFinite(h))return h;
+  }
+ }
+ return null;
+}
 const chain=(x0,y0,x1,y1)=>{const n=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)),a=[];for(let i=0;i<=n;i++)a.push([x0+Math.sign(x1-x0)*i,y0+Math.sign(y1-y0)*i]);return a};
 // Connect two monotone chains with a zipper; both chains retain every
 // sample. Their four corner connector edges are shared by adjacent sides.
-export function stitchMesh(mesh,g,p,lookup,protect){
+export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false){
  const n=mesh.region.size,include=innerCells(p),outer=[],ids=new Map(),triangles=[];
  function vertex(x,y){
   const key=x+'/'+y;if(ids.has(key))return ids.get(key);
   const v=lookup(x,y);if(!v){ids.set(key,-1);return -1}
-  const i=n*n+outer.length;outer.push(v);ids.set(key,i);return i;
+  const i=n*n+outer.length;outer.push({...v,x,y});ids.set(key,i);return i;
  }
  function inside(x,y){const i=y*n+x;return Number.isFinite(g.heights[i])?i:-1}
  const add=(a,b,c)=>{if(a>=0&&b>=0&&c>=0&&a!==b&&b!==c&&c!==a)triangles.push(a,b,c)};
@@ -137,5 +152,11 @@ export function stitchMesh(mesh,g,p,lookup,protect){
  outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32;if(sampleInfo)sampleInfo[n*n+i]=v.sampleInfo??0});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
  const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags);
- return {...mesh,positions,materials,provenance,sampleInfo,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
+ let seamGround=null;
+ if(captureGround){
+  const k=2**(mesh.region.z-p.z),r=mesh.region;
+  seamGround=new Float32Array(triangles.length*3);
+  triangles.forEach((id,j)=>{const q=id<n*n?[id%n,Math.floor(id/n),g.heights[id]]:((v)=>[(v.x+.5)*k-.5-r.x,(v.y+.5)*k-.5-r.y,v.height])(outer[id-n*n]);seamGround.set(q,j*3)});
+ }
+ return {...mesh,positions,materials,provenance,sampleInfo,seamGround,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
 }

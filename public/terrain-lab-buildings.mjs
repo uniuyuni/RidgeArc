@@ -1,6 +1,7 @@
 import {readPolygonLayer} from './terrain-lab-mvt.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
 import {groundAt,pixelXY} from './terrain-lab-mesh.mjs';
+import {seamGroundAt} from './terrain-lab-seams.mjs';
 export const BUILDING_RADIUS=1000,BUILDING_LIMIT=1500,ASSUMED_HEIGHT=6,Z=16;
 const n=2**Z;
 export function buildingTiles(o){
@@ -49,14 +50,19 @@ export async function loadBuildings(o,fetcher=fetch,{onProgress=()=>{},timeout=2
  }finally{clearTimeout(timer)}
 }
 // Use the same terrain grids as the preview, not a second elevation source.
-// The narrow stitched transition band is deliberately excluded; it has its
-// own triangles rather than the native grid interpolation.
+// Query stitched transition triangles when available, rather than
+// excluding buildings on the transition band.
 export function displayGround(grids,p){
  for(const g of grids){
   const r=g.region,[x,y]=pixelXY(p.lat,p.lon,r.z),u=x-r.x,v=y-r.y;
   if(u<0||v<0||u>=r.size-1||v>=r.size-1)continue;
   if(g.plan){
-   const q=g.plan;if(u<q.ix0||u>=q.ix1||v<q.iy0||v>=q.iy1)return null;
+   const q=g.plan;if(u<q.ix0||u>=q.ix1||v<q.iy0||v>=q.iy1){
+    if(Number.isFinite(q.z)){const k=2**(r.z-q.z),left=(q.x0+.5)*k-.5-r.x,right=(q.x1+.5)*k-.5-r.x,top=(q.y0+.5)*k-.5-r.y,bottom=(q.y1+.5)*k-.5-r.y;
+     if(u<left||u>right||v<top||v>bottom)continue;
+    }
+    return seamGroundAt(g.seamGround,u,v);
+   }
   }
   return groundAt(r,g.heights,p.lat,p.lon);
  }

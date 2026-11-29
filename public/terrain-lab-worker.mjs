@@ -79,7 +79,7 @@ self.onmessage=async({data})=>{
   }
   // Build all replacement seams before transferring any coarse vertices.
   // Exact coarse boundary vertices are shared by the transition strips.
-  const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo),g,nearPlan,lookup,protect);
+  const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo),g,nearPlan,lookup,protect,true);
   if(stitchedNear||recoveredNear){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
   const stitchedFine=[],fallbackFine=[];
   for(const f of fine){const p=stitchPlan(f.r,baseZ),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m){stitchedFine.push({...f,p,m});recoveredDetail+=f.recovered}else if(!allAround&&(bearing===null||data.compactFar)){fallbackFine.push(f);recoveredDetail+=f.recovered}}
@@ -110,7 +110,7 @@ self.onmessage=async({data})=>{
   // the building search square. Structured clone keeps worker grids intact.
   const [bx,by]=pixelXY(observer.lat,observer.lon,baseZ),pad=1000/(2*Math.PI*6371000*Math.cos(observer.lat*Math.PI/180)/2**(baseZ+8))+2;
   const localGround=patches.filter(({r:q})=>q.x<=bx+pad&&q.x+q.size-1>=bx-pad&&q.y<=by+pad&&q.y+q.size-1>=by-pad).map(({r,grid})=>({region:r,heights:grid.heights}));
-  postMessage({type:'buildingGround',grids:[{region:r,heights:g.heights,plan:stitchedNear?nearPlan:null},...localGround]});
+  postMessage({type:'buildingGround',grids:[{region:r,heights:g.heights,plan:stitchedNear?nearPlan:null,seamGround:stitchedNear?.seamGround??null},...localGround]});
   const nearFallback=stitchedNear?[]:[r],detailFallback=fallbackFine.map(f=>f.r);
   for(let i=0;i<patches.length;i++){
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);

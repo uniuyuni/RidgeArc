@@ -25,3 +25,10 @@ test('building bases use displayed triangles, missing and transition grids exclu
  assert.equal(buildingMesh([item],null,o,[{...g,plan:{ix0:2,ix1:4,iy0:2,iy1:4}}]).groundSkipped,1);
  const q=buildingLocations([item],o,90,360);assert.equal(q.forwardCount,1);assert.equal(q.bins[0],1);
 });
+
+test('buildings can use known stitched ground rather than being skipped',()=>{
+ const region={x:1000,y:1000,z:17,size:6},heights=new Float32Array(36).fill(10);
+ const [lat,lon]=pixelLatLon(region.x+.5,region.y+.5,17);
+ const g={region,heights,plan:{ix0:2,ix1:4,iy0:2,iy1:4},seamGround:new Float32Array([0,0,12,2,0,16,0,2,20])};
+ assert.ok(Math.abs(displayGround([g],{lat,lon})-15)<1e-5);
+});
