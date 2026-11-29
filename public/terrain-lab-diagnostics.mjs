@@ -48,3 +48,15 @@ export function edgeIndices(indices){
  const out=new Uint32Array(indices.length*2);
  for(let i=0;i<indices.length;i+=3){const a=indices[i],b=indices[i+1],c=indices[i+2],j=i*2;out[j]=a;out[j+1]=b;out[j+2]=b;out[j+3]=c;out[j+4]=c;out[j+5]=a}return out;
 }
+
+// Deduplicate identical topology, not merely equal counts. Keep the
+// actual arrays until all selected levels have been registered.
+export function uniqueIndex(arrays,array){
+ for(const item of arrays){const other=item.array;if(other===array||other.length===array.length&&other.every((v,i)=>v===array[i]))return item;}
+ return null;
+}
+export function referencedBounds(positions,arrays){
+ const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity],seen=new Uint8Array(positions.length/3);
+ for(const a of arrays)for(const i of a){if(seen[i])continue;seen[i]=1;for(let j=0;j<3;j++){const v=positions[i*3+j];if(Number.isFinite(v)){bounds[j]=Math.min(bounds[j],v);bounds[j+3]=Math.max(bounds[j+3],v)}}}
+ return bounds.every(Number.isFinite)?bounds:[0,0,0,0,0,0];
+}

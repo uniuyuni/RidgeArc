@@ -2,7 +2,7 @@ import {DEG} from './core.mjs';
 import {materialWaterAt} from './terrain-lab-water.mjs';
 import {OBSERVER} from './terrain-lab-mesh.mjs';
 import {cameraPlanes,outsideFrustum} from './terrain-lab-camera.mjs';
-import {selectMesh,viewRay,rayBox,intersectMesh,geographic,edgeIndices} from './terrain-lab-diagnostics.mjs';
+import {selectMesh,viewRay,rayBox,intersectMesh,geographic,edgeIndices,uniqueIndex,referencedBounds} from './terrain-lab-diagnostics.mjs';
 import {panoramaSource} from './terrain-lab-panorama.mjs';
 import {LIGHT_RANGE,earthBlocks,rectLightCoordinates,shadowRect,skyPalette} from './terrain-lab-light.mjs';
 const vs=`#version 300 es
@@ -414,19 +414,22 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
  function upload(mesh,key='near',layer='near'){
   if(layer!=='preview')revision++;dispose(meshes.get(key));
   const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-  const vertex=gl.createBuffer(),material=gl.createBuffer(),index=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,index,provenance];
+  const vertex=gl.createBuffer(),material=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,provenance],topologies=[];
   gl.bindBuffer(gl.ARRAY_BUFFER,vertex);gl.bufferData(gl.ARRAY_BUFFER,mesh.positions,gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
   gl.bindBuffer(gl.ARRAY_BUFFER,material);gl.bufferData(gl.ARRAY_BUFFER,mesh.materials,gl.STATIC_DRAW);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,1,gl.UNSIGNED_BYTE,false,0,0);
   gl.bindBuffer(gl.ARRAY_BUFFER,provenance);gl.bufferData(gl.ARRAY_BUFFER,mesh.provenance??Uint8Array.from(mesh.materials,m=>m?6:0),gl.STATIC_DRAW);gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.UNSIGNED_BYTE,false,0,0);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.indices,gl.STATIC_DRAW);
-  let refined=null;if(mesh.refinedIndices){refined=gl.createBuffer();buffers.push(refined);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,refined);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.refinedIndices,gl.STATIC_DRAW)}
-  function loadLevels(levels){return Object.fromEntries(Object.entries(levels??{}).map(([k,a])=>{const b=gl.createBuffer();buffers.push(b);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,a,gl.STATIC_DRAW);return [k,{index:b,count:a.length}]}))}
+  function register(a){
+   const old=uniqueIndex(topologies,a);if(old)return old.index;
+   const b=gl.createBuffer();buffers.push(b);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,a,gl.STATIC_DRAW);
+   topologies.push({array:a,index:b});return b;
+  }
+  const index=register(mesh.indices),refined=mesh.refinedIndices?register(mesh.refinedIndices):null;
+  function loadLevels(levels){return Object.fromEntries(Object.entries(levels??{}).map(([k,a])=>[k,{index:register(a),count:a.length}]))}
   const levels=loadLevels(mesh.levels),refinedLevels=loadLevels(mesh.refinedLevels);
-  if(gl.getError()!==gl.NO_ERROR)throw Error('地形メッシュのGPU転送失敗');
-  const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
-  for(let i=0;i<mesh.positions.length;i+=3)for(let j=0;j<3;j++){const v=mesh.positions[i+j];if(Number.isFinite(v)){bounds[j]=Math.min(bounds[j],v);bounds[j+3]=Math.max(bounds[j+3],v)}}
-  if(!bounds.every(Number.isFinite))bounds.fill(0);
-  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region});
+  if(gl.getError()!==gl.NO_ERROR){for(const b of buffers)gl.deleteBuffer(b);gl.deleteVertexArray(vao);meshes.delete(key);throw Error('地形メッシュのGPU転送失敗')}
+  const bounds=referencedBounds(mesh.positions,topologies.map(q=>q.array));
+  const gpuBytes=mesh.positions.byteLength+mesh.materials.byteLength+(mesh.provenance?.byteLength??mesh.materials.length)+topologies.reduce((n,q)=>n+q.array.byteLength,0);
+  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,gpuBytes,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region});return gpuBytes;
  }
  const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor','useMaterialWater','materialWaterMask','materialWaterRect','materialWaterFactor','materialObserverLat','useCover','coverMask','coverRect','coverFactor'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
@@ -484,7 +487,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
    gl.depthFunc(gl.EQUAL);gl.depthMask(false);
    try{drawSea(eye,a,c,s,f,w,h,style,false,true,brightness)}finally{gl.depthMask(true);gl.depthFunc(gl.LESS)}
   }
-  canvas.dataset.culledTriangles=String(culled);return triangles;
+  if(!diagnostic)canvas.dataset.culledTriangles=String(culled);return triangles;
  }
  function draw(view,diagnostic=false){
   if(view.projection!=='panorama')return drawPerspective(view,diagnostic);
