@@ -87,3 +87,15 @@ try{
 
 import {loadBuildings,buildingMesh,buildingLocations} from '../public/terrain-lab-buildings.mjs';
 try{const o={lat:36.7015,lon:137.272472},q=await loadBuildings(o);const subset=q.footprints.slice(0,12),heights=await Promise.all(subset.map(b=>sample(b.center.lat,b.center.lon,14)));const m=buildingMesh(subset,heights,o);console.log('BUILDING live reference',JSON.stringify({found:q.found,selected:q.footprints.length,skipped:q.skipped,failures:q.failures,builtSample:m.built,positions:buildingLocations(q.footprints,o,90,9)}))}catch(e){console.log('BUILDING live unavailable',e.message)}
+
+// Actual source availability and reference elevation difference at the proposed all-round resolution.
+import {allAroundRegions} from '../public/terrain-lab-far.mjs';
+{
+ const o={lat:36.7015,lon:137.272472},regions=allAroundRegions(o),rows=[];
+ for(let az=0;az<360;az+=45)for(const d of [30000,70000,85000]){
+  const [lat,lon]=destination(o.lat,o.lon,az,d);
+  const [coarse,old]=await Promise.all([sample(lat,lon,11),sample(lat,lon,12)]);
+  rows.push({az,d,coarse,old});
+ }
+ console.log('ALL AROUND live reference',JSON.stringify({patches:regions.length,validZ11:rows.filter(r=>r.coarse!=null).length,validZ12:rows.filter(r=>r.old!=null).length,rows}));
+}

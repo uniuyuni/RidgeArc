@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {labLocation} from '../public/terrain-lab-location.mjs';
 import {region,pixelXY,fixtureGrid,buildMesh,OBSERVER,SUBJECT} from '../public/terrain-lab-mesh.mjs';
-import {farRegions} from '../public/terrain-lab-far.mjs';
+import {farRegions,allAroundRegions,ALL_AROUND_Z,FAR_RADIUS} from '../public/terrain-lab-far.mjs';
+import {destination} from '../public/core.mjs';
+import {stitchPlan,outsideStitched} from '../public/terrain-lab-seams.mjs';
 import {surfacePoint,solarFrame} from '../public/terrain-lab-light.mjs';
 import {geographic} from '../public/terrain-lab-diagnostics.mjs';
 test('original location is unchanged; custom site has no hard-coded subject',()=>{
@@ -38,4 +40,21 @@ test('expanded acquisition covers eastward reference sector to 85km instead of t
   const [x,y]=pixelXY(lat2*180/Math.PI,lon2,12);
   assert.ok(keys.has(Math.floor(x/256)*256+'/'+Math.floor(y/256)*256),'missing planned tile at '+az+'° '+km+'km');
  }
+});
+
+test('all-around coarse acquisition covers every azimuth and the requested radius, with bounded patch count',()=>{
+ for(const o of [{lat:36.7015,lon:137.272472},{lat:20,lon:122},{lat:46,lon:154}]){
+  const q=allAroundRegions(o),keys=new Set(q.map(r=>r.x+'/'+r.y));
+  assert.equal(keys.size,q.length);assert.ok(q.length<220);assert.ok(q.every(r=>r.z===ALL_AROUND_Z&&r.size===257));
+  for(let az=0;az<360;az+=2)for(const d of [0,1000,10000,35000,70000,FAR_RADIUS]){
+   const [lat,lon]=destination(o.lat,o.lon,az,d),[x,y]=pixelXY(lat,lon,ALL_AROUND_Z);
+   assert.ok(keys.has(Math.floor(x/256)*256+'/'+Math.floor(y/256)*256),'missing '+az+' '+d);
+  }
+ }
+});
+test('coarse all-around base supports both near and distant detail stitch plans',()=>{
+ const o={lat:36.7015,lon:137.272472},near=region(1025,false,o,null),p=stitchPlan(near,ALL_AROUND_Z);
+ assert.ok(p&&p.x1>p.x0&&p.ix1>p.ix0);assert.equal(p.z,ALL_AROUND_Z);
+ const detail={x:923000,y:409000,z:14,size:257},q=stitchPlan(detail,ALL_AROUND_Z);
+ assert.ok(q&&q.x1>q.x0);assert.equal(outsideStitched({x:q.x0,y:q.y0,z:ALL_AROUND_Z},[q])(0,0),false);
 });
