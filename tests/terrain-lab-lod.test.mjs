@@ -17,3 +17,10 @@ test('mixed land/water block keeps all native triangles',()=>{
  const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1);s[8*n+8]=6;
  assert.deepEqual([...simplifiedIndices(h,s,n,16)],[...triangleIndices(h,n)]);
 });
+
+test('simplified grid retains valid alternate triangles in incomplete cells',()=>{
+ const n=5,h=new Float32Array(n*n).fill(1),s=new Uint8Array(n*n).fill(1);h[1]=NaN;
+ const native=triangleIndices(h,n),lod=simplifiedIndices(h,s,n,4);
+ assert.deepEqual([...lod],[...native]);
+ assert.ok([...lod].every(i=>Number.isFinite(h[i])));
+});
