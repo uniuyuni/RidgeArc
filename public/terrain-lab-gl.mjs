@@ -1,5 +1,6 @@
 import {DEG} from './core.mjs';
 import {cameraPlanes,outsideFrustum} from './terrain-lab-camera.mjs';
+import {panoramaSource} from './terrain-lab-panorama.mjs';
 import {LIGHT_RANGE,earthBlocks,rectLightCoordinates,shadowRect,skyPalette} from './terrain-lab-light.mjs';
 const vs=`#version 300 es
 precision highp float;
@@ -205,6 +206,30 @@ void main(){
  color=vec4(mix(skyColor,vec3(1.,.91,.68),disk),1.);
 }
 `;
+const panoramaFS=`#version 300 es
+precision highp float;
+in vec2 ndc;
+uniform sampler2D source;
+uniform vec3 angles;
+uniform vec2 sourceScale;
+uniform float sourcePitch;
+uniform bool diagnostic;
+out vec4 color;
+void main(){
+ float a=ndc.x*angles.x,t=sinh(angles.y+ndc.y*angles.z);
+ float c=cos(sourcePitch),s=sin(sourcePitch);
+ float z=c*cos(a)+s*t;
+ vec2 uv=.5+.5*sourceScale*vec2(sin(a),c*t-s*cos(a))/z;
+ if(z<=0.||any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))){color=diagnostic?vec4(0.):vec4(.49,.64,.74,1.);return;}
+ vec4 q=texture(source,uv);
+ if(!diagnostic||q.a<.5){color=q;return;}
+ // Source packs forward depth. Convert to distance along the actual
+ // viewing ray, preserving alpha=0 as unknown and never filtering RGB24.
+ float forwardDepth=dot(q.rgb,vec3(65536.,256.,1.))*255.;
+ float distanceCode=floor(clamp(forwardDepth*sqrt(1.+t*t)/z,0.,16777215.)+.5);
+ color=vec4(floor(distanceCode/65536.),floor(mod(distanceCode,65536.)/256.),mod(distanceCode,256.),255.)/255.;
+}
+`;
 export function createMeshRenderer(canvas){
  const gl=canvas.getContext('webgl2',{antialias:true,depth:true,alpha:false,preserveDrawingBuffer:true});
  if(!gl)throw Error('WebGL2 が利用できません');
@@ -238,7 +263,8 @@ export function createMeshRenderer(canvas){
   gl.drawArrays(gl.TRIANGLES,0,3);gl.activeTexture(gl.TEXTURE0);
  }
  const makeProgram=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,shader(gl.VERTEX_SHADER,v));gl.attachShader(p,shader(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p};
- const lightProgram=makeProgram(lightVS,lightFS),skyProgram=makeProgram(seaVS,skyFS);
+ const lightProgram=makeProgram(lightVS,lightFS),skyProgram=makeProgram(seaVS,skyFS),panoramaProgram=makeProgram(seaVS,panoramaFS);
+ const panoramaL=Object.fromEntries(['source','angles','sourceScale','sourcePitch','diagnostic'].map(n=>[n,gl.getUniformLocation(panoramaProgram,n)]));
  const lightL=Object.fromEntries(['sunDir','lightRight','lightUp','shadowRect'].map(n=>[n,gl.getUniformLocation(lightProgram,n)]));
  const skyL=Object.fromEntries(['right','up','forward','apparent','scale','skyColor','sunRadius'].map(n=>[n,gl.getUniformLocation(skyProgram,n)]));
  const emptyShadow=gl.createTexture();gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,emptyShadow);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));gl.activeTexture(gl.TEXTURE0);
@@ -307,23 +333,24 @@ export function createMeshRenderer(canvas){
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds});
  }
  const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
- let target=null;
- function depthTarget(w,h){
+ const targets=new Map();
+ function depthTarget(w,h,key='diagnostic'){
+  const target=targets.get(key);
   if(target&&target.w===w&&target.h===h)return target;
-  if(target){gl.deleteFramebuffer(target.fb);gl.deleteTexture(target.tex);gl.deleteRenderbuffer(target.depth)}
+  if(target){gl.deleteFramebuffer(target.fb);gl.deleteTexture(target.tex);gl.deleteRenderbuffer(target.depth);targets.delete(key)}
   const fb=gl.createFramebuffer(),tex=gl.createTexture(),depth=gl.createRenderbuffer();
   gl.bindTexture(gl.TEXTURE_2D,tex);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
   gl.bindRenderbuffer(gl.RENDERBUFFER,depth);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h);
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
-  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);target=null;throw Error('稜線診断バッファの初期化失敗')}
-  gl.bindFramebuffer(gl.FRAMEBUFFER,null);return target={fb,tex,depth,w,h};
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function draw({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true},diagnostic=false){
-  const w=canvas.width,h=canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true},diagnostic=false,destination=null){
+  const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic,shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
   const day=solar?Math.max(0,Math.min(1,(solarFrame.geo+8)/16)):1,brightness=solar?.35+.65*day*day*(3-2*day):1;
-  gl.bindFramebuffer(gl.FRAMEBUFFER,diagnostic?depthTarget(w,h).fb:null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,destination?.fb??(diagnostic?depthTarget(w,h).fb:null));
   if(diagnostic)gl.disable(gl.DITHER);else gl.enable(gl.DITHER);
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(solar)drawSky(solarFrame,a,c,s,f,w,h);
@@ -352,6 +379,27 @@ export function createMeshRenderer(canvas){
    try{drawSea(eye,a,c,s,f,w,h,style,false,true,brightness)}finally{gl.depthMask(true);gl.depthFunc(gl.LESS)}
   }
   canvas.dataset.culledTriangles=String(culled);return triangles;
+ }
+ function draw(view,diagnostic=false){
+  if(view.projection!=='panorama')return drawPerspective(view,diagnostic);
+  const w=canvas.width,h=canvas.height,limit=Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+  const source=panoramaSource(view,w,h,limit),src=depthTarget(source.w,source.h,'panorama');
+  const faces=drawPerspective({...view,pitch:source.pitch,fov:source.fov},diagnostic,src);
+  const dest=diagnostic?depthTarget(w,h):null;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,dest?.fb??null);gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.DITHER);
+  try{
+   gl.useProgram(panoramaProgram);gl.bindVertexArray(seaVAO);
+   gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,src.tex);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,diagnostic?gl.NEAREST:gl.LINEAR);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,diagnostic?gl.NEAREST:gl.LINEAR);
+   gl.uniform1i(panoramaL.source,4);gl.uniform1i(panoramaL.diagnostic,diagnostic?1:0);
+   gl.uniform3f(panoramaL.angles,source.half,source.center,source.halfY);
+   gl.uniform1f(panoramaL.sourcePitch,source.pitch*DEG);
+   const f=1/Math.tan(source.fov*DEG/2);gl.uniform2f(panoramaL.sourceScale,f,f*source.w/source.h);
+   gl.drawArrays(gl.TRIANGLES,0,3);
+  }finally{gl.bindTexture(gl.TEXTURE_2D,null);gl.activeTexture(gl.TEXTURE0);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.enable(gl.DITHER)}
+  canvas.dataset.projectionSource=source.w+' × '+source.h;
+  return faces;
  }
  function readDepth(view){
   const w=canvas.width,h=canvas.height,rgba=new Uint8Array(w*h*4);
