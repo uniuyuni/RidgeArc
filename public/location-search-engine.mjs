@@ -30,7 +30,8 @@ export async function searchSubjectLocations(req,options={}){
  requireRequest(req);
  const ctx=session(options),days=req.days??1,minutes=req.windowMinutes??0,minM=req.minM??100,maxM=req.maxM??10000,radialStep=req.radialStep??250;
  if(!isNum(req.horizontalOffset??0)||Math.abs(req.horizontalOffset??0)>30||req.areaRadiusM!==undefined&&(!isNum(req.areaRadiusM)||req.areaRadiusM<100||req.areaRadiusM>30000)||!isNum(req.tolerance??.27)||(req.tolerance??.27)<0||(req.tolerance??.27)>2||!isNum(req.verticalOffset??0)||Math.abs(req.verticalOffset??0)>10||!Number.isInteger(days)||days<1||days>7||!Number.isInteger(minutes)||minutes<0||minutes>30||minM<50||maxM>30000||minM>maxM||radialStep<50)throw Error('探索範囲が上限外です');
- const dates=validDateList(req.date,days),times=[...new Set([req.minute,...Array.from({length:Math.floor(minutes*2/5)+1},(_,i)=>req.minute-minutes+i*5)])].filter(m=>m>=0&&m<1440).sort((a,b)=>a-b);
+ if(req.minuteEnd!==undefined&&(!isNum(req.minuteEnd)||req.minuteEnd<req.minute||req.minuteEnd>=1440))throw Error('時刻範囲が不正です');
+ const dates=validDateList(req.date,days),times=req.minuteEnd!==undefined?[...new Set([...Array.from({length:Math.floor((req.minuteEnd-req.minute)/5)+1},(_,i)=>req.minute+i*5),req.minuteEnd])]:[...new Set([req.minute,...Array.from({length:Math.floor(minutes*2/5)+1},(_,i)=>req.minute-minutes+i*5)])].filter(m=>m>=0&&m<1440).sort((a,b)=>a-b);
  const count=(Math.floor((maxM-minM)/radialStep)+1)*5*dates.length*times.length;
  if(count>LIMIT)throw Error('候補点数が多すぎます。日数・時間幅・距離を縮めてください（最大'+LIMIT+'点）');
  const raw=dates.flatMap(date=>times.flatMap(minute=>reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0}).map(p=>({...p,date,minute})))).filter(p=>withinSearchArea(p,req.center,req.areaRadiusM));

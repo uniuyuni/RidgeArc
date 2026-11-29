@@ -488,13 +488,13 @@ try{
   assert.deepEqual(mapErrors,[]);await mapLab.close();
   const lab=await context.newPage();
   await lab.goto('http://127.0.0.1:'+server.address().port+'/ui-lab/location-search.html');
-  await lab.locator('#kind').selectOption('G4');
+  await lab.locator('#goalG4').click();await lab.locator('#centerFields details').last().locator('summary').click();
   await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('100');
   await lab.locator('#run').click();
   await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000});
   assert.equal(await lab.locator('#results article').count(),5);
   assert.equal(await lab.locator('#run').isEnabled(),true);
-  await lab.locator('#kind').selectOption('G5');
+  await lab.locator('#goalG5').click();await lab.locator('#subjectFields details summary').click();
   const targetHeight=await lab.evaluate(async()=>{const {sunPosition,R,DEG}=await import('/core.mjs');const s=sunPosition('2026-11-30',423,36.81457,137.04533),d=500;return Math.max(0,1.6+Math.tan(s.alt*DEG)*d+d*d/(2*R))});
   await lab.locator('#subjectHeight').fill(String(targetHeight));await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000});
@@ -530,7 +530,7 @@ try{
  if(live){
   const lab=await context.newPage();
   await lab.goto('http://127.0.0.1:'+server.address().port+'/ui-lab/location-search.html');
-  await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');await lab.locator('#tolerance').fill('2');
+  await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');await lab.locator('#g5 details').last().locator('summary').click();await lab.locator('#tolerance').fill('2');await lab.locator('#subjectFields details summary').click();
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
   const subjectStatus=await lab.locator('#status').innerText();console.log('LIVE G5:',subjectStatus,await lab.locator('#results').innerText());
   assert.match(subjectStatus,/候補 5点/);
@@ -540,7 +540,7 @@ try{
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
   console.log('LIVE inland G5:',await lab.locator('#status').innerText(),await lab.locator('#results').innerText());
   assert.ok(await lab.locator('#results article').count()>0,'real inland candidate elevations must reach the verification path');
-  await lab.locator('#kind').selectOption('G4');await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('250');
+  await lab.locator('#goalG4').click();await lab.locator('#centerFields details').last().locator('summary').click();await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('250');
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
   console.log('LIVE G4:',await lab.locator('#status').innerText(),await lab.locator('#results').innerText());
   assert.equal(await lab.locator('#results article').count(),1);
