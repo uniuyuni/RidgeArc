@@ -11,8 +11,14 @@ export function pixelLatLon(x,y,z=Z){
 }
 export function region(size=SIZE,fixture=false,observer=OBSERVER,subject=SUBJECT){
  const center=fixture||!subject?observer:{lat:(observer.lat+subject.lat)/2,lon:(observer.lon+subject.lon)/2};
- const [x,y]=pixelXY(center.lat,center.lon);
- return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z};
+ const around=p=>{const [x,y]=pixelXY(p.lat,p.lon);return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z}};
+ const preferred=around(center);
+ // Keep the existing shared near grid only when both locations fit and
+ // the observer retains the protected near-camera neighborhood.
+ if(fixture||!subject)return preferred;
+ const margin=Math.min(20,Math.floor((size-1)/4));
+ const inside=(p,pad)=>{const [x,y]=pixelXY(p.lat,p.lon);return x>=preferred.x+pad&&x<preferred.x+size-1-pad&&y>=preferred.y+pad&&y<preferred.y+size-1-pad};
+ return inside(observer,margin)&&inside(subject,0)?preferred:around(observer);
 }
 const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['pale',14,6]];
 // Native 1m samples stay exact. A coarse sample may be interpolated
