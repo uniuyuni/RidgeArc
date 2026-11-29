@@ -28,7 +28,7 @@ const fs=`#version 300 es
 precision highp float;
 in vec3 world;in float water;in float depthZ;
 in vec3 sourceColor,flagColor;in float seamWeight;
-uniform int inspectStyle;uniform bool wirePass,hideWater;
+uniform int inspectStyle;uniform bool wirePass,hideWater,previewObject;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
 uniform float shadeStrength;
@@ -92,6 +92,7 @@ void main(){
  vec3 n=cross(dFdx(world),dFdy(world));
  float len=length(n);n=len>1e-8?n/len:vec3(0.,0.,1.);
  if(n.z<0.)n=-n;
+ if(previewObject){float diffuse=.55+.45*max(0.,dot(n,solar?sunDir:normalize(vec3(-.45,.55,.70))));color=vec4(fogged(vec3(.48,.40,.30)*diffuse),1.);return;}
  if(inspectStyle==3){float slope=acos(clamp(n.z,0.,1.))/1.57079632679;color=vec4(mix(vec3(.18,.65,.3),vec3(1.,.12,.12),slope),1.);return;}
  float diffuse=max(0.,dot(n,normalize(vec3(-.45,.55,.70))));
  float shade=.60+.40*floor(diffuse*6.+.5)/6.;
@@ -308,13 +309,13 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   try{
    const maxSize=gl.getParameter(gl.MAX_TEXTURE_SIZE);
    if(!shadowTargets)shadowTargets=[shadowTarget(1024,1024,[0,0,1500,1500]),shadowTarget(Math.min(4096,maxSize),2048,[0,0,90000,90000])];
-   shadowTargets[1].rect=shadowRect([...meshes.values()].filter(m=>!(mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')).map(m=>m.bounds),frame);
+   shadowTargets[1].rect=shadowRect([...meshes.values()].filter(m=>m.layer!=='preview'&&!(mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')).map(m=>m.bounds),frame);
    gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.disable(gl.DITHER);
    gl.useProgram(lightProgram);gl.uniform3fv(lightL.sunDir,frame.sun);gl.uniform3fv(lightL.lightRight,frame.right);gl.uniform3fv(lightL.lightUp,frame.up);
    for(const t of shadowTargets){
     gl.bindFramebuffer(gl.FRAMEBUFFER,t.fb);gl.viewport(0,0,t.width,t.height);gl.clearColor(1,1,1,1);gl.clearDepth(1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform4fv(lightL.shadowRect,t.rect);
     for(const m of meshes.values()){
-     if(mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')continue;
+     if(m.layer==='preview'||mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')continue;
      const refined=mode==='detail'&&m.refined,count=refined?m.refinedCount:m.count;if(!count)continue;
      gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,refined?m.refined:m.index);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
     }
@@ -354,7 +355,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   const item={buffer,count:edges.length,bytes,transient:bytes>WIRE_BUDGET};if(!item.transient){wires.set(key,item);wireBytes+=bytes}return item;
  }
  function upload(mesh,key='near',layer='near'){
-  revision++;dispose(meshes.get(key));
+  if(layer!=='preview')revision++;dispose(meshes.get(key));
   const vao=gl.createVertexArray();gl.bindVertexArray(vao);
   const vertex=gl.createBuffer(),material=gl.createBuffer(),index=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,index,provenance];
   gl.bindBuffer(gl.ARRAY_BUFFER,vertex);gl.bufferData(gl.ARRAY_BUFFER,mesh.positions,gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
@@ -370,7 +371,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(!bounds.every(Number.isFinite))bounds.fill(0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
  function depthTarget(w,h,key='diagnostic'){
   const target=targets.get(key);
@@ -383,7 +384,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false},diagnostic=false,destination=null){
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false},diagnostic=false,destination=null){
   const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic&&inspectStyle==='normal',shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -393,7 +394,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(solar)drawSky(solarFrame,a,c,s,f,w,h);
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness);
-  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.inspectStyle,diagnostic?0:({sources:1,flags:2,slope:3,wire:1}[inspectStyle]??0));gl.uniform1i(locations.wirePass,0);gl.uniform1i(locations.hideWater,seaMode==='off'?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar&&inspectStyle==='normal'?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.inspectStyle,diagnostic?0:({sources:1,flags:2,slope:3,wire:1}[inspectStyle]??0));gl.uniform1i(locations.wirePass,0);gl.uniform1i(locations.previewObject,0);gl.uniform1i(locations.hideWater,seaMode==='off'?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar&&inspectStyle==='normal'?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
   gl.uniform1i(locations.edgeFog,edgeFog&&Number.isFinite(coverageBearing)&&!diagnostic&&inspectStyle==='normal'?1:0);
   const fogAz=(coverageBearing??0)*DEG;gl.uniform2f(locations.coverageDirection,Math.sin(fogAz),Math.cos(fogAz));gl.uniform3fv(locations.fogColor,solar?skyPalette(solarFrame.geo):[.49,.64,.74]);
   if(solar){gl.uniform3fv(locations.sunDir,solarFrame.sun);gl.uniform3fv(locations.lightRight,solarFrame.right);gl.uniform3fv(locations.lightUp,solarFrame.up)}
@@ -408,10 +409,11 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   const planes=cull?cameraPlanes(az,pitch,fov,w/h,eye):null;
   let triangles=0,culled=0;const visible=[];
   for(const m of meshes.values()){
-   const q=selectMesh(m,{mode,meshStep,inspectLayer});if(!q?.count)continue;
+   const q=m.layer==='preview'?(!diagnostic&&inspectStyle==='normal'&&inspectLayer==='all'&&showBridges&&mode!=='near'?{index:m.index,count:m.count}:null):selectMesh(m,{mode,meshStep,inspectLayer});if(!q?.count)continue;
    if(planes&&outsideFrustum(m.bounds,planes)){culled+=q.count/3;continue}
-   gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
+   gl.uniform1i(locations.previewObject,m.layer==='preview'?1:0);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
   }
+  gl.uniform1i(locations.previewObject,0);
   if(!diagnostic&&inspectStyle==='wire'){
    gl.depthMask(false);gl.depthFunc(gl.LEQUAL);gl.uniform1i(locations.wirePass,1);
    try{for(const [m,q] of visible){const wire=wireFor(q);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,wire.buffer);gl.drawElements(gl.LINES,wire.count,gl.UNSIGNED_INT,0);if(wire.transient)gl.deleteBuffer(wire.buffer)}}
