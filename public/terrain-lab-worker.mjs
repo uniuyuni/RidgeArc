@@ -4,7 +4,7 @@ import {getTile as cachedTile} from './terrain-store.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
-import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched,recoverDetailFromBase,recoveredLocationHeight} from './terrain-lab-seams.mjs';
+import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched,recoverDetailFromBase,recoveredLocationHeight,baseHeightAt} from './terrain-lab-seams.mjs';
 import {markMappedWater,activateRecoveredWater,MATERIAL_WATER_Z,MATERIAL_WATER_TILES} from './terrain-lab-water.mjs';
 import {reconcileFallback} from './terrain-lab-boundary.mjs';
 import {loadSeaMask,waterMaskCoverage} from './terrain-lab-sea.mjs';
@@ -30,11 +30,11 @@ self.onmessage=async({data})=>{
   const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17,{retainUnknown:g.heights.some(h=>!Number.isFinite(h))});
   const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
   let subjectHeight=subject?groundAt(r,originalHeights,subject.lat,subject.lon):null,subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);
-  let ground=groundAt(r,originalHeights,observer.lat,observer.lon);
+  let ground=groundAt(r,originalHeights,observer.lat,observer.lon),subjectSource=subjectHeight===null?null:'near';
   let nearMissing=g.heights.reduce((n,h)=>n+(!Number.isFinite(h)?1:0),0);
   const tileStatus=()=>({nearMissing,tileFailures:failedTiles.size,tileFailureExamples:[...failedTiles].slice(0,3)});
   const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags,lodOptions);
-  send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater});
+  send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,subjectSource,boundaryStats,mappedWater});
   if(data.fixture||data.nearOnly){postMessage({type:'done',...tileStatus()});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
   const fineMask=await loadSeaMask(14,6,getTile,observer);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
@@ -63,14 +63,15 @@ self.onmessage=async({data})=>{
   }
   const lookup=coarseLookup(patches);let recoveredDetail=0,recoveredNear=0;
   if(nearMissing){
-   recoveredNear=recoverDetailFromBase(r,g,baseZ,lookup);
+   recoveredNear=recoverDetailFromBase(r,g,baseZ,lookup,{allowEmpty:true});
    nearMissing-=recoveredNear;
    if(recoveredNear){
     activateRecoveredWater(g,mappedWater);
     if(ground===null)ground=recoveredLocationHeight(r,originalHeights,g.heights,observer.lat,observer.lon)??(originalHeights===g.heights?groundAt(r,g.heights,observer.lat,observer.lon):null);
-    if(subject&&subjectHeight===null){subjectHeight=recoveredLocationHeight(r,originalHeights,g.heights,subject.lat,subject.lon)??(originalHeights===g.heights?groundAt(r,g.heights,subject.lat,subject.lon):null);subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer)}
+    if(subject&&subjectHeight===null){subjectHeight=recoveredLocationHeight(r,originalHeights,g.heights,subject.lat,subject.lon)??(originalHeights===g.heights?groundAt(r,g.heights,subject.lat,subject.lon):null);subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);if(subjectHeight!==null)subjectSource='recovered-near'}
    }
   }
+  if(subject&&subjectHeight===null){const [sx,sy]=pixelXY(subject.lat,subject.lon,baseZ);subjectHeight=baseHeightAt(sx,sy,lookup);if(subjectHeight!==null){subjectSource='base z'+baseZ;subjectPoint=surfacePoint(subject.lat,subject.lon,subjectHeight,observer)}}
   const detail=ridgeCandidates(patches,(ground??0)+1.6,allAround?(bearing??113.4):bearing,{layered:allAround||bearing!==null,allAround}),fine=[];
   for(let i=0;i<detail.length;i++){
    const q=detail[i],grid=await loadNative(q,getTile);
@@ -81,7 +82,7 @@ self.onmessage=async({data})=>{
   // Build all replacement seams before transferring any coarse vertices.
   // Exact coarse boundary vertices are shared by the transition strips.
   const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo),g,nearPlan,lookup,protect,true,lodOptions);
-  if(stitchedNear||recoveredNear){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags,lodOptions);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
+  if(stitchedNear||recoveredNear||subjectSource?.startsWith('base ')){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags,lodOptions);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,subjectSource,boundaryStats,mappedWater})}
   const stitchedFine=[],fallbackFine=[];
   for(const f of fine){const p=stitchPlan(f.r,baseZ),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup,undefined,false,lodOptions);if(m){stitchedFine.push({...f,p,m});recoveredDetail+=f.recovered}else if(!allAround&&(bearing===null||data.compactFar)){fallbackFine.push(f);recoveredDetail+=f.recovered}}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);

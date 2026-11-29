@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {enclosedWater,stitchPlan,stitchMesh,outsideStitched,recoverDetailFromBase,recoveredLocationHeight} from '../public/terrain-lab-seams.mjs';
+import {enclosedWater,stitchPlan,stitchMesh,outsideStitched,recoverDetailFromBase,recoveredLocationHeight,baseHeightAt} from '../public/terrain-lab-seams.mjs';
 import {buildMesh,pixelLatLon} from '../public/terrain-lab-mesh.mjs';
 test('only bounded water holes are repaired, not shore or map edges',()=>{
  const n=9,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(6);
@@ -70,4 +70,17 @@ test('near recovery preserves original location samples and only fills unknown o
  assert.equal(display[0],100);
  const [lat2,lon2]=pixelLatLon(r.x+.25,r.y+.75,r.z);
  assert.ok(Math.abs(recoveredLocationHeight(r,original,display,lat2,lon2)-20)<1e-5);
+});
+
+test('empty near grid can be rescued explicitly, but empty detail is not promoted',()=>{
+ const r={x:0,y:0,size:3,z:17},g={heights:new Float32Array(9).fill(NaN),sources:new Uint8Array(9)},lookup=()=>({height:21,provenance:5});
+ assert.equal(recoverDetailFromBase(r,g,11,lookup),0);
+ assert.equal(recoverDetailFromBase(r,g,11,lookup,{allowEmpty:true}),9);
+ assert.ok(g.heights.every(h=>h===21));assert.ok(g.sampleInfo.every(v=>v===(11|32)));
+});
+test('distant subject may reuse a known coarse triangle without extra fetch',()=>{
+ const lookup=(x,y)=>({height:10+2*x+4*y,provenance:5});
+ assert.equal(baseHeightAt(2.25,3.5,lookup),28.5);
+ assert.equal(baseHeightAt(2.25,3.5,()=>null),null);
+ assert.equal(baseHeightAt(2.25,3.5,()=>({height:0,provenance:6})),null);
 });

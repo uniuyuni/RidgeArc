@@ -1,4 +1,4 @@
-import {triangleIndices,groundAt} from './terrain-lab-mesh.mjs';
+import {triangleIndices,groundAt,pixelXY} from './terrain-lab-mesh.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 // A bounded, cartographic repair, not a general ocean fill. Only holes
 // completely surrounded by classified water qualify. Known land, missing
@@ -62,28 +62,30 @@ export function coarseLookup(patches){
 // from a guessed height or the map-derived sea-level proxy. Interpolate
 // only within a triangle of known DEM samples, matching the regular mesh
 // diagonal. Keep all native detail values and record interpolated provenance.
-export function recoverDetailFromBase(r,g,baseZ,lookup){
- if(r.z<=baseZ||!g.heights.some(Number.isFinite))return 0;
+// Query a known coarse triangle without acquiring new terrain.
+export function baseHeightAt(px,py,lookup){
+ const a=Math.floor(px),b=Math.floor(py),u=px-a,v=py-b;
+ const samples=[[a,b],[a+1,b],[a,b+1],[a+1,b+1]].map(([xx,yy])=>lookup(xx,yy));
+ const finite=q=>!!q&&Number.isFinite(q.height);
+ const alt=finite(samples[0])&&finite(samples[3])&&finite(samples[1])!==finite(samples[2]);
+ const stencil=alt?(u<=v?[[0,1-v],[2,v-u],[3,u]]:[[0,1-u],[3,v],[1,u-v]]):u+v<=1?[[0,1-u-v],[1,u],[2,v]]:[[1,1-v],[2,1-u],[3,u+v-1]];
+ let h=0;
+ for(const [id,weight] of stencil){
+  if(weight<=1e-10)continue;
+  const q=samples[id];if(!finite(q)||(q.provenance&7)!==5)return null;
+  h+=q.height*weight;
+ }
+ return h;
+}
+export function recoverDetailFromBase(r,g,baseZ,lookup,{allowEmpty=false}={}){
+ if(r.z<=baseZ||!allowEmpty&&!g.heights.some(Number.isFinite))return 0;
  const n=r.size,k=2**(baseZ-r.z);
  let recovered=0;
  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
   const i=y*n+x;if(Number.isFinite(g.heights[i]))continue;
   const px=(r.x+x+.5)*k-.5,py=(r.y+y+.5)*k-.5;
-  const a=Math.floor(px),b=Math.floor(py),u=px-a,v=py-b;
-  const samples=[[a,b],[a+1,b],[a,b+1],[a+1,b+1]].map(([xx,yy])=>lookup(xx,yy));
-  const finite=q=>!!q&&Number.isFinite(q.height);
-  // Choose the same geometric diagonal as the base mesh, even if a
-  // finite water proxy cannot be used for DEM interpolation below.
-  const alt=finite(samples[0])&&finite(samples[3])&&finite(samples[1])!==finite(samples[2]);
-  const stencil=alt?(u<=v?[[0,1-v],[2,v-u],[3,u]]:[[0,1-u],[3,v],[1,u-v]]):u+v<=1?[[0,1-u-v],[1,u],[2,v]]:[[1,1-v],[2,1-u],[3,u+v-1]];
-  let h=0,ok=true;
-  for(const [id,weight] of stencil){
-   if(weight<=1e-10)continue;
-   const q=samples[id];
-   if(!q||!Number.isFinite(q.height)||(q.provenance&7)!==5){ok=false;break}
-   h+=q.height*weight;
-  }
-  if(!ok)continue;
+  const h=baseHeightAt(px,py,lookup);
+  if(h===null)continue;
   g.heights[i]=h;g.sources[i]=5;
   (g.flags??=new Uint8Array(g.heights.length))[i]=8;
   (g.sampleInfo??=new Uint8Array(g.heights.length))[i]=baseZ|32;
@@ -98,9 +100,11 @@ export function recoveredLocationHeight(r,original,display,lat,lon){
  const raw=groundAt(r,original,lat,lon);
  if(raw!==null)return raw;
  if(original===display)return null;
- const merged=original.slice();
- for(let i=0;i<merged.length;i++)if(!Number.isFinite(merged[i])&&Number.isFinite(display[i]))merged[i]=display[i];
- return groundAt(r,merged,lat,lon);
+ const [px,py]=pixelXY(lat,lon,r.z),x=Math.floor(px-r.x),y=Math.floor(py-r.y);
+ if(x<0||y<0||x>=r.size-1||y>=r.size-1)return null;
+ const a=y*r.size+x,ids=[a,a+1,a+r.size,a+r.size+1];
+ const merged=ids.map(i=>Number.isFinite(original[i])?original[i]:display[i]);
+ return groundAt({x:r.x+x,y:r.y+y,z:r.z,size:2},merged,lat,lon);
 }
 // Sample the actual stitched topology in its local Mercator grid. The
 // height interpolation is a local approximation to the spherical mesh.
