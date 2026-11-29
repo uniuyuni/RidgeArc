@@ -3,6 +3,11 @@ import {waterVertex} from './terrain-lab-water.mjs';
 // resident; select different triangle connectivity for visual A/B tests.
 // Full resolution around missing samples, mixed land/water and clipped cells.
 // Stitch coarse blocks to their fine neighbors and to the patch perimeter.
+// Conservative sample-space relief guard: all vertices must lie within
+// 0.5 m of one affine height plane. Any emitted triangle and native
+// triangle then differ by at most 1 m in interpolated DEM height at the
+// same grid coordinate (not a bound on projected angular error).
+export const LOD_PLANE_TOLERANCE=.5;
 export function simplifiedIndices(heights,sources,n,stride,include=()=>true,protect=()=>false,provenanceFlags=null){
  if(stride<2||stride%2||(n-1)%stride)throw Error('invalid grid stride');
  const blocks=(n-1)/stride,flags=new Uint8Array(blocks*blocks);
@@ -11,9 +16,10 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
  for(let by=0;by<blocks;by++)for(let bx=0;bx<blocks;bx++){
   const x=bx*stride,y=by*stride,water=waterVertex(sources[y*n+x],provenanceFlags?.[y*n+x]);
   let ok=!protect(x,y,stride);
+  const h0=heights[y*n+x],dx=(heights[y*n+x+stride]-h0)/stride,dy=(heights[(y+stride)*n+x]-h0)/stride;
   for(let j=0;ok&&j<=stride;j++)for(let i=0;ok&&i<=stride;i++){
    const k=(y+j)*n+x+i;
-   if(!Number.isFinite(heights[k])||waterVertex(sources[k],provenanceFlags?.[k])!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
+   if(!Number.isFinite(heights[k])||Math.abs(heights[k]-(h0+i*dx+j*dy))>LOD_PLANE_TOLERANCE||waterVertex(sources[k],provenanceFlags?.[k])!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
   }
   flags[by*blocks+bx]=ok?1:0;
  }

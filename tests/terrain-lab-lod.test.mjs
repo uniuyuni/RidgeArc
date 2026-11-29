@@ -17,3 +17,18 @@ test('mixed land/water block keeps all native triangles',()=>{
  const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(1);s[8*n+8]=6;
  assert.deepEqual([...simplifiedIndices(h,s,n,16)],[...triangleIndices(h,n)]);
 });
+
+test('isolated sub-block peaks and trenches retain their native vertices',()=>{
+ const n=17,s=new Uint8Array(n*n).fill(1);
+ for(const z of [20,-20]){
+  const h=new Float32Array(n*n),peak=5*n+7;h[peak]=z;
+  const idx=simplifiedIndices(h,s,n,16);
+  assert.deepEqual([...idx],[...triangleIndices(h,n)]);
+  assert.ok(idx.includes(peak));
+ }
+});
+test('steep affine slopes still simplify without losing planar coverage',()=>{
+ const n=65,h=Float32Array.from({length:n*n},(_,i)=>3*(i%n)-2*Math.floor(i/n)),s=new Uint8Array(n*n).fill(1);
+ const idx=simplifiedIndices(h,s,n,16);
+ assert.ok(idx.length<(n-1)**2*6);assert.equal(area(idx,n),64**2);
+});
