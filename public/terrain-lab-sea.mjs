@@ -1,6 +1,6 @@
 import {R,DEG} from './core.mjs';
 import {pixelXY,OBSERVER} from './terrain-lab-mesh.mjs';
-import {isMappedWaterPixel} from './coast-surface.mjs';
+import {isMappedWaterPixel,isWaterPixel} from './coast-surface.mjs';
 // Independent raster water footprint: 0 unavailable, 1 other map color,
 // 128 bounded inferred water, 255 mapped water. Not a coastline survey.
 export function repairMask(data,n,limit=12){
@@ -12,19 +12,19 @@ export function repairMask(data,n,limit=12){
  }
  return out;
 }
-export async function loadSeaMask(z,tileCount,fetchTile,observer=OBSERVER){
+export async function loadSeaMask(z,tileCount,fetchTile,observer=OBSERVER,{repair=true,onProgress=()=>{}}={}){
  const [px,py]=pixelXY(observer.lat,observer.lon,z),ox=px+.5,oy=py+.5;
  const x=Math.floor(ox/256)-Math.floor(tileCount/2),y=Math.floor(oy/256)-Math.floor(tileCount/2),n=tileCount*256;
- const data=new Uint8Array(n*n),jobs=[];
+ const data=new Uint8Array(n*n),jobs=[];let done=0;
  for(let j=0;j<tileCount;j++)for(let i=0;i<tileCount;i++)jobs.push([i,j]);
  await Promise.all(Array.from({length:4},async()=>{
-  while(jobs.length){const [i,j]=jobs.pop(),a=await fetchTile('pale/'+z+'/'+(x+i)+'/'+(y+j));if(!a)continue;
+  while(jobs.length){const [i,j]=jobs.pop(),a=await fetchTile('pale/'+z+'/'+(x+i)+'/'+(y+j));onProgress(++done,tileCount*tileCount);if(!a)continue;
    for(let v=0;v<256;v++)for(let u=0;u<256;u++){
-    const k=(v*256+u)*4;data[(j*256+v)*n+i*256+u]=a[k+3]!==255?0:isMappedWaterPixel(a,k)?255:1;
+    const k=(v*256+u)*4;data[(j*256+v)*n+i*256+u]=a[k+3]!==255?0:(repair?isMappedWaterPixel(a,k):isWaterPixel(a,k))?255:1;
    }
   }
  }));
- return {data:repairMask(data,n,z===14?12:3),n,rect:[ox-x*256,oy-y*256,n,n],factor:256*2**z/(2*Math.PI)};
+ return {data:repair?repairMask(data,n,z===14?12:3):data,n,rect:[ox-x*256,oy-y*256,n,n],factor:256*2**z/(2*Math.PI)};
 }
 // Stable near intersection, origin (0,0,eye), sea sphere centered at -R.
 // rayZ is the vertical component of a normalized ENU ray.

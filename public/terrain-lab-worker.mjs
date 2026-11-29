@@ -5,7 +5,7 @@ import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
 import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched} from './terrain-lab-seams.mjs';
-import {markMappedWater} from './terrain-lab-water.mjs';
+import {markMappedWater,MATERIAL_WATER_Z,MATERIAL_WATER_TILES} from './terrain-lab-water.mjs';
 import {reconcileFallback} from './terrain-lab-boundary.mjs';
 import {loadSeaMask,waterMaskCoverage} from './terrain-lab-sea.mjs';
 function send(mesh,layer,key,extra={}){
@@ -35,6 +35,14 @@ self.onmessage=async({data})=>{
   const fineMask=await loadSeaMask(14,6,getTile,observer);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
   const coarseMask=await loadSeaMask(12,6,getTile,observer);
   postMessage({type:'seaMasks',fine:fineMask,coarse:coarseMask,coverage:[waterMaskCoverage(fineMask),waterMaskCoverage(coarseMask)]},[fineMask.data.buffer,coarseMask.data.buffer]);
+  // A bounded, independent texture for positive-elevation inland water.
+  // Keep the previous vertex material as explicit fallback and A/B.
+  if(bearing!==null||data.allAround){
+   try{
+    const mask=await loadSeaMask(MATERIAL_WATER_Z,MATERIAL_WATER_TILES,getTile,observer,{repair:false,onProgress:(done,total)=>postMessage({type:'progress',source:'地表水域テクスチャ z'+MATERIAL_WATER_Z,done,total})});
+    postMessage({type:'materialWaterMask',mask,coverage:waterMaskCoverage(mask),z:MATERIAL_WATER_Z},[mask.data.buffer]);
+   }catch(e){postMessage({type:'materialWaterError',message:String(e.message||e)})}
+  }
   const allAround=!!data.allAround,baseZ=allAround?ALL_AROUND_Z:BASE_Z;
   const patches=[],regions=allAround?allAroundRegions(observer):farRegions(observer,bearing,!!data.compactFar),start=performance.now();let waterRepair=nearWaterRepair,missingSamples=0,totalSamples=0;
   for(let i=0;i<regions.length;i++){

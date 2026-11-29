@@ -1,4 +1,5 @@
 import {DEG} from './core.mjs';
+import {materialWaterAt} from './terrain-lab-water.mjs';
 import {OBSERVER} from './terrain-lab-mesh.mjs';
 import {cameraPlanes,outsideFrustum} from './terrain-lab-camera.mjs';
 import {selectMesh,viewRay,rayBox,intersectMesh,geographic,edgeIndices} from './terrain-lab-diagnostics.mjs';
@@ -41,6 +42,10 @@ uniform bool filterShadow;
 uniform bool edgeFog;
 uniform vec2 coverageDirection;
 uniform vec3 fogColor;
+uniform bool useMaterialWater;
+uniform sampler2D materialWaterMask;
+uniform vec4 materialWaterRect;
+uniform float materialWaterFactor,materialObserverLat;
 out vec4 color;
 // Presentation-only fade at the planned sector boundary, not atmospheric visibility.
 vec3 fogged(vec3 rgb){
@@ -74,20 +79,35 @@ float blocked(sampler2D t,vec4 r,vec3 p,vec3 n,float bias){
  return sum/max(weight,.001);
 }
 bool globeShadow(vec3 p){float b=dot(p,sunDir)+6371000.*sunDir.z;float c=12742000.*p.z+dot(p,p);return b<0.&&b*b>max(0.,c);}
+// Stable local Mercator displacement from the actual 3D fragment.
+// Taylor terms through second order suffice over the bounded local atlas.
+float surfaceWater(){
+ if(!useMaterialWater||previewObject!=0)return step(.5,water);
+ float cs=cos(materialObserverLat),sn=sin(materialObserverLat),radial=6371000.+world.z;
+ float eq=radial*cs-world.y*sn;
+ float delta=world.x*world.x/(length(vec2(eq,world.x))+eq);
+ float dl=atan(world.x,eq),dp=atan(world.y-sn*delta,radial+cs*delta);
+ float merc=dp/cs+.5*sn/(cs*cs)*dp*dp;
+ vec2 uv=(materialWaterRect.xy+materialWaterFactor*vec2(dl,-merc))/materialWaterRect.zw;
+ if(any(lessThan(uv,vec2(0.)))||any(greaterThanEqual(uv,vec2(1.))))return step(.5,water);
+ float m=texture(materialWaterMask,uv).r;
+ return m<.001?step(.5,water):step(.9,m);
+}
 void main(){
- if(hideWater&&water>=.5)discard;
+ float wet=surfaceWater();
+ if(hideWater&&wet>=.5)discard;
  gl_FragDepth=log2(1.+max(0.,depthZ))/log2(120001.);
  if(wirePass){gl_FragDepth=max(0.,gl_FragDepth-0.0000002);color=vec4(.09,.12,.16,1.);return;}
  if(diagnostic){
   float q=floor(clamp(depthZ/120000.,0.,1.)*16777215.+.5);
   color=vec4(floor(q/65536.),floor(mod(q,65536.)/256.),mod(q,256.),255.)/255.;return;
  }
- if(inspectStyle==4){color=vec4(water>=.5?vec3(0.,.85,.95):vec3(.35,.37,.39),1.);return;}
+ if(inspectStyle==4){color=vec4(wet>=.5?vec3(0.,.85,.95):vec3(.35,.37,.39),1.);return;}
  if(inspectStyle==1||inspectStyle==2){color=vec4(seamWeight>0.00001?vec3(1.,.12,.64):inspectStyle==1?sourceColor:flagColor,1.);return;}
  float d=length(world-eye);
  float t=clamp(log(1.+d/30.)/log(1.+70000./30.),0.,1.);
  vec3 land=vec3(25.,43.,56.)+vec3(107.,108.,112.)*t+vec3(26.,19.,-10.)*exp(-d/250.);
- if(!landscape&&previewObject==0){color=vec4(fogged(mix(land,vec3(82.,109.,132.),step(.5,water))/255.),1.);return;}
+ if(!landscape&&previewObject==0){color=vec4(fogged(mix(land,vec3(82.,109.,132.),wet)/255.),1.);return;}
  // Face normal from the rendered triangle; no vertex duplication.
  // Orient upward regardless of triangle winding.
  vec3 n=cross(dFdx(world),dFdy(world));
@@ -153,7 +173,7 @@ void main(){
  }
  // Water uses one neutral color. Unknown regions are not painted as water.
  vec3 sea=vec3(91.,126.,151.);if(solar)sea*=.35+.65*smoothstep(-8.,8.,degrees(asin(sunDir.z)));
- color=vec4(fogged(mix(land,sea,step(.5,water))/255.),1.);
+ color=vec4(fogged(mix(land,sea,wet)/255.),1.);
 }`;
 const seaVS=`#version 300 es
 precision highp float;
@@ -267,7 +287,15 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
  const seaProgram=gl.createProgram();gl.attachShader(seaProgram,shader(gl.VERTEX_SHADER,seaVS));gl.attachShader(seaProgram,shader(gl.FRAGMENT_SHADER,seaFS));gl.linkProgram(seaProgram);
  if(!gl.getProgramParameter(seaProgram,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(seaProgram));
  const seaVAO=gl.createVertexArray(),seaLocations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','fineMask','coarseMask','fineRect','coarseRect','factors','fillBackground','waterInspect','seaBrightness','observerLat'].map(n=>[n,gl.getUniformLocation(seaProgram,n)]));
- let seaMasks=null;
+ let seaMasks=null,materialMask=null;
+ const emptyMaterial=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,emptyMaterial);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,1,1,0,gl.RED,gl.UNSIGNED_BYTE,new Uint8Array(1));
+ function setMaterialWaterMask(mask){
+  const tex=gl.createTexture();gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,mask.n,mask.n,0,gl.RED,gl.UNSIGNED_BYTE,mask.data);gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);gl.activeTexture(gl.TEXTURE0);
+  if(gl.getError()!==gl.NO_ERROR){gl.deleteTexture(tex);throw Error('地表水域テクスチャのGPU転送失敗')}
+  if(materialMask)gl.deleteTexture(materialMask.tex);materialMask={...mask,tex};
+ }
  function setSeaMasks(fine,coarse){
   if(seaMasks)for(const m of seaMasks)gl.deleteTexture(m.tex);
   seaMasks=[fine,coarse].map(m=>{
@@ -372,7 +400,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(!bounds.every(Number.isFinite))bounds.fill(0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor','useMaterialWater','materialWaterMask','materialWaterRect','materialWaterFactor','materialObserverLat'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
  function depthTarget(w,h,key='diagnostic'){
   const target=targets.get(key);
@@ -385,7 +413,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false,showBuildings=false},diagnostic=false,destination=null){
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal',coverageBearing=null,edgeFog=false,showBridges=false,showBuildings=false,waterTexture=false},diagnostic=false,destination=null){
   const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
   const solar=!!solarFrame&&!diagnostic&&inspectStyle==='normal',shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
@@ -402,6 +430,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   // Active samplers must never reference the diagnostic framebuffer attachment,
   // even when their conditional shader branch is disabled.
   for(let i=0;i<2;i++){gl.activeTexture(gl.TEXTURE2+i);gl.bindTexture(gl.TEXTURE_2D,shadows?shadowTargets[i].tex:emptyShadow)}
+  gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,materialMask?.tex??emptyMaterial);gl.uniform1i(locations.materialWaterMask,5);gl.uniform1i(locations.useMaterialWater,waterTexture&&materialMask?1:0);gl.uniform4fv(locations.materialWaterRect,materialMask?.rect??[0,0,1,1]);gl.uniform1f(locations.materialWaterFactor,materialMask?.factor??1);gl.uniform1f(locations.materialObserverLat,observer.lat*DEG);
   gl.uniform1i(locations.nearShadow,2);gl.uniform1i(locations.farShadow,3);gl.uniform1i(locations.filterShadow,filterShadow?1:0);if(shadows){gl.uniform4fv(locations.nearRect,shadowTargets[0].rect);gl.uniform4fv(locations.farRect,shadowTargets[1].rect)}gl.activeTexture(gl.TEXTURE0);gl.uniform1f(locations.shadeStrength,style==='natural'?.45:style==='soft'?.2:1);
   gl.uniform3f(locations.eye,0,0,eye);gl.uniform3f(locations.right,Math.cos(a),-Math.sin(a),0);
   gl.uniform3f(locations.up,-Math.sin(a)*s,-Math.cos(a)*s,c);
@@ -461,10 +490,11 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   for(const {key,m,q,entry} of candidates){
    if(hit&&entry>hit.distance)break;
    const p=readBuffer(m.vertex,new Float32Array(m.vertexCount*3)),idx=readBuffer(q.index,new Uint32Array(q.count)),codes=readBuffer(m.provenance,new Uint8Array(m.vertexCount));
-   const v=intersectMesh(p,idx,codes,o,ray,hit?.distance??120000,view.seaMode==='off');
-   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance),observer);hit={...v,...loc,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(p=>geographic(p,observer))}}
+   const waterLookup=view.waterTexture&&materialMask?point=>materialWaterAt(materialMask,point,observer):null;
+   const v=intersectMesh(p,idx,codes,o,ray,hit?.distance??120000,view.seaMode==='off',.25,waterLookup);
+   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance),observer);hit={...v,...loc,waterTexture:waterLookup?waterLookup(o.map((z,i)=>z+ray[i]*v.distance)):0,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(p=>geographic(p,observer))}}
   }
   return hit;
  }
- return {upload,draw,readDepth,setSeaMasks,subjectLight,inspect,gl};
+ return {upload,draw,readDepth,setSeaMasks,setMaterialWaterMask,subjectLight,inspect,gl};
 }

@@ -25,7 +25,7 @@ export function rayBox(o,d,b){
  }return lo;
 }
 // Two-sided Möller–Trumbore intersection of the actual selected triangles.
-export function intersectMesh(p,idx,codes,o,d,limit=120000,hideWater=false,minimum=.25){
+export function intersectMesh(p,idx,codes,o,d,limit=120000,hideWater=false,minimum=.25,waterLookup=null){
  let best=null,closest=limit;const [dx,dy,dz]=d,[ox,oy,oz]=o;
  for(let i=0;i<idx.length;i+=3){
   const ia=idx[i],ib=idx[i+1],ic=idx[i+2],a=ia*3,b=ib*3,c=ic*3,ax=p[a],ay=p[a+1],az=p[a+2];
@@ -35,7 +35,8 @@ export function intersectMesh(p,idx,codes,o,d,limit=120000,hideWater=false,minim
   const qx=ty*ez-tz*ey,qy=tz*ex-tx*ez,qz=tx*ey-ty*ex,v=(dx*qx+dy*qy+dz*qz)/det;if(v<0||u+v>1)continue;
   const t=(fx*qx+fy*qy+fz*qz)/det;if(t<minimum||t>=closest)continue;
   const ids=[ia,ib,ic],weights=[1-u-v,u,v],src=ids.map(j=>codes[j]);
-  if(hideWater&&src.reduce((sum,z,j)=>sum+(waterVertex(z&7,z)?weights[j]:0),0)>=.5)continue;
+  const mapped=hideWater&&waterLookup?waterLookup([ox+dx*t,oy+dy*t,oz+dz*t]):0;
+  if(hideWater&&(mapped?mapped===255:src.reduce((sum,z,j)=>sum+(waterVertex(z&7,z)?weights[j]:0),0)>=.5))continue;
   closest=t;best={distance:t,triangle:i/3,ids,weights,codes:src,vertices:ids.map(j=>Array.from(p.subarray(j*3,j*3+3)))};
  }return best;
 }
