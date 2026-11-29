@@ -13,33 +13,42 @@ export function region(size=SIZE,fixture=false){
  return {x:Math.floor(x)-(size-1)/2,y:Math.floor(y)-(size-1)/2,size,z:Z};
 }
 const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_png',15,4],['dem_png',14,5],['pale',14,6]];
-// Read each native pixel exactly at z17. Coarser data is explicit nearest
-// source fallback, not new detail; no radial resampling or mesh decimation.
+// Native 1m samples stay exact. A coarse sample may be interpolated
+// only if the original nearest sample and all contributing neighbors are
+// known, so coverage and source precedence are unchanged.
 export async function loadGrid(r,fetchTile,progress=()=>{}){
  const n=r.size,N=n*n,heights=new Float32Array(N),sources=new Uint8Array(N);
  heights.fill(NaN);
+ const eligible=(i,code)=>code===6?(!Number.isFinite(heights[i])||Math.abs(heights[i])<=.25):!sources[i];
+ const mod256=v=>((v%256)+256)%256;
  for(const [id,z,code] of plans){
-  const scale=2**(r.z-z),jobs=new Map();
+  const scale=2**(r.z-z),interpolate=code>1&&code<6,keys=new Set(),tiles=new Map();
+  if(!sources.some((_,i)=>eligible(i,code)))continue;
+  const axis=(origin)=>Array.from({length:n},(_,i)=>{
+   const p=(origin+i+.5)/scale-.5,lo=Math.floor(p),near=Math.floor(p+.5);
+   return {lo,near,f:p-lo};
+  });
+  const xs=axis(r.x),ys=axis(r.y);
+  const key=(px,py)=>id+'/'+z+'/'+Math.floor(px/256)+'/'+Math.floor(py/256);
+  // Bounding rectangle needs at most a one-pixel coarse halo. Batch by
+  // tile, rather than retaining per-pixel arrays for a million samples.
+  const minX=interpolate?xs[0].lo:xs[0].near,maxX=interpolate?xs[n-1].lo+1:xs[n-1].near;
+  const minY=interpolate?ys[0].lo:ys[0].near,maxY=interpolate?ys[n-1].lo+1:ys[n-1].near;
+  for(let ty=Math.floor(minY/256);ty<=Math.floor(maxY/256);ty++)for(let tx=Math.floor(minX/256);tx<=Math.floor(maxX/256);tx++)keys.add(id+'/'+z+'/'+tx+'/'+ty);
+  const queue=[...keys],total=queue.length;let done=0;
+  await Promise.all(Array.from({length:4},async()=>{while(queue.length){const k=queue.pop();tiles.set(k,await fetchTile(k));progress(id,++done,total)}}));
+  const sample=(px,py)=>{const a=tiles.get(key(px,py)),i=(mod256(py)*256+mod256(px))*4;return a?decodeElevation(a[i],a[i+1],a[i+2]):null};
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-   const i=y*n+x;
-   if(code===6?Number.isFinite(heights[i])&&Math.abs(heights[i])>.25:sources[i])continue;
-   const px=Math.floor((r.x+x+.5)/scale),py=Math.floor((r.y+y+.5)/scale);
-   const key=id+'/'+z+'/'+Math.floor(px/256)+'/'+Math.floor(py/256);
-   let job=jobs.get(key);if(!job){job=[];jobs.set(key,job)}
-   job.push(i,((py%256)*256+px%256)*4);
-  }
-  let done=0;const queue=[...jobs],total=queue.length;
-  await Promise.all(Array.from({length:4},async()=>{
-   while(queue.length){
-    const [key,items]=queue.pop(),a=await fetchTile(key);
-    if(a)for(let j=0;j<items.length;j+=2){
-     const i=items[j],p=items[j+1];
-     if(code===6){if(isMappedWaterPixel(a,p)){heights[i]=0;sources[i]=6}}
-     else {const h=decodeElevation(a[p],a[p+1],a[p+2]);if(h!==null){heights[i]=h;sources[i]=code}}
-    }
-    progress(id,++done,total);
+   const i=y*n+x;if(!eligible(i,code))continue;
+   const a=xs[x],b=ys[y];
+   if(code===6){const t=tiles.get(key(a.near,b.near)),p=(mod256(b.near)*256+mod256(a.near))*4;if(t&&isMappedWaterPixel(t,p)){heights[i]=0;sources[i]=6}continue}
+   let h=sample(a.near,b.near);if(h===null)continue;
+   if(interpolate){
+    const h00=sample(a.lo,b.lo),h10=sample(a.lo+1,b.lo),h01=sample(a.lo,b.lo+1),h11=sample(a.lo+1,b.lo+1);
+    if(h00!==null&&h10!==null&&h01!==null&&h11!==null)h=(h00*(1-a.f)+h10*a.f)*(1-b.f)+(h01*(1-a.f)+h11*a.f)*b.f;
    }
-  }));
+   heights[i]=h;sources[i]=code;
+  }
  }
  return {heights,sources};
 }

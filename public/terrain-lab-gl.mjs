@@ -383,7 +383,7 @@ export function createMeshRenderer(canvas){
  function draw(view,diagnostic=false){
   if(view.projection!=='panorama')return drawPerspective(view,diagnostic);
   const w=canvas.width,h=canvas.height,limit=Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
-  const source=panoramaSource(view,w,h,limit),src=depthTarget(source.w,source.h,'panorama');
+  const source=panoramaSource(view,w,h,limit,view.panoramaSamples??1.5),src=depthTarget(source.w,source.h,'panorama');
   const faces=drawPerspective({...view,pitch:source.pitch,fov:source.fov},diagnostic,src);
   const dest=diagnostic?depthTarget(w,h):null;
   gl.bindFramebuffer(gl.FRAMEBUFFER,dest?.fb??null);gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.DITHER);

@@ -54,3 +54,24 @@ test('mapped water resolves missing and near-zero DEM, preserves land and unknow
  await classifyNativeWater(r,g,async()=>rgba);
  assert.equal(g.heights[0],0);assert.equal(g.heights[1],0);assert.equal(g.sources[0],6);assert.equal(g.sources[1],6);assert.equal(g.heights[2],4);assert.ok(Number.isNaN(g.heights[3]));
 });
+
+test('coarse fallback reconstructs a sampled plane without staircase; native and unknown remain untouched',async()=>{
+ const r={x:1024,y:1024,size:9,z:17};
+ const coarse=new Uint8ClampedArray(256*256*4),native=new Uint8ClampedArray(256*256*4);
+ for(let y=0;y<256;y++)for(let x=0;x<256;x++){
+  const h=(x+2*y)*100,i=(y*256+x)*4;coarse.set([h>>16,(h>>8)&255,h&255,255],i);native.set([128,0,0,255],i);
+ }
+ // Exactly one native pixel overrides the reconstructed coarse plane.
+ native.set([0,3,232,255],0);
+ const g=await loadGrid(r,async k=>k.startsWith('dem1a_png/')?native:k.startsWith('dem5a_png/')?coarse:null);
+ assert.equal(g.heights[0],10);assert.equal(g.sources[0],1);
+ for(let y=0;y<9;y++)for(let x=0;x<9;x++){
+  if(!x&&!y)continue;
+  const expected=((r.x+x+.5)/4-.5-256)+2*((r.y+y+.5)/4-.5-256);
+  // Avoid the coarse tile boundary in the plane assertion (the synthetic
+  // tile is intentionally repeated across tiles).
+  if(x>=2&&y>=2)assert.ok(Math.abs(g.heights[y*9+x]-expected)<1e-5);
+  assert.equal(g.sources[y*9+x],2);
+ }
+ const missing=await loadGrid(r,async()=>null);assert.ok(missing.heights.every(Number.isNaN));
+});

@@ -17,3 +17,12 @@ test('panorama drag follows FIELD coordinates',()=>{
  const v={az:359,pitch:20,fov:100},a=panoramaDrag(v,100,50,1000,v.fov);
  assert.ok(Math.abs(a.az-349)<1e-9);assert.ok(Math.abs(panoramaY(a.pitch)-panoramaY(v.pitch)-5)<1e-9);
 });
+
+test('still panorama increases source density without changing requested angular coordinates',()=>{
+ const view={az:120.667,pitch:1.287,fov:11.56},w=1464,h=752;
+ const a=panoramaSource(view,w,h,4096,1),b=panoramaSource(view,w,h,4096,1.5);
+ assert.ok(b.w>a.w*1.35&&b.h>a.h*1.35);assert.ok(b.w<=4096&&b.h<=4096);
+ for(const s of [a,b])for(const x of [-1,0,1])for(const y of [-1,0,1]){
+  const [u,v]=panoramaUV(x,y,s);assert.ok(u>=0&&u<=1&&v>=0&&v<=1);
+ }
+});
