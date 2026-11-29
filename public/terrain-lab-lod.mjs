@@ -1,18 +1,19 @@
+import {waterVertex} from './terrain-lab-water.mjs';
 // Experimental uniform grid simplification. Keep all original samples
 // resident; select different triangle connectivity for visual A/B tests.
 // Full resolution around missing samples, mixed land/water and clipped cells.
 // Stitch coarse blocks to their fine neighbors and to the patch perimeter.
-export function simplifiedIndices(heights,sources,n,stride,include=()=>true,protect=()=>false){
+export function simplifiedIndices(heights,sources,n,stride,include=()=>true,protect=()=>false,provenanceFlags=null){
  if(stride<2||stride%2||(n-1)%stride)throw Error('invalid grid stride');
  const blocks=(n-1)/stride,flags=new Uint8Array(blocks*blocks);
  const allowed=new Uint8Array((n-1)*(n-1)),cells=n-1;
  for(let y=0;y<cells;y++)for(let x=0;x<cells;x++)allowed[y*cells+x]=include(x,y)?1:0;
  for(let by=0;by<blocks;by++)for(let bx=0;bx<blocks;bx++){
-  const x=bx*stride,y=by*stride,water=sources[y*n+x]===6;
+  const x=bx*stride,y=by*stride,water=waterVertex(sources[y*n+x],provenanceFlags?.[y*n+x]);
   let ok=!protect(x,y,stride);
   for(let j=0;ok&&j<=stride;j++)for(let i=0;ok&&i<=stride;i++){
    const k=(y+j)*n+x+i;
-   if(!Number.isFinite(heights[k])||(sources[k]===6)!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
+   if(!Number.isFinite(heights[k])||waterVertex(sources[k],provenanceFlags?.[k])!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
   }
   flags[by*blocks+bx]=ok?1:0;
  }
@@ -43,6 +44,6 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
  }
  return out.slice(0,len);
 }
-export function meshLevels(h,s,n,include,protect){
- return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect)]));
+export function meshLevels(h,s,n,include,protect,flags){
+ return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect,flags)]));
 }

@@ -91,6 +91,6 @@ export function stitchMesh(mesh,g,p,lookup,protect){
  positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);
  outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
- const levels=meshLevels(g.heights,g.sources,n,include,protect);
+ const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags);
  return {...mesh,positions,materials,provenance,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
 }
