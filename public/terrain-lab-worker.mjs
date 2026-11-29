@@ -5,6 +5,7 @@ import {meshLevels} from './terrain-lab-lod.mjs';
 import {pixelXY,OBSERVER,SUBJECT,groundAt} from './terrain-lab-mesh.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
 import {enclosedWater,stitchPlan,stitchMesh,coarseLookup,outsideStitched} from './terrain-lab-seams.mjs';
+import {reconcileFallback} from './terrain-lab-boundary.mjs';
 import {loadSeaMask,waterMaskCoverage} from './terrain-lab-sea.mjs';
 function send(mesh,layer,key,extra={}){
  postMessage({type:'mesh',layer,key,...mesh,...extra},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,mesh.indices.buffer,...Object.values(mesh.levels??{}).map(a=>a.buffer)]);
@@ -15,10 +16,16 @@ self.onmessage=async({data})=>{
   const g=data.fixture?fixtureGrid(r):await loadGrid(r,getTile,(source,done,total)=>postMessage({type:'progress',source,done,total}));
   g.flags??=new Uint8Array(g.sources.length);
   const nearWaterRepair=data.fixture?0:enclosedWater(g.heights,g.sources,r.size,256,g.flags);
+  // Keep observer/subject height queries based on the original grid, not the display reconstruction.
+  const originalHeights=g.heights;
+  const boundary=data.fixture||data.rawBoundary?{heights:g.heights,adjusted:0,maxChange:0}:reconcileFallback(g,r.size);
+  g.heights=boundary.heights;
+  const boundaryStats={adjusted:boundary.adjusted,maxChange:boundary.maxChange,enabled:!data.rawBoundary&&!data.fixture};
   const [ox,oy]=pixelXY(OBSERVER.lat,OBSERVER.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
-  const subjectHeight=groundAt(r,g.heights,SUBJECT.lat,SUBJECT.lon),subjectPoint=subjectHeight===null?null:surfacePoint(SUBJECT.lat,SUBJECT.lon,subjectHeight);
-  const near=buildMesh(r,g.heights,g.sources,OBSERVER,undefined,g.flags);near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect);
-  send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight});
+  const subjectHeight=groundAt(r,originalHeights,SUBJECT.lat,SUBJECT.lon),subjectPoint=subjectHeight===null?null:surfacePoint(SUBJECT.lat,SUBJECT.lon,subjectHeight);
+  const ground=groundAt(r,originalHeights,OBSERVER.lat,OBSERVER.lon);
+  const near=buildMesh(r,g.heights,g.sources,OBSERVER,undefined,g.flags);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect);
+  send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats});
   if(data.fixture||data.nearOnly){postMessage({type:'done'});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
   const fineMask=await loadSeaMask(14,6,getTile);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
@@ -42,7 +49,7 @@ self.onmessage=async({data})=>{
   // Build all replacement seams before transferring any coarse vertices.
   // Exact coarse boundary vertices are shared by the transition strips.
   const lookup=coarseLookup(patches),nearPlan=stitchPlan(r),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,OBSERVER,undefined,g.flags),g,nearPlan,lookup,protect);
-  if(stitchedNear)send(stitchedNear,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight});
+  if(stitchedNear){stitchedNear.ground=ground;send(stitchedNear,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats})}
   const stitchedFine=[],fallbackFine=[];
   for(const f of fine){const p=stitchPlan(f.r),m=p&&stitchMesh(farMesh(f.r,f.grid),f.grid,p,lookup);if(m)stitchedFine.push({...f,p,m});else fallbackFine.push(f)}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);

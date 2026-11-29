@@ -47,3 +47,17 @@ for(const [lat,lon] of [[36.84,137.10],[36.85,137.15],[36.805,137.03],[36.815,13
   const ray=[];for(let offset=-45;offset<=45;offset+=2){const [lat,lon]=destination(observer.lat,observer.lon,az,d+offset);ray.push({offset,h:await sample(lat,lon,z,id)})}
   console.log('ISLAND source',JSON.stringify({id,z,eye,center,valid:valid.length,peak:valid[0]??null,ray}));
  }
+
+// User-reported near-grid vertices, using the same ingestion as the Lab.
+// Small region with a halo; this logs actual source availability, not an
+// assertion that the public tiles have not changed since the screenshot.
+import {region,pixelLatLon,loadGrid} from '../public/terrain-lab-mesh.mjs';
+import {enclosedWater} from '../public/terrain-lab-seams.mjs';
+import {reconcileFallback} from '../public/terrain-lab-boundary.mjs';
+{
+ const full=region(),ids=[867012,868037,867013,863938,864962,864963],coords=ids.map(i=>[i%full.size,Math.floor(i/full.size)]);
+ const x=Math.min(...coords.map(p=>p[0]))-12,y=Math.min(...coords.map(p=>p[1]))-12,r={x:full.x+x,y:full.y+y,size:32,z:17};
+ const g=await loadGrid(r,async key=>{const [id,...rest]=key.split('/');return tile(id,rest.join('/'))});
+ enclosedWater(g.heights,g.sources,r.size,256,g.flags);const q=reconcileFallback(g,r.size);
+ console.log('WALL boundary reference',JSON.stringify({adjusted:q.adjusted,maxChange:q.maxChange,vertices:coords.map(([px,py],k)=>{const i=(py-y)*r.size+px-x;return {id:ids[k],latlon:pixelLatLon(full.x+px,full.y+py,17),source:g.sources[i],before:g.heights[i],after:q.heights[i],flags:g.flags[i]}})}));
+}
