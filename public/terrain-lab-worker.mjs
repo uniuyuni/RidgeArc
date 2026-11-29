@@ -60,6 +60,11 @@ self.onmessage=async({data})=>{
   const stitchedFine=[],fallbackFine=[];
   for(const f of fine){const p=stitchPlan(f.r),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m)stitchedFine.push({...f,p,m});else if(bearing===null||data.compactFar)fallbackFine.push(f)}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);
+  // Retain just the displayed near grid and local base patches intersecting
+  // the building search square. Structured clone keeps worker grids intact.
+  const [bx,by]=pixelXY(observer.lat,observer.lon,12),pad=1000/(2*Math.PI*6371000*Math.cos(observer.lat*Math.PI/180)/2**20)+2;
+  const localGround=patches.filter(({r:q})=>q.x<=bx+pad&&q.x+q.size-1>=bx-pad&&q.y<=by+pad&&q.y+q.size-1>=by-pad).map(({r,grid})=>({region:r,heights:grid.heights}));
+  postMessage({type:'buildingGround',grids:[{region:r,heights:g.heights,plan:stitchedNear?nearPlan:null},...localGround]});
   const nearFallback=stitchedNear?[]:[r],detailFallback=fallbackFine.map(f=>f.r);
   for(let i=0;i<patches.length;i++){
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);
