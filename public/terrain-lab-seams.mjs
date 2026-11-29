@@ -53,7 +53,7 @@ export function coarseLookup(patches){
    const p=map.get(px+'/'+py);if(!p)continue;
    const i=(y-py)*p.r.size+x-px;
    if(x<px||y<py||x>=px+p.r.size||y>=py+p.r.size||!Number.isFinite(p.grid.heights[i]))continue;
-   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),height:p.grid.heights[i],material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
+   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),height:p.grid.heights[i],sampleInfo:p.grid.sampleInfo?.[i]??0,material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
   }
   return null;
  };
@@ -86,6 +86,7 @@ export function recoverDetailFromBase(r,g,baseZ,lookup){
   if(!ok)continue;
   g.heights[i]=h;g.sources[i]=5;
   (g.flags??=new Uint8Array(g.heights.length))[i]=8;
+  (g.sampleInfo??=new Uint8Array(g.heights.length))[i]=baseZ|32;
   recovered++;
  }
  return recovered;
@@ -131,9 +132,10 @@ export function stitchMesh(mesh,g,p,lookup,protect){
  // the previous experiment rather than cutting out a valid base surface.
  if([...ids.values()].some(i=>i<0))return null;
  const positions=new Float32Array(mesh.positions.length+outer.length*3),materials=new Uint8Array(mesh.materials.length+outer.length),provenance=new Uint8Array(mesh.materials.length+outer.length);
- positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);
- outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32});
+ const sampleInfo=mesh.sampleInfo?new Uint8Array(materials.length):null;
+ positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);if(sampleInfo)sampleInfo.set(mesh.sampleInfo);
+ outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32;if(sampleInfo)sampleInfo[n*n+i]=v.sampleInfo??0});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
  const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags);
- return {...mesh,positions,materials,provenance,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
+ return {...mesh,positions,materials,provenance,sampleInfo,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
 }

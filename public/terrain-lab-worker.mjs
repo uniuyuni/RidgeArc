@@ -9,7 +9,7 @@ import {markMappedWater,MATERIAL_WATER_Z,MATERIAL_WATER_TILES} from './terrain-l
 import {reconcileFallback} from './terrain-lab-boundary.mjs';
 import {loadSeaMask,waterMaskCoverage} from './terrain-lab-sea.mjs';
 function send(mesh,layer,key,extra={}){
- postMessage({type:'mesh',layer,key,...mesh,...extra},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,mesh.indices.buffer,...Object.values(mesh.levels??{}).map(a=>a.buffer)]);
+ postMessage({type:'mesh',layer,key,...mesh,...extra},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,...(mesh.sampleInfo?[mesh.sampleInfo.buffer]:[]),mesh.indices.buffer,...Object.values(mesh.levels??{}).map(a=>a.buffer)]);
 }
 self.onmessage=async({data})=>{
  try{
@@ -33,7 +33,7 @@ self.onmessage=async({data})=>{
   let ground=groundAt(r,originalHeights,observer.lat,observer.lon);
   let nearMissing=g.heights.reduce((n,h)=>n+(!Number.isFinite(h)?1:0),0);
   const tileStatus=()=>({nearMissing,tileFailures:failedTiles.size,tileFailureExamples:[...failedTiles].slice(0,3)});
-  const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);
+  const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);
   send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater});
   if(data.fixture||data.nearOnly){postMessage({type:'done',...tileStatus()});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
@@ -79,8 +79,8 @@ self.onmessage=async({data})=>{
   }
   // Build all replacement seams before transferring any coarse vertices.
   // Exact coarse boundary vertices are shared by the transition strips.
-  const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags),g,nearPlan,lookup,protect);
-  if(stitchedNear||recoveredNear){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
+  const nearPlan=stitchPlan(r,baseZ),stitchedNear=nearPlan&&stitchMesh(buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo),g,nearPlan,lookup,protect);
+  if(stitchedNear||recoveredNear){const updated=stitchedNear??buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);updated.ground=ground;if(!stitchedNear)updated.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags);send(updated,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,boundaryStats,mappedWater})}
   const stitchedFine=[],fallbackFine=[];
   for(const f of fine){const p=stitchPlan(f.r,baseZ),m=p&&stitchMesh(farMesh(f.r,f.grid,[],observer),f.grid,p,lookup);if(m){stitchedFine.push({...f,p,m});recoveredDetail+=f.recovered}else if(!allAround&&(bearing===null||data.compactFar)){fallbackFine.push(f);recoveredDetail+=f.recovered}}
   const nearPlans=stitchedNear?[nearPlan]:[],detailPlans=stitchedFine.map(f=>f.p);
@@ -116,7 +116,7 @@ self.onmessage=async({data})=>{
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y),base=triangleIndices(grid.heights,q.size,baseInclude),refined=triangleIndices(grid.heights,q.size,refinedInclude);
    const levels=meshLevels(grid.heights,grid.sources,q.size,baseInclude,undefined,grid.flags),refinedLevels=meshLevels(grid.heights,grid.sources,q.size,refinedInclude,undefined,grid.flags);
    // Transfer separate buffers because base and refined are independent.
-   postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,indices:base,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
+   postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,indices:base,refinedIndices:refined,levels,refinedLevels},[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,...(mesh.sampleInfo?[mesh.sampleInfo.buffer]:[]),base.buffer,refined.buffer,...Object.values(levels).map(a=>a.buffer),...Object.values(refinedLevels).map(a=>a.buffer)]);
   }
   let i=0;for(const f of stitchedFine)send(f.m,'detail','d'+i++);
   for(const f of medium)send(f.m,'detail','d'+i++);

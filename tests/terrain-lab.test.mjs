@@ -116,3 +116,12 @@ test('near mesh recovers missing high-resolution DEM from broad DEM zooms',async
  const unknown=await loadGrid(r,async()=>null);
  assert.ok(unknown.heights.every(Number.isNaN));
 });
+
+test('near grid retains the actual source zoom of fallback DEM',async()=>{
+ const r={x:8192,y:8192,size:5,z:17},a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4)a.set([0,4,176,255],i);
+ const g=await loadGrid(r,async k=>k.startsWith('dem_png/11/')?a:null);
+ assert.ok(g.sampleInfo.every(v=>v===11));
+ const m=buildMesh(r,g.heights,g.sources,OBSERVER,undefined,g.flags,g.sampleInfo);
+ assert.equal(m.sampleInfo[0],11);
+});

@@ -59,7 +59,7 @@ function directionalRegions(observer,bearing,a,b,compact){
  return (compact?ordered.slice(0,60):ordered).map(({score,...q})=>q);
 }
 export async function loadNative(r,fetchTile){
- const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),tiles=new Map();
+ const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),sampleInfo=new Uint8Array(n*n),tiles=new Map();
  h.fill(NaN);
  for(const y of [r.y,r.y+n-1])for(const x of [r.x,r.x+n-1]){
   const key=r.z+'/'+Math.floor(x/256)+'/'+Math.floor(y/256);
@@ -71,9 +71,9 @@ export async function loadNative(r,fetchTile){
   const px=r.x+x,py=r.y+y,a=tiles.get(r.z+'/'+Math.floor(px/256)+'/'+Math.floor(py/256));
   if(!a)continue;
   const i=((py%256)*256+px%256)*4,v=decodeElevation(a[i],a[i+1],a[i+2]);
-  if(v!==null){h[y*n+x]=v;s[y*n+x]=5}
+  if(v!==null){h[y*n+x]=v;s[y*n+x]=5;sampleInfo[y*n+x]=r.z}
  }
- return {heights:h,sources:s};
+ return {heights:h,sources:s,sampleInfo};
 }
 // Select high angular elevations by 1-degree bins in the visible mountain
 // sector. The coarse skyline is only a candidate, not a certified bound.
@@ -89,7 +89,7 @@ export async function classifyNativeWater(r,g,fetchTile){
  await Promise.all([...jobs].map(async([key,items])=>{
   const a=await fetchTile(key);if(!a)return;
   for(let j=0;j<items.length;j+=2)if(isMappedWaterPixel(a,items[j+1])){
-   g.heights[items[j]]=0;g.sources[items[j]]=6;
+   g.heights[items[j]]=0;g.sources[items[j]]=6;if(g.sampleInfo)g.sampleInfo[items[j]]=r.z;
   }
  }));
  return g;
@@ -130,4 +130,4 @@ export function coverageForDetail(r,g){
  // Do not replace a coarse patch where high detail has missing samples.
  return g.heights.every(Number.isFinite);
 }
-export function farMesh(r,g,exclude=[],observer=OBSERVER){return buildMesh(r,g.heights,g.sources,observer,outsideRegions(r,exclude),g.flags)}
+export function farMesh(r,g,exclude=[],observer=OBSERVER){return buildMesh(r,g.heights,g.sources,observer,outsideRegions(r,exclude),g.flags,g.sampleInfo)}

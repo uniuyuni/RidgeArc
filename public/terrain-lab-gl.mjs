@@ -426,7 +426,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
   const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
   for(let i=0;i<mesh.positions.length;i+=3)for(let j=0;j<3;j++){const v=mesh.positions[i+j];if(Number.isFinite(v)){bounds[j]=Math.min(bounds[j],v);bounds[j+3]=Math.max(bounds[j+3],v)}}
   if(!bounds.every(Number.isFinite))bounds.fill(0);
-  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
+  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region});
  }
  const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor','useMaterialWater','materialWaterMask','materialWaterRect','materialWaterFactor','materialObserverLat','useCover','coverMask','coverRect','coverFactor'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
@@ -521,7 +521,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER){
    const p=readBuffer(m.vertex,new Float32Array(m.vertexCount*3)),idx=readBuffer(q.index,new Uint32Array(q.count)),codes=readBuffer(m.provenance,new Uint8Array(m.vertexCount));
    const waterLookup=view.waterTexture&&materialMask?point=>materialWaterAt(materialMask,point,observer):null;
    const v=intersectMesh(p,idx,codes,o,ray,hit?.distance??120000,view.seaMode==='off',.25,waterLookup);
-   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance),observer);hit={...v,...loc,waterTexture:waterLookup?waterLookup(o.map((z,i)=>z+ray[i]*v.distance)):0,coverClass:view.showCover&&cover?materialWaterAt(cover,o.map((z,i)=>z+ray[i]*v.distance),observer):0,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(p=>geographic(p,observer))}}
+   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance),observer);hit={...v,...loc,sampleInfo:v.ids.map(j=>m.sampleInfo?.[j]??0),waterTexture:waterLookup?waterLookup(o.map((z,i)=>z+ray[i]*v.distance)):0,coverClass:view.showCover&&cover?materialWaterAt(cover,o.map((z,i)=>z+ray[i]*v.distance),observer):0,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(p=>geographic(p,observer))}}
   }
   return hit;
  }

@@ -29,7 +29,7 @@ test('detail recovery preserves native data and reuses only known base DEM trian
  const lookup=(x,y)=>({height:10+2*x+4*y,provenance:5});
  assert.equal(recoverDetailFromBase(r,g,12,lookup),8);
  assert.equal(g.heights[0],42);assert.equal(g.flags[0],0);
- assert.equal(g.heights[4],9.25);assert.equal(g.flags[4],8);
+ assert.equal(g.heights[4],9.25);assert.equal(g.flags[4],8);assert.equal(g.sampleInfo[4],12|32);
  assert.ok(g.heights.every(Number.isFinite));
 });
 test('detail recovery does not invent heights from map-derived sea or absent base data',()=>{

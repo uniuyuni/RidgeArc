@@ -49,7 +49,7 @@ function draw(){
 }
 function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
 for(const k of Object.keys(defaults))$(k).oninput=schedule;
-$('inspectStyle').onchange=()=>{const labels={normal:'',sources:'緑：DEM1A / 橙：DEM5A・B・C / 紫：DEM10系 / 青：水域 / 桃：接続面 / 灰：由来不明',flags:'黄：異解像度境界調整 / 橙：双線形補間 / 水色：水面穴補修 / 桃：接続面 / 灰：その他',slope:'緑：水平 → 赤：垂直（斜度）',water:'水色：地表の水域材質（精細マスク有効時はそちら優先） / 橙：独立海面 / 紫紅：背景（空または地形欠損） / 灰：陸面。連続海面の表示補完は無効。',wire:'黒線：実三角形の辺 / 色はDEM由来'};$('inspectLegend').textContent=labels[$('inspectStyle').value];schedule()};$('inspectLayer').onchange=()=>{if($('inspectLayer').value!=='all')$('mode').value='detail';schedule()};$('showBuildings').onchange=schedule;$('showBridges').onchange=schedule;$('edgeFog').onchange=schedule;$('projection').onchange=schedule;$('mode').onchange=schedule;$('ridgeMode').onchange=schedule;$('style').onchange=schedule;$('quality').onchange=schedule;$('meshStep').onchange=schedule;$('seaMode').onchange=schedule;$('waterTexture').onchange=schedule;$('showCover').onchange=schedule;$('lighting').onchange=schedule;$('shadowFilter').onchange=schedule;$('reliefLighting').onchange=schedule;$('shadowStrength').oninput=schedule;$('date').onchange=schedule;$('minute').oninput=schedule;
+$('inspectStyle').onchange=()=>{const labels={normal:'',sources:'緑：DEM1A / 橙：DEM5A・B・C / 紫：DEM10系 / 青：水域 / 桃：接続面 / 灰：由来不明',flags:'黄：異解像度境界調整 / 橙：標高補間 / 水色：水面穴補修 / 桃：接続面 / 灰：その他',slope:'緑：水平 → 赤：垂直（斜度）',water:'水色：地表の水域材質（精細マスク有効時はそちら優先） / 橙：独立海面 / 紫紅：背景（空または地形欠損） / 灰：陸面。連続海面の表示補完は無効。',wire:'黒線：実三角形の辺 / 色はDEM由来'};$('inspectLegend').textContent=labels[$('inspectStyle').value];schedule()};$('inspectLayer').onchange=()=>{if($('inspectLayer').value!=='all')$('mode').value='detail';schedule()};$('showBuildings').onchange=schedule;$('showBridges').onchange=schedule;$('edgeFog').onchange=schedule;$('projection').onchange=schedule;$('mode').onchange=schedule;$('ridgeMode').onchange=schedule;$('style').onchange=schedule;$('quality').onchange=schedule;$('meshStep').onchange=schedule;$('seaMode').onchange=schedule;$('waterTexture').onchange=schedule;$('showCover').onchange=schedule;$('lighting').onchange=schedule;$('shadowFilter').onchange=schedule;$('reliefLighting').onchange=schedule;$('shadowStrength').oninput=schedule;$('date').onchange=schedule;$('minute').oninput=schedule;
 $('reset').onclick=()=>{for(const [k,v] of Object.entries(defaults))$(k).value=v;schedule()};
 $('loadBridges').disabled=fixture;
 $('loadBridges').onclick=()=>{
@@ -105,7 +105,7 @@ canvas.onpointerup=e=>{
    '土地被覆表示コード：'+(q.coverClass||'未取得・OFF'),
    '精細水域材質：'+(q.waterTexture===255?'水域':q.waterTexture===1?'非水域':'未取得・旧頂点判定') ,
    '距離 '+q.distance.toFixed(1)+' m / 標高 '+q.height.toFixed(2)+' m / '+q.lat.toFixed(6)+', '+q.lon.toFixed(6),
-   ...q.vertices.map((p,i)=>'頂点 '+q.ids[i]+'：'+sourceLabel(q.codes[i])+' / '+p.height.toFixed(2)+' m / '+p.lat.toFixed(7)+', '+p.lon.toFixed(7)),
+   ...q.vertices.map((p,i)=>'頂点 '+q.ids[i]+'：'+sourceLabel(q.codes[i],q.sampleInfo?.[i])+' / '+p.height.toFixed(2)+' m / '+p.lat.toFixed(7)+', '+p.lon.toFixed(7)),
    '頂点標高差 '+(Math.max(...q.vertices.map(p=>p.height))-Math.min(...q.vertices.map(p=>p.height))).toFixed(2)+' m（表示メッシュ・独立海面除外）'
   ].join('\n'):'地形面なし（空・欠損・独立海面は区別しない）'}catch(err){$('inspectResult').textContent='診断失敗：'+err.message}
  }finishDrag();

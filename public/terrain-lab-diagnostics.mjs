@@ -1,7 +1,7 @@
 import {DEG,R,panoramaY} from './core.mjs';
 import {waterVertex} from './terrain-lab-water.mjs';
 import {OBSERVER} from './terrain-lab-mesh.mjs';
-export function sourceLabel(code){return (['不明','DEM1A','DEM5A','DEM5B','DEM5C','DEM10系','水域'][code&7])+(code&8?' / 双線形補間':'')+(code&16?' / 水面穴補修':'')+(code&32?' / 接続外周頂点':'')+(code&64?' / 異解像度境界調整（表示推定）':'')+(code&128?' / 地図水域材質（DEM標高維持）':'')}
+export function sourceLabel(code,info=0){return (['不明','DEM1A','DEM5A','DEM5B','DEM5C','DEM10系','水域'][code&7])+(info&&(code&7)!==6?' / 取得z'+(info&31):'')+(code&8?(info&32?' / 広域DEM三角形補間':' / 双線形補間'):'')+(code&16?' / 水面穴補修':'')+(code&32?' / 接続外周頂点':'')+(code&64?' / 異解像度境界調整（表示推定）':'')+(code&128?' / 地図水域材質（DEM標高維持）':'')}
 export function selectMesh(m,v){
  if(m.layer==='preview')return null;
  if(v.mode==='near'&&m.layer!=='near'||v.mode==='base'&&m.layer==='detail'||v.inspectLayer&&v.inspectLayer!=='all'&&v.inspectLayer!==m.layer)return null;
