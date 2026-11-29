@@ -4,7 +4,25 @@ import {isMappedWaterPixel,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {pixelXY,pixelLatLon,OBSERVER,buildMesh,region} from './terrain-lab-mesh.mjs';
 // Fixed southeast research sector, not a global LOD engine. z12 patches
 // share a full row/column at the same native sample coordinates.
-export const BASE_Z=12,DETAIL_Z=14,DETAIL_LIMIT=12;
+export const BASE_Z=12,ALL_AROUND_Z=11,DETAIL_Z=14,DETAIL_LIMIT=12;
+export const FAR_RADIUS=85000;
+// A coarse complete radial domain, independent of camera bearing. Include
+// every tile intersecting a conservative geographic bounding rectangle;
+// discard tiles whose center is farther than radius + a safe tile bound.
+export function allAroundRegions(observer){
+ const z=ALL_AROUND_Z,rad=FAR_RADIUS/R,lat=observer.lat*DEG,lonSpan=Math.asin(Math.sin(rad)/Math.cos(lat))/DEG;
+ const [left,top]=pixelXY(observer.lat+rad/DEG,observer.lon-lonSpan,z),[right,bottom]=pixelXY(observer.lat-rad/DEG,observer.lon+lonSpan,z);
+ const distance=(a,b)=>{const p=a*DEG,q=b*DEG,dl=q-observer.lon*DEG;return 2*R*Math.asin(Math.min(1,Math.sqrt(Math.sin((p-lat)/2)**2+Math.cos(lat)*Math.cos(p)*Math.sin(dl/2)**2)))};
+ const out=[];
+ for(let y=Math.floor(top/256)*256;y<=Math.floor(bottom/256)*256;y+=256)for(let x=Math.floor(left/256)*256;x<=Math.floor(right/256)*256;x+=256){
+  const [a,b]=pixelLatLon(x+128,y+128,z),[north,west]=pixelLatLon(x,y,z),[south,east]=pixelLatLon(x+256,y+256,z);
+  // Latitude then longitude along the widest parallel bounds center-to-edge
+  // distance even away from the local tangent plane.
+  const bound=R*DEG*(Math.max(north-a,a-south)+Math.max(b-west,east-b)*Math.cos(Math.min(Math.abs(north),Math.abs(south))*DEG));
+  const d=distance(a,b);if(d<=FAR_RADIUS+bound)out.push({x,y,size:257,z,d});
+ }
+ return out.sort((a,b)=>a.d-b.d).map(({d,...q})=>q);
+}
 export function farRegions(observer=OBSERVER,bearing=null,compact=false){
  const [x,y]=pixelXY(observer.lat,observer.lon,BASE_Z),a=Math.floor(x/256),b=Math.floor(y/256);
  if(bearing!==null)return directionalRegions(observer,bearing,a,b,compact);
