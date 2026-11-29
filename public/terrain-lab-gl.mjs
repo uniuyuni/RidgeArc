@@ -1,11 +1,14 @@
 import {DEG} from './core.mjs';
 import {cameraPlanes,outsideFrustum} from './terrain-lab-camera.mjs';
+import {selectMesh,viewRay,rayBox,intersectMesh,geographic,edgeIndices} from './terrain-lab-diagnostics.mjs';
 import {panoramaSource} from './terrain-lab-panorama.mjs';
 import {LIGHT_RANGE,earthBlocks,rectLightCoordinates,shadowRect,skyPalette} from './terrain-lab-light.mjs';
 const vs=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 position;
 layout(location=1) in float material;
+layout(location=2) in float provenance;
+out vec3 sourceColor,flagColor;out float seamWeight;
 uniform vec3 eye,right,up,forward;
 uniform vec2 scale;
 out vec3 world;out float water;out float depthZ;
@@ -15,10 +18,16 @@ void main(){
  float near=.25,far=120000.;
  gl_Position=vec4(dot(p,right)*scale.x,dot(p,up)*scale.y,((far+near)*z-2.*far*near)/(far-near),z);
  world=position;water=material;depthZ=z;
+ int code=int(provenance+.5),src=code&7;
+ sourceColor=src==1?vec3(.25,.85,.36):src>=2&&src<=4?vec3(1.,.65,.15):src==5?vec3(.7,.48,1.):src==6?vec3(.13,.65,.95):vec3(.55);
+ seamWeight=(code&32)!=0?1.:0.;
+ flagColor=(code&16)!=0?vec3(.1,.95,.9):(code&8)!=0?vec3(1.,.65,.15):vec3(.5,.53,.56);
 }`;
 const fs=`#version 300 es
 precision highp float;
 in vec3 world;in float water;in float depthZ;
+in vec3 sourceColor,flagColor;in float seamWeight;
+uniform int inspectStyle;uniform bool wirePass,hideWater;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
 uniform float shadeStrength;
@@ -53,11 +62,14 @@ float blocked(sampler2D t,vec4 r,vec3 p,vec3 n,float bias){
 }
 bool globeShadow(vec3 p){float b=dot(p,sunDir)+6371000.*sunDir.z;float c=12742000.*p.z+dot(p,p);return b<0.&&b*b>max(0.,c);}
 void main(){
+ if(hideWater&&water>=.5)discard;
  gl_FragDepth=log2(1.+max(0.,depthZ))/log2(120001.);
+ if(wirePass){gl_FragDepth=max(0.,gl_FragDepth-0.0000002);color=vec4(.09,.12,.16,1.);return;}
  if(diagnostic){
   float q=floor(clamp(depthZ/120000.,0.,1.)*16777215.+.5);
   color=vec4(floor(q/65536.),floor(mod(q,65536.)/256.),mod(q,256.),255.)/255.;return;
  }
+ if(inspectStyle==1||inspectStyle==2){color=vec4(seamWeight>0.00001?vec3(1.,.12,.64):inspectStyle==1?sourceColor:flagColor,1.);return;}
  float d=length(world-eye);
  float t=clamp(log(1.+d/30.)/log(1.+70000./30.),0.,1.);
  vec3 land=vec3(25.,43.,56.)+vec3(107.,108.,112.)*t+vec3(26.,19.,-10.)*exp(-d/250.);
@@ -67,6 +79,7 @@ void main(){
  vec3 n=cross(dFdx(world),dFdy(world));
  float len=length(n);n=len>1e-8?n/len:vec3(0.,0.,1.);
  if(n.z<0.)n=-n;
+ if(inspectStyle==3){float slope=acos(clamp(n.z,0.,1.))/1.57079632679;color=vec4(mix(vec3(.18,.65,.3),vec3(1.,.12,.12),slope),1.);return;}
  float diffuse=max(0.,dot(n,normalize(vec3(-.45,.55,.70))));
  float shade=.60+.40*floor(diffuse*6.+.5)/6.;
  // Reserve most of the distance palette for the mountain region.
@@ -315,13 +328,24 @@ export function createMeshRenderer(canvas){
   gl.uniform2f(skyL.scale,f,f*w/h);gl.uniform3fv(skyL.apparent,frame.apparent);gl.uniform3fv(skyL.skyColor,skyPalette(frame.geo));gl.uniform1f(skyL.sunRadius,frame.radius*DEG);
   gl.drawArrays(gl.TRIANGLES,0,3);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);
  }
- function dispose(m){if(!m)return;gl.deleteVertexArray(m.vao);for(const b of m.buffers)gl.deleteBuffer(b)}
+ let wireBytes=0;const wires=new Map(),WIRE_BUDGET=64*1024*1024;
+ function dropWire(key){const q=wires.get(key);if(q){gl.deleteBuffer(q.buffer);wireBytes-=q.bytes;wires.delete(key)}}
+ function dispose(m){if(!m)return;gl.deleteVertexArray(m.vao);for(const b of m.buffers){dropWire(b);gl.deleteBuffer(b)}}
+ function readBuffer(buffer,data){gl.bindBuffer(gl.COPY_READ_BUFFER,buffer);try{gl.getBufferSubData(gl.COPY_READ_BUFFER,0,data);return data}finally{gl.bindBuffer(gl.COPY_READ_BUFFER,null)}}
+ function wireFor(q){
+  const key=q.index,old=wires.get(key);if(old){wires.delete(key);wires.set(key,old);return old}
+  const edges=edgeIndices(readBuffer(key,new Uint32Array(q.count))),buffer=gl.createBuffer(),bytes=edges.byteLength;
+  gl.bindBuffer(gl.COPY_WRITE_BUFFER,buffer);gl.bufferData(gl.COPY_WRITE_BUFFER,edges,gl.STATIC_DRAW);gl.bindBuffer(gl.COPY_WRITE_BUFFER,null);
+  while(wires.size&&wireBytes+bytes>WIRE_BUDGET)dropWire(wires.keys().next().value);
+  const item={buffer,count:edges.length,bytes,transient:bytes>WIRE_BUDGET};if(!item.transient){wires.set(key,item);wireBytes+=bytes}return item;
+ }
  function upload(mesh,key='near',layer='near'){
   revision++;dispose(meshes.get(key));
   const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-  const vertex=gl.createBuffer(),material=gl.createBuffer(),index=gl.createBuffer(),buffers=[vertex,material,index];
+  const vertex=gl.createBuffer(),material=gl.createBuffer(),index=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,index,provenance];
   gl.bindBuffer(gl.ARRAY_BUFFER,vertex);gl.bufferData(gl.ARRAY_BUFFER,mesh.positions,gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
   gl.bindBuffer(gl.ARRAY_BUFFER,material);gl.bufferData(gl.ARRAY_BUFFER,mesh.materials,gl.STATIC_DRAW);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,1,gl.UNSIGNED_BYTE,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,provenance);gl.bufferData(gl.ARRAY_BUFFER,mesh.provenance??Uint8Array.from(mesh.materials,m=>m?6:0),gl.STATIC_DRAW);gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.UNSIGNED_BYTE,false,0,0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.indices,gl.STATIC_DRAW);
   let refined=null;if(mesh.refinedIndices){refined=gl.createBuffer();buffers.push(refined);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,refined);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.refinedIndices,gl.STATIC_DRAW)}
   function loadLevels(levels){return Object.fromEntries(Object.entries(levels??{}).map(([k,a])=>{const b=gl.createBuffer();buffers.push(b);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,a,gl.STATIC_DRAW);return [k,{index:b,count:a.length}]}))}
@@ -330,9 +354,9 @@ export function createMeshRenderer(canvas){
   const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
   for(let i=0;i<mesh.positions.length;i+=3)for(let j=0;j<3;j++){const v=mesh.positions[i+j];if(Number.isFinite(v)){bounds[j]=Math.min(bounds[j],v);bounds[j+3]=Math.max(bounds[j+3],v)}}
   if(!bounds.every(Number.isFinite))bounds.fill(0);
-  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds});
+  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,levels,refinedLevels,bounds,vertex,provenance,vertexCount:mesh.positions.length/3,region:mesh.region});
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
  function depthTarget(w,h,key='diagnostic'){
   const target=targets.get(key);
@@ -345,9 +369,9 @@ export function createMeshRenderer(canvas){
   if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteTexture(tex);gl.deleteRenderbuffer(depth);throw Error('投影／診断バッファの初期化失敗')}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);const result={fb,tex,depth,w,h};targets.set(key,result);return result;
  }
- function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true},diagnostic=false,destination=null){
+ function drawPerspective({az,pitch,fov,eye,mode='detail',style='distance',meshStep='1',seaMode='analytic',solarFrame=null,castShadows=false,filterShadow=true,reliefLighting=true,coolPalette=false,shadowStrength=.65,cull=true,inspectLayer='all',inspectStyle='normal'},diagnostic=false,destination=null){
   const w=destination?.w??canvas.width,h=destination?.h??canvas.height,a=az*DEG,p=pitch*DEG,c=Math.cos(p),s=Math.sin(p),f=1/Math.tan(fov*DEG/2);
-  const solar=!!solarFrame&&!diagnostic,shadows=solar&&castShadows;
+  const solar=!!solarFrame&&!diagnostic&&inspectStyle==='normal',shadows=solar&&castShadows;
   if(shadows)prepareShadows(solarFrame,mode);
   const day=solar?Math.max(0,Math.min(1,(solarFrame.geo+8)/16)):1,brightness=solar?.35+.65*day*day*(3-2*day):1;
   gl.bindFramebuffer(gl.FRAMEBUFFER,destination?.fb??(diagnostic?depthTarget(w,h).fb:null));
@@ -355,7 +379,7 @@ export function createMeshRenderer(canvas){
   gl.viewport(0,0,w,h);if(diagnostic)gl.clearColor(0,0,0,0);else gl.clearColor(.49,.64,.74,1);gl.clearDepth(1);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.CULL_FACE);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(solar)drawSky(solarFrame,a,c,s,f,w,h);
   if(seaMode==='analytic'||seaMode==='continuous')drawSea(eye,a,c,s,f,w,h,style,diagnostic,false,brightness);
-  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
+  gl.useProgram(program);gl.uniform1i(locations.diagnostic,diagnostic?1:0);gl.uniform1i(locations.inspectStyle,diagnostic?0:({sources:1,flags:2,slope:3,wire:1}[inspectStyle]??0));gl.uniform1i(locations.wirePass,0);gl.uniform1i(locations.hideWater,seaMode==='off'?1:0);gl.uniform1i(locations.landscape,style==='distance'&&!solar&&inspectStyle==='normal'?0:1);gl.uniform1i(locations.solar,solar?1:0);gl.uniform1i(locations.shadows,shadows?1:0);gl.uniform1i(locations.reliefLighting,reliefLighting?1:0);gl.uniform1i(locations.coolPalette,coolPalette?1:0);gl.uniform1f(locations.shadowStrength,Math.max(0,Math.min(1,shadowStrength)));
   if(solar){gl.uniform3fv(locations.sunDir,solarFrame.sun);gl.uniform3fv(locations.lightRight,solarFrame.right);gl.uniform3fv(locations.lightUp,solarFrame.up)}
   // Active samplers must never reference the diagnostic framebuffer attachment,
   // even when their conditional shader branch is disabled.
@@ -366,11 +390,16 @@ export function createMeshRenderer(canvas){
   gl.uniform3f(locations.forward,Math.sin(a)*c,Math.cos(a)*c,s);
   gl.uniform2f(locations.scale,f,f*w/h);
   const planes=cull?cameraPlanes(az,pitch,fov,w/h,eye):null;
-  let triangles=0,culled=0;
+  let triangles=0,culled=0;const visible=[];
   for(const m of meshes.values()){
-   if(mode==='near'&&m.layer!=='near'||mode==='base'&&m.layer==='detail')continue;
-   const refined=mode==='detail'&&m.refined,level=(refined?m.refinedLevels:m.levels)[meshStep],count=level?.count??(refined?m.refinedCount:m.count);
-   if(!count)continue;if(planes&&outsideFrustum(m.bounds,planes)){culled+=count/3;continue}gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,level?.index??(refined?m.refined:m.index));gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);triangles+=count/3;
+   const q=selectMesh(m,{mode,meshStep,inspectLayer});if(!q?.count)continue;
+   if(planes&&outsideFrustum(m.bounds,planes)){culled+=q.count/3;continue}
+   gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
+  }
+  if(!diagnostic&&inspectStyle==='wire'){
+   gl.depthMask(false);gl.depthFunc(gl.LEQUAL);gl.uniform1i(locations.wirePass,1);
+   try{for(const [m,q] of visible){const wire=wireFor(q);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,wire.buffer);gl.drawElements(gl.LINES,wire.count,gl.UNSIGNED_INT,0);if(wire.transient)gl.deleteBuffer(wire.buffer)}}
+   finally{gl.uniform1i(locations.wirePass,0);gl.depthMask(true);gl.depthFunc(gl.LESS)}
   }
   // The continuous preview never overwrites any terrain, even terrain
   // geometrically behind an inferred sea hit. Do not fabricate diagnostic depth.
@@ -390,8 +419,8 @@ export function createMeshRenderer(canvas){
   try{
    gl.useProgram(panoramaProgram);gl.bindVertexArray(seaVAO);
    gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,src.tex);
-   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,diagnostic?gl.NEAREST:gl.LINEAR);
-   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,diagnostic?gl.NEAREST:gl.LINEAR);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,diagnostic||(view.inspectStyle&&view.inspectStyle!=='normal')?gl.NEAREST:gl.LINEAR);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,diagnostic||(view.inspectStyle&&view.inspectStyle!=='normal')?gl.NEAREST:gl.LINEAR);
    gl.uniform1i(panoramaL.source,4);gl.uniform1i(panoramaL.diagnostic,diagnostic?1:0);
    gl.uniform3f(panoramaL.angles,source.half,source.center,source.halfY);
    gl.uniform1f(panoramaL.sourcePitch,source.pitch*DEG);
@@ -406,5 +435,17 @@ export function createMeshRenderer(canvas){
   try{draw(view,true);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,rgba);if(gl.getError()!==gl.NO_ERROR)throw Error('稜線診断の読み出し失敗');return {rgba,w,h}}
   finally{gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.enable(gl.DITHER)}
  }
- return {upload,draw,readDepth,setSeaMasks,subjectLight,gl};
+ function inspect(view,x,y){
+  const o=[0,0,view.eye],ray=viewRay(view,x,y,canvas.width/canvas.height);
+  const candidates=[...meshes.entries()].map(([key,m])=>({key,m,q:selectMesh(m,view),entry:rayBox(o,ray,m.bounds)})).filter(v=>v.q?.count&&Number.isFinite(v.entry)).sort((a,b)=>a.entry-b.entry);
+  let hit=null;
+  for(const {key,m,q,entry} of candidates){
+   if(hit&&entry>hit.distance)break;
+   const p=readBuffer(m.vertex,new Float32Array(m.vertexCount*3)),idx=readBuffer(q.index,new Uint32Array(q.count)),codes=readBuffer(m.provenance,new Uint8Array(m.vertexCount));
+   const v=intersectMesh(p,idx,codes,o,ray,hit?.distance??120000,view.seaMode==='off');
+   if(v){const loc=geographic(o.map((z,i)=>z+ray[i]*v.distance));hit={...v,...loc,key,layer:m.layer,z:m.region?.z,vertices:v.vertices.map(geographic)}}
+  }
+  return hit;
+ }
+ return {upload,draw,readDepth,setSeaMasks,subjectLight,inspect,gl};
 }

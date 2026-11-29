@@ -17,7 +17,7 @@ const plans=[['dem1a_png',17,1],['dem5a_png',15,2],['dem5b_png',15,3],['dem5c_pn
 // only if the original nearest sample and all contributing neighbors are
 // known, so coverage and source precedence are unchanged.
 export async function loadGrid(r,fetchTile,progress=()=>{}){
- const n=r.size,N=n*n,heights=new Float32Array(N),sources=new Uint8Array(N);
+ const n=r.size,N=n*n,heights=new Float32Array(N),sources=new Uint8Array(N),flags=new Uint8Array(N);
  heights.fill(NaN);
  const eligible=(i,code)=>code===6?(!Number.isFinite(heights[i])||Math.abs(heights[i])<=.25):!sources[i];
  const mod256=v=>((v%256)+256)%256;
@@ -41,16 +41,16 @@ export async function loadGrid(r,fetchTile,progress=()=>{}){
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
    const i=y*n+x;if(!eligible(i,code))continue;
    const a=xs[x],b=ys[y];
-   if(code===6){const t=tiles.get(key(a.near,b.near)),p=(mod256(b.near)*256+mod256(a.near))*4;if(t&&isMappedWaterPixel(t,p)){heights[i]=0;sources[i]=6}continue}
+   if(code===6){const t=tiles.get(key(a.near,b.near)),p=(mod256(b.near)*256+mod256(a.near))*4;if(t&&isMappedWaterPixel(t,p)){heights[i]=0;sources[i]=6;flags[i]=0}continue}
    let h=sample(a.near,b.near);if(h===null)continue;
    if(interpolate){
     const h00=sample(a.lo,b.lo),h10=sample(a.lo+1,b.lo),h01=sample(a.lo,b.lo+1),h11=sample(a.lo+1,b.lo+1);
-    if(h00!==null&&h10!==null&&h01!==null&&h11!==null)h=(h00*(1-a.f)+h10*a.f)*(1-b.f)+(h01*(1-a.f)+h11*a.f)*b.f;
+    if(h00!==null&&h10!==null&&h01!==null&&h11!==null){h=(h00*(1-a.f)+h10*a.f)*(1-b.f)+(h01*(1-a.f)+h11*a.f)*b.f;flags[i]=8}
    }
    heights[i]=h;sources[i]=code;
   }
  }
- return {heights,sources};
+ return {heights,sources,flags};
 }
 export function triangleIndices(heights,n,include=()=>true){
  const idx=new Uint32Array((n-1)*(n-1)*6);let count=0;
@@ -70,7 +70,7 @@ export function groundAt(r,h,lat,lon){
 }
 // Spherical Earth, consistent radius with FIELD. Local ENU origin at
 // observer sea level. Vertices remain fixed as camera height changes.
-export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true){
+export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true,flags=null){
  const n=r.size,positions=new Float32Array(n*n*3),materials=new Uint8Array(n*n),counts=Array(7).fill(0);
  const lat0=observer.lat*DEG,lon0=observer.lon*DEG,sp=Math.sin(lat0),cp=Math.cos(lat0);
  const longitudes=Array.from({length:n},(_,x)=>{const [,lon]=pixelLatLon(r.x+x,r.y,r.z),d=lon*DEG-lon0;return [Math.sin(d),Math.cos(d)]});
@@ -83,7 +83,8 @@ export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true){
    positions[k]=radius*c*sl;positions[k+1]=radius*(cp*s-sp*c*cl);positions[k+2]=radius*(sp*s+cp*c*cl)-R;
   }
  }
- return {positions,materials,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
+ const provenance=Uint8Array.from(sources,(s,i)=>s|(flags?.[i]??0));
+ return {positions,materials,provenance,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
 }
 export function fixtureGrid(r){
  const heights=new Float32Array(r.size*r.size),sources=new Uint8Array(heights.length).fill(1);
