@@ -3,7 +3,7 @@ import {meshLevels} from './terrain-lab-lod.mjs';
 // A bounded, cartographic repair, not a general ocean fill. Only holes
 // completely surrounded by classified water qualify. Known land, missing
 // tile edges, and components exceeding the size limit are not filled.
-export function enclosedWater(heights,sources,n,maxSpan=64){
+export function enclosedWater(heights,sources,n,maxSpan=64,flags=null){
  const seen=new Uint8Array(n*n),queue=new Int32Array(n*n);let filled=0;
  const candidate=i=>sources[i]!==6&&(!Number.isFinite(heights[i])||Math.abs(heights[i])<=.25);
  for(let i=0;i<queue.length;i++){
@@ -23,7 +23,7 @@ export function enclosedWater(heights,sources,n,maxSpan=64){
    }
   }
   if(ok&&maxX-minX+1<=maxSpan&&maxY-minY+1<=maxSpan){
-   for(let j=0;j<tail;j++){const k=queue[j];heights[k]=0;sources[k]=6}filled+=tail;
+   for(let j=0;j<tail;j++){const k=queue[j];heights[k]=0;sources[k]=6;if(flags)flags[k]=16}filled+=tail;
   }
  }
  return filled;
@@ -53,7 +53,7 @@ export function coarseLookup(patches){
    const p=map.get(px+'/'+py);if(!p)continue;
    const i=(y-py)*p.r.size+x-px;
    if(x<px||y<py||x>=px+p.r.size||y>=py+p.r.size||!Number.isFinite(p.grid.heights[i]))continue;
-   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),material:p.mesh.materials[i]};
+   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
   }
   return null;
  };
@@ -87,10 +87,10 @@ export function stitchMesh(mesh,g,p,lookup,protect){
  // Missing coarse vertices mean the seam cannot be trusted; fall back to
  // the previous experiment rather than cutting out a valid base surface.
  if([...ids.values()].some(i=>i<0))return null;
- const positions=new Float32Array(mesh.positions.length+outer.length*3),materials=new Uint8Array(mesh.materials.length+outer.length);
- positions.set(mesh.positions);materials.set(mesh.materials);
- outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material});
+ const positions=new Float32Array(mesh.positions.length+outer.length*3),materials=new Uint8Array(mesh.materials.length+outer.length),provenance=new Uint8Array(mesh.materials.length+outer.length);
+ positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);
+ outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
  const levels=meshLevels(g.heights,g.sources,n,include,protect);
- return {...mesh,positions,materials,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
+ return {...mesh,positions,materials,provenance,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
 }

@@ -83,4 +83,4 @@ export function coverageForDetail(r,g){
  // Do not replace a coarse patch where high detail has missing samples.
  return g.heights.every(Number.isFinite);
 }
-export function farMesh(r,g,exclude=[]){return buildMesh(r,g.heights,g.sources,OBSERVER,outsideRegions(r,exclude))}
+export function farMesh(r,g,exclude=[]){return buildMesh(r,g.heights,g.sources,OBSERVER,outsideRegions(r,exclude),g.flags)}
