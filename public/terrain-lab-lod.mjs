@@ -15,13 +15,14 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
  for(let y=0;y<cells;y++)for(let x=0;x<cells;x++)allowed[y*cells+x]=include(x,y)?1:0;
  for(let by=0;by<blocks;by++)for(let bx=0;bx<blocks;bx++){
   const x=bx*stride,y=by*stride,water=waterVertex(sources[y*n+x],provenanceFlags?.[y*n+x]);
-  let ok=!protect(x,y,stride);
+  let ok=!protect(x,y,stride),flat=true;
   const h0=heights[y*n+x],dx=(heights[y*n+x+stride]-h0)/stride,dy=(heights[(y+stride)*n+x]-h0)/stride;
   for(let j=0;ok&&j<=stride;j++)for(let i=0;ok&&i<=stride;i++){
    const k=(y+j)*n+x+i;
-   if(!Number.isFinite(heights[k])||Math.abs(heights[k]-(h0+i*dx+j*dy))>LOD_PLANE_TOLERANCE||waterVertex(sources[k],provenanceFlags?.[k])!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
+   if(!Number.isFinite(heights[k])||waterVertex(sources[k],provenanceFlags?.[k])!==water||i<stride&&j<stride&&!allowed[(y+j)*cells+x+i])ok=false;
+   if(Math.abs(heights[k]-(h0+i*dx+j*dy))>LOD_PLANE_TOLERANCE)flat=false;
   }
-  flags[by*blocks+bx]=ok?1:0;
+  flags[by*blocks+bx]=ok?(flat?1:2):0;
  }
  let out=new Uint32Array(Math.min(cells*cells*6,Math.max(1024,blocks*blocks*12))),len=0;
  function add(a,b,c){
@@ -33,6 +34,20 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
  for(let by=0;by<blocks;by++)for(let bx=0;bx<blocks;bx++){
   const x=bx*stride,y=by*stride,s=stride,a=y*n+x,b=a+s,c=a+s*n,d=c+s;
   if(!coarse(bx,by)){
+   // A relief-only rejection can use smaller blocks, with a fully
+   // sampled perimeter matching the adjacent coarse fan or native block.
+   if(flags[by*blocks+bx]===2&&s>4&&s%4===0){
+    const side=s+1,h=new Float32Array(side*side),src=new Uint8Array(side*side);
+    for(let j=0;j<side;j++){
+     h.set(heights.subarray((y+j)*n+x,(y+j)*n+x+side),j*side);
+     src.set(sources.subarray((y+j)*n+x,(y+j)*n+x+side),j*side);
+    }
+    // Parent already guarantees homogeneous water material and inclusion.
+    src.fill(waterVertex(sources[a],provenanceFlags?.[a])?6:1);
+    const idx=simplifiedIndices(h,src,side,4),global=k=>(y+Math.floor(k/side))*n+x+k%side;
+    for(let i=0;i<idx.length;i+=3)add(global(idx[i]),global(idx[i+1]),global(idx[i+2]));
+    continue;
+   }
    for(let j=0;j<s;j++)for(let i=0;i<s;i++)if(allowed[(y+j)*cells+x+i]){
     const k=(y+j)*n+x+i;add(k,k+n,k+1);add(k+1,k+n,k+n+1);
    }
