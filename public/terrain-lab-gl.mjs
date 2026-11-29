@@ -21,7 +21,7 @@ void main(){
  int code=int(provenance+.5),src=code&7;
  sourceColor=src==1?vec3(.25,.85,.36):src>=2&&src<=4?vec3(1.,.65,.15):src==5?vec3(.7,.48,1.):src==6?vec3(.13,.65,.95):vec3(.55);
  seamWeight=(code&32)!=0?1.:0.;
- flagColor=(code&16)!=0?vec3(.1,.95,.9):(code&8)!=0?vec3(1.,.65,.15):vec3(.5,.53,.56);
+ flagColor=(code&64)!=0?vec3(.95,.9,.18):(code&16)!=0?vec3(.1,.95,.9):(code&8)!=0?vec3(1.,.65,.15):vec3(.5,.53,.56);
 }`;
 const fs=`#version 300 es
 precision highp float;

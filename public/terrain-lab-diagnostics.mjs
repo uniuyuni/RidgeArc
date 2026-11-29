@@ -1,6 +1,6 @@
 import {DEG,R,panoramaY} from './core.mjs';
 import {OBSERVER} from './terrain-lab-mesh.mjs';
-export function sourceLabel(code){return (['不明','DEM1A','DEM5A','DEM5B','DEM5C','DEM10系','水域'][code&7])+(code&8?' / 双線形補間':'')+(code&16?' / 水面穴補修':'')+(code&32?' / 接続外周頂点':'')}
+export function sourceLabel(code){return (['不明','DEM1A','DEM5A','DEM5B','DEM5C','DEM10系','水域'][code&7])+(code&8?' / 双線形補間':'')+(code&16?' / 水面穴補修':'')+(code&32?' / 接続外周頂点':'')+(code&64?' / 異解像度境界調整（表示推定）':'')}
 export function selectMesh(m,v){
  if(v.mode==='near'&&m.layer!=='near'||v.mode==='base'&&m.layer==='detail'||v.inspectLayer&&v.inspectLayer!=='all'&&v.inspectLayer!==m.layer)return null;
  const refined=v.mode!=='base'&&v.mode!=='near'&&m.refined,level=(refined?m.refinedLevels:m.levels)[v.meshStep??'1'];
