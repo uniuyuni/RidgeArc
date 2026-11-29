@@ -1,6 +1,11 @@
 import {surfacePoint} from './terrain-lab-light.mjs';
 export const SEARCH_RADIUS=1800;
-export function bridgeQuery(o){return '[out:json][timeout:20];way(around:'+SEARCH_RADIUS+','+o.lat.toFixed(6)+','+o.lon.toFixed(6)+')["railway"="rail"]["bridge"]["bridge"!="no"];out geom;'}
+export function bridgeQuery(o){
+ const dy=SEARCH_RADIUS/6371000*180/Math.PI,dx=dy/Math.cos(o.lat*Math.PI/180);
+ const box=[o.lat-dy,o.lon-dx,o.lat+dy,o.lon+dx].map(x=>x.toFixed(6)).join(',');
+ return '[out:json][timeout:12];way('+box+')["railway"="rail"]["bridge"]["bridge"!="no"];out geom;';
+}
+export const BRIDGE_ENDPOINTS=['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter'];
 export function bridgeWays(json,o){
  if(!Array.isArray(json?.elements)||json.remark)throw Error('橋梁データが不完全です');
  const out=[];
@@ -43,9 +48,20 @@ export function bridgeMesh(way,heights,observer){
  const k=(xy.length-1)*4;indices.push(0,2,1,1,2,3,k,k+1,k+2,k+1,k+3,k+2);
  return {positions:new Float32Array(positions),materials:new Uint8Array(positions.length/3),indices:new Uint32Array(indices),length,width,widthEstimated:way.width===null,ids:way.ids,name:way.name,heights:Array.from(heights),estimated:true};
 }
-export async function loadBridgeWays(observer,fetcher=fetch){
- const url='https://overpass-api.de/api/interpreter?data='+encodeURIComponent(bridgeQuery(observer));
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
- try{const response=await fetcher(url,{signal:controller.signal});if(!response.ok)throw Error('OSM HTTP '+response.status);return bridgeWays(await response.json(),observer)}
- finally{clearTimeout(timer)}
+// Explicit, bounded sequential failover; no concurrent requests or indefinite retry.
+export async function loadBridgeWays(observer,fetcher=fetch,{onProgress=()=>{},timeout=18000,endpoints=BRIDGE_ENDPOINTS}={}){
+ const query=encodeURIComponent(bridgeQuery(observer)),errors=[];
+ for(const [i,endpoint] of endpoints.entries()){
+  const host=new URL(endpoint).hostname;onProgress({host,attempt:i+1,total:endpoints.length});
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
+  try{
+   const response=await fetcher(endpoint+'?data='+query,{signal:controller.signal});
+   if(!response.ok)throw Error('HTTP '+response.status);
+   const ways=bridgeWays(await response.json(),observer);
+   onProgress({host,success:true,count:ways.length});
+   return ways;
+  }catch(e){errors.push(host+'：'+(controller.signal.aborted?'通信タイムアウト（'+timeout/1000+'秒）':String(e.message||e)))}
+  finally{clearTimeout(timer)}
+ }
+ throw Error(errors.join(' ／ '));
 }

@@ -11,8 +11,19 @@ test('map geometry is required; connected split ways merge, nonbridges rejected'
  assert.equal(bridgeMesh(q[0],[18,NaN],o),null);assert.equal(selectMesh({layer:'preview'},{mode:'detail'}),null);
 });
 test('bounded request and explicit failures',async()=>{
- assert.match(bridgeQuery(o),/around:1800,36.701500,137.272472/);
+ assert.match(bridgeQuery(o),/\[timeout:12\];way\(36\.685[0-9]+,137\.252[0-9]+,36\.717[0-9]+,137\.292[0-9]+\)/);
  assert.deepEqual(await loadBridgeWays(o,async()=>({ok:true,json:async()=>({elements:[]})})),[]);
  await assert.rejects(loadBridgeWays(o,async()=>({ok:false,status:429})),/429/);
  assert.throws(()=>bridgeWays({remark:'timeout',elements:[]},o),/不完全/);
+});
+
+test('first endpoint timeout or rate limit fails over, but a successful empty response does not retry',async()=>{
+ const calls=[],events=[];
+ const result=await loadBridgeWays(o,async(url,{signal})=>{
+  calls.push(url);if(calls.length===1)return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+  return {ok:true,json:async()=>({elements:[way(1,[1,2],[p(.001),p(.002)])]})};
+ },{timeout:5,onProgress:e=>events.push(e)});
+ assert.equal(calls.length,2);assert.match(calls[0],/private\.coffee/);assert.match(calls[1],/overpass-api\.de/);assert.equal(result.length,1);assert.equal(events.at(-1).success,true);
+ let n=0;await loadBridgeWays(o,async()=>{n++;return {ok:true,json:async()=>({elements:[]})}});assert.equal(n,1);
+ n=0;await loadBridgeWays(o,async()=>++n===1?{ok:false,status:429}:{ok:true,json:async()=>({elements:[]})});assert.equal(n,2);
 });

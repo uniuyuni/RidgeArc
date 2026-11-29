@@ -72,3 +72,8 @@ import {markMappedWater} from '../public/terrain-lab-water.mjs';
  const profile=[];for(let d=0;d<=1500;d+=20){const [lat,lon]=destination(observer.lat,observer.lon,90,d),p=tilePixel(lat,lon,17),a=await tile('pale',p.key);if(a&&a[p.i]===190&&a[p.i+1]===210&&a[p.i+2]===255&&a[p.i+3]===255)profile.push({d,h:await sample(lat,lon,17,'dem1a_png')??await sample(lat,lon,15,'dem5a_png')??await sample(lat,lon,14)});}
  console.log('INLAND WATER east profile',JSON.stringify(profile));
 }
+
+// Optional real external endpoint probe. Public service outages are reported,
+// not misclassified as a regression of the terrain pipeline.
+import {loadBridgeWays} from '../public/terrain-lab-bridge.mjs';
+try{const ways=await loadBridgeWays({lat:36.7015,lon:137.272472},fetch,{timeout:18000,onProgress:p=>console.log('BRIDGE provider',JSON.stringify(p))});console.log('BRIDGE live reference',JSON.stringify(ways.map(w=>({ids:w.ids,name:w.name,points:w.points,width:w.width}))))}catch(e){console.log('BRIDGE live unavailable',e.message)}
