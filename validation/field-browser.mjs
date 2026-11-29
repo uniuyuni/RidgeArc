@@ -45,10 +45,11 @@ try{
   await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000});
   assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
   assert.deepEqual(await meshPage.evaluate(()=>window.__fieldMeshRequest.subject),{lat:36.81457,lon:137.04533});
+  assert.equal(await meshPage.evaluate(()=>window.__fieldMeshRequest.bearing),null);assert.equal(await meshPage.evaluate(()=>window.__fieldMeshRequest.allAround),false);
   assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-near-step'),'1');
   assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-style'),'landscape');
   assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-lighting'),'solar');
-  const compare=new URL(await meshPage.locator('#meshCompare').evaluate(a=>a.href));assert.equal(compare.searchParams.get('subjectLat'),'36.81457');assert.equal(compare.searchParams.get('minute'),'423');assert.equal(compare.searchParams.get('meshStep'),'1');
+  const compare=new URL(await meshPage.locator('#meshCompare').evaluate(a=>a.href));assert.equal(compare.searchParams.get('subjectLat'),'36.81457');assert.equal(compare.searchParams.get('minute'),'423');assert.equal(compare.searchParams.get('meshStep'),'1');assert.equal(compare.searchParams.get('legacyCoast'),'1');
   assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-sea-mode'),'continuous');
   await meshPage.locator('#meshControls select').nth(0).selectOption('analytic');
   assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-sea-mode'),'analytic');

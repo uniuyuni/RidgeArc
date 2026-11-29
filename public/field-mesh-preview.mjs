@@ -1,7 +1,7 @@
 import {createMeshRenderer} from './terrain-lab-gl.mjs';
 import {panoramaSource} from './terrain-lab-panorama.mjs';
 import {region,OBSERVER} from './terrain-lab-mesh.mjs';
-import {terrainSceneView,terrainComparisonParams} from './terrain-scene-config.mjs';
+import {terrainSceneView,terrainComparisonParams,fieldMeshAcquisition} from './terrain-scene-config.mjs';
 export function fieldMeshWaterMode(observer,requested='auto'){
  if(['analytic','continuous','mesh','off'].includes(requested))return requested;
  return Math.abs(observer.lat-OBSERVER.lat)<1e-6&&Math.abs(observer.lon-OBSERVER.lon)<1e-6?'continuous':'analytic';
@@ -10,19 +10,19 @@ export function fieldMeshWaterMode(observer,requested='auto'){
 // This adapter shares Terrain Lab's mesh worker and renderer, never replaces
 // the search profile with a display-dependent mesh.
 export function createFieldMeshPreview(notify=()=>{}){
- let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null;
+ let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null;
  function close(){
   epoch++;worker?.terminate();worker=null;
   renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
   renderer=null;surface=null;ready=false;done=false;ground=null;water=false;
  }
- function sync(observer,bearing,enabled,canStart=true,subject=null){
+ function sync(observer,bearing,enabled,canStart=true,subject=null,coverage='auto'){
   const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
-  const near=region(1025,false,observer,target);
+  const near=region(1025,false,observer,target),plan=fieldMeshAcquisition(observer,bearing,coverage);
   // Distant subject changes that do not change the near footprint reuse it.
-  const next=enabled?[observer.lat,observer.lon,near.x,near.y].join('/'): '';
+  const next=enabled?[observer.lat,observer.lon,near.x,near.y,plan.legacyCoast].join('/'): '';
   if(next===key)return;
-  close();key='';if(!enabled||!canStart)return;key=next;location={...observer};targetPoint=target;acquisitionBearing=bearing;
+  close();key='';if(!enabled||!canStart)return;key=next;location={...observer};targetPoint=target;acquisitionBearing=bearing;acquisition=plan;lastMainView=null;
   const token=epoch;message='3D 地形取得中';
   try{
    surface=document.createElement('canvas');
@@ -42,7 +42,7 @@ export function createFieldMeshPreview(notify=()=>{}){
      notify();
     }catch(e){fail(e)}
    };
-   worker.postMessage({observer,subject:target,bearing,allAround:true,preserveRelief:false});
+   worker.postMessage({observer,subject:target,bearing:plan.bearing,allAround:plan.allAround,preserveRelief:false});
   }catch(e){close();message='3D 失敗：'+e.message;notify()}
  }
  function paint(ctx,w,h,view,profile,options={}){
@@ -54,10 +54,13 @@ export function createFieldMeshPreview(notify=()=>{}){
    const seaMode=fieldMeshWaterMode(location,options.seaMode),inspectStyle=options.inspectStyle??'normal';
    const d=Math.min(globalThis.devicePixelRatio||1,1.5),width=Math.max(1,Math.round(w*d)),height=Math.max(1,Math.round(h*d));
    if(surface.width!==width)surface.width=width;if(surface.height!==height)surface.height=height;
-   lastOptions={date:options.date,minute:options.minute,lighting:options.lighting,style:options.style,meshStep:options.meshStep,seaMode,waterTexture:water&&options.waterTexture!==false,inspectStyle,ready:done,aspect:w/h};
-   renderer.draw(terrainSceneView({az:view.az,pitch:view.pitch,fov:view.fov,height:view.height},location,ground,lastOptions));
-   ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep=lastOptions.meshStep;ctx.canvas.dataset.meshStyle=lastOptions.style;ctx.canvas.dataset.meshLighting=lastOptions.lighting;ctx.canvas.dataset.meshEye=String(ground+view.height);ctx.canvas.dataset.meshSeaMode=seaMode;ctx.canvas.dataset.meshInspectStyle=inspectStyle;ctx.canvas.dataset.meshGroundDelta=(ground-profile.ground).toFixed(2);return true;
+   const settings={legacyCoast:acquisition.legacyCoast,date:options.date,minute:options.minute,lighting:options.lighting,style:options.style,meshStep:options.meshStep,seaMode,waterTexture:water&&options.waterTexture!==false,inspectStyle,ready:done,aspect:w/h};
+   const renderView=terrainSceneView({az:view.az,pitch:view.pitch,fov:view.fov,height:view.height},location,ground,settings);
+   renderer.draw(renderView);
+   if(ctx.canvas.id==='ridge'){lastOptions=settings;lastMainView=renderView}
+   ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep=settings.meshStep;ctx.canvas.dataset.meshStyle=settings.style;ctx.canvas.dataset.meshLighting=settings.lighting;ctx.canvas.dataset.meshEye=String(ground+view.height);ctx.canvas.dataset.meshSeaMode=seaMode;ctx.canvas.dataset.meshInspectStyle=inspectStyle;ctx.canvas.dataset.meshCoverage=acquisition.legacyCoast?'legacyCoast':'allAround';ctx.canvas.dataset.meshGroundDelta=(ground-profile.ground).toFixed(2);return true;
   }catch(e){message='3D 描画失敗：'+e.message;return false}
  }
- return {sync,paint,close,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done,comparison:view=>location&&lastOptions?'/terrain-lab/?'+terrainComparisonParams(location,targetPoint,acquisitionBearing,view,lastOptions):null,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
+ function inspect(x,y){if(!renderer||!lastMainView)return null;const width=surface.width,height=surface.height;try{surface.width=Math.max(1,Math.round(height*lastOptions.aspect));return renderer.inspect(lastMainView,x,y)}finally{if(surface.width!==width)surface.width=width}}
+ return {sync,paint,close,inspect,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done,comparison:view=>location&&lastOptions?'/terrain-lab/?'+terrainComparisonParams(location,targetPoint,acquisitionBearing,view,lastOptions):null,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
 }
