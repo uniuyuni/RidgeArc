@@ -14,6 +14,7 @@ function send(mesh,layer,key,extra={}){
 self.onmessage=async({data})=>{
  try{
   const observer=data.observer??OBSERVER,subject=data.subject===undefined?SUBJECT:data.subject,bearing=data.bearing??null;
+  const mappedWaterEnabled=bearing!==null||!!data.allAround;
   const t=performance.now(),r=region(data.fixture?257:1025,data.fixture,observer,subject);
   const g=data.fixture?fixtureGrid(r,observer):await loadGrid(r,getTile,(source,done,total)=>postMessage({type:'progress',source,done,total}));
   g.flags??=new Uint8Array(g.sources.length);
@@ -24,7 +25,7 @@ self.onmessage=async({data})=>{
   g.heights=boundary.heights;
   const boundaryStats={adjusted:boundary.adjusted,maxChange:boundary.maxChange,enabled:!data.rawBoundary&&!data.fixture};
   // Preserve the accepted coastal experiment; enable the new material layer at custom sites.
-  const mappedWater=data.fixture||bearing===null?null:await markMappedWater(r,g,getTile,17);
+  const mappedWater=data.fixture||!mappedWaterEnabled?null:await markMappedWater(r,g,getTile,17);
   const [ox,oy]=pixelXY(observer.lat,observer.lon,r.z),protect=(x,y,s)=>x<=ox-r.x+20&&x+s>=ox-r.x-20&&y<=oy-r.y+20&&y+s>=oy-r.y-20;
   const subjectHeight=subject?groundAt(r,originalHeights,subject.lat,subject.lon):null,subjectPoint=subjectHeight===null?null:surfacePoint(subject.lat,subject.lon,subjectHeight,observer);
   const ground=groundAt(r,originalHeights,observer.lat,observer.lon);
@@ -37,7 +38,7 @@ self.onmessage=async({data})=>{
   postMessage({type:'seaMasks',fine:fineMask,coarse:coarseMask,coverage:[waterMaskCoverage(fineMask),waterMaskCoverage(coarseMask)]},[fineMask.data.buffer,coarseMask.data.buffer]);
   // A bounded, independent texture for positive-elevation inland water.
   // Keep the previous vertex material as explicit fallback and A/B.
-  if(bearing!==null||data.allAround){
+  if(mappedWaterEnabled){
    try{
     const mask=await loadSeaMask(MATERIAL_WATER_Z,MATERIAL_WATER_TILES,getTile,observer,{repair:false,onProgress:(done,total)=>postMessage({type:'progress',source:'地表水域テクスチャ z'+MATERIAL_WATER_Z,done,total})});
     postMessage({type:'materialWaterMask',mask,coverage:waterMaskCoverage(mask),z:MATERIAL_WATER_Z},[mask.data.buffer]);
@@ -48,7 +49,7 @@ self.onmessage=async({data})=>{
   for(let i=0;i<regions.length;i++){
    const q=regions[i],grid=await classifyNativeWater(q,await loadNative(q,getTile),getTile);
    grid.flags=new Uint8Array(grid.sources.length);waterRepair+=enclosedWater(grid.heights,grid.sources,q.size,32,grid.flags);
-   if(bearing!==null)await markMappedWater(q,grid,getTile,q.z);
+   if(mappedWaterEnabled)await markMappedWater(q,grid,getTile,q.z);
    let validCount=0;for(const height of grid.heights)if(Number.isFinite(height))validCount++;
    totalSamples+=grid.heights.length;missingSamples+=grid.heights.length-validCount;
    if(validCount){
@@ -59,7 +60,7 @@ self.onmessage=async({data})=>{
   const detail=ridgeCandidates(patches,(ground??0)+1.6,allAround?(bearing??113.4):bearing),fine=[];
   for(let i=0;i<detail.length;i++){
    const q=detail[i],grid=await loadNative(q,getTile);
-   if(coverageForDetail(q,grid)){if(bearing!==null)await markMappedWater(q,grid,getTile,q.z);fine.push({r:q,grid})}
+   if(coverageForDetail(q,grid)){if(mappedWaterEnabled)await markMappedWater(q,grid,getTile,q.z);fine.push({r:q,grid})}
    postMessage({type:'progress',source:'稜線詳細DEM z14',done:i+1,total:detail.length});
   }
   // Build all replacement seams before transferring any coarse vertices.
@@ -84,7 +85,7 @@ self.onmessage=async({data})=>{
     mediumTried++;
     const grid=await loadNative(q,getTile);
     if(coverageForDetail(q,grid)){
-     if(bearing!==null)await markMappedWater(q,grid,getTile,q.z);
+     if(mappedWaterEnabled)await markMappedWater(q,grid,getTile,q.z);
      const m=stitchMesh(farMesh(q,grid,[],observer),grid,p,lookup);
      if(m){medium.push({r:q,grid,p,m});detailPlans.push(p)}
     }
