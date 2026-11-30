@@ -39,10 +39,10 @@ export async function searchSubjectLocations(req,options={}){
  let sampled=0,missing=0,completed=0;const candidates=[],batch=[];
  async function flush(){if(!batch.length)return;const raw=batch.splice(0);check(ctx);ctx.onProgress('撮影候補の標高取得 · 日時 '+completed+'/'+total+' · '+(sampled+raw.length)+'点');
  const heights=await ctx.sample(raw.map(p=>endpoint(p.lat,p.lon)));sampled+=raw.length;
- for(let i=0;i<raw.length;i++){if(!isNum(heights[i])){missing++;continue}const p=raw[i],observer={lat:p.lat,lon:p.lon,height:heights[i]+req.eyeHeight},align=evaluateAlignment(observer,target,p.date,p.minute,{tolerance:req.tolerance??.27,verticalOffset:req.verticalOffset??0,horizontalOffset:req.horizontalOffset??0});if(align.matched)candidates.push({...p,observer,target,align})}}
+ for(let i=0;i<raw.length;i++){if(!isNum(heights[i])){missing++;continue}const p=raw[i],observer={lat:p.lat,lon:p.lon,height:heights[i]+req.eyeHeight},align=evaluateAlignment(observer,target,p.date,p.minute,{tolerance:req.tolerance??.27,verticalOffset:req.verticalOffset??0,horizontalOffset:req.horizontalOffset??0,centerOnly:!!req.centerOnly});if(align.matched)candidates.push({...p,observer,target,align})}}
  for(const date of dates)for(const minute of times){check(ctx);completed++;
  // Candidate generation is inexpensive; only request elevations inside the selected circle.
- for(const p of reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0})){if(!withinSearchArea(p,req.center,req.areaRadiusM))continue;batch.push({...p,date,minute});if(batch.length>=LIMIT)await flush()}
+ for(const p of reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0,...(req.centerOnly?{offsets:[-.1,0,.1]}:{})})){if(!withinSearchArea(p,req.center,req.areaRadiusM))continue;batch.push({...p,date,minute});if(batch.length>=LIMIT)await flush()}
  if(completed%128===0){ctx.onProgress('日時探索 '+completed+'/'+total+' · '+sampled+'点');await new Promise(r=>setTimeout(r,0))}
  }
  await flush();

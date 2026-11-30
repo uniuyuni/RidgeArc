@@ -34,6 +34,7 @@ self.onmessage=async({data})=>{
   let nearMissing=g.heights.reduce((n,h)=>n+(!Number.isFinite(h)?1:0),0);
   const tileStatus=()=>({nearMissing,tileFailures:failedTiles.size,tileFailureExamples:[...failedTiles].slice(0,3)});
   const near=buildMesh(r,g.heights,g.sources,observer,undefined,g.flags,g.sampleInfo);near.ground=ground;near.levels=meshLevels(g.heights,g.sources,r.size,undefined,protect,g.flags,lodOptions);
+  if(data.movable)postMessage({type:'cameraGround',region:r,heights:originalHeights});
   send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,subjectSource,boundaryStats,mappedWater});
   if(data.fixture||data.nearOnly){postMessage({type:'done',...tileStatus()});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});

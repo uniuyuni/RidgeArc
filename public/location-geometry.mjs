@@ -50,10 +50,10 @@ export function reverseCandidates(subject,date,minute,{minM=100,maxM=10000,radia
  }
  return points;
 }
-export function evaluateAlignment(observer,subject,date,minute,{tolerance=.27,verticalOffset=0,horizontalOffset=0}={}){
+export function evaluateAlignment(observer,subject,date,minute,{tolerance=.27,verticalOffset=0,horizontalOffset=0,centerOnly=false}={}){
  const target=targetDirection(observer,subject),sun=sunPosition(date,minute,observer.lat,observer.lon);
  const separation=angularSeparation({...target,az:wrap(target.az+horizontalOffset),alt:target.alt+verticalOffset},sun);
- return {target,sun,separation,matched:separation<=tolerance+sun.radius};
+ return {target,sun,separation,matched:separation<=tolerance+(centerOnly?0:sun.radius)};
 }
 // G4: assess a sampled horizon against the geometric sea-level dip. Any
 // known foreground obstruction is decisive; absent data is never "clear".
