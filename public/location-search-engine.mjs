@@ -13,8 +13,8 @@ function requireRequest(req){
 }
 function check(ctx){if(!ctx.isCurrent())throw Error('探索を中断しました')}
 function session(options){
- const sample=options.sample??sampleElevationBatch,isCurrent=options.isCurrent??(()=>true),onProgress=options.onProgress??(()=>{});
- return {isCurrent,onProgress,async sample(points,strictNear=true){check(this);const values=await sample(points,{isCurrent,onProgress,strictNear});check(this);if(!values)throw Error('探索を中断しました');return values}};
+ const sample=options.sample??sampleElevationBatch,isCurrent=options.isCurrent??(()=>true),onProgress=options.onProgress??(()=>{}),onPartial=options.onPartial??(()=>{});
+ return {isCurrent,onProgress,onPartial,async sample(points,strictNear=true){check(this);const values=await sample(points,{isCurrent,onProgress,strictNear});check(this);if(!values)throw Error('探索を中断しました');return values}};
 }
 function lineSampleDistances(d){
  const values=[];let x=0;
@@ -36,18 +36,22 @@ export async function searchSubjectLocations(req,options={}){
  const height=await ctx.sample([endpoint(req.subject.lat,req.subject.lon)]);
  if(!isNum(height[0]))return {kind:'G5',status:'unknown',reason:'被写体標高未取得',sampled:0,results:[],missing:1};
  const target={...req.subject,height:height[0]+req.subjectHeight};
- let sampled=0,missing=0,completed=0;const candidates=[],batch=[];
+ let sampled=0,missing=0,completed=0;const candidates=[],batch=[],results=[];const progressive=!!req.progressive;
+ async function verifyPending(list){for(let i=0;i<list.length;i+=8){check(ctx);const verified=await verifySubjectBatch(list.slice(i,i+8),target,ctx);results.push(...verified);ctx.onPartial({kind:'G5',stage:'verified',results:verified,sampled,matched:candidates.length,checked:results.length});await new Promise(r=>setTimeout(r,0))}}
  async function flush(){if(!batch.length)return;const raw=batch.splice(0);check(ctx);ctx.onProgress('撮影候補の標高取得 · 日時 '+completed+'/'+total+' · '+(sampled+raw.length)+'点');
- const heights=await ctx.sample(raw.map(p=>endpoint(p.lat,p.lon)));sampled+=raw.length;
- for(let i=0;i<raw.length;i++){if(!isNum(heights[i])){missing++;continue}const p=raw[i],observer={lat:p.lat,lon:p.lon,height:heights[i]+req.eyeHeight},align=evaluateAlignment(observer,target,p.date,p.minute,{tolerance:req.tolerance??.27,verticalOffset:req.verticalOffset??0,horizontalOffset:req.horizontalOffset??0,centerOnly:!!req.centerOnly});if(align.matched)candidates.push({...p,observer,target,align})}}
+ const heights=await ctx.sample(raw.map(p=>endpoint(p.lat,p.lon)));sampled+=raw.length;const before=candidates.length;
+ for(let i=0;i<raw.length;i++){if(!isNum(heights[i])){missing++;continue}const p=raw[i],observer={lat:p.lat,lon:p.lon,height:heights[i]+req.eyeHeight},align=evaluateAlignment(observer,target,p.date,p.minute,{tolerance:req.tolerance??.27,verticalOffset:req.verticalOffset??0,horizontalOffset:req.horizontalOffset??0,centerOnly:!!req.centerOnly});if(align.matched)candidates.push({...p,observer,target,align})}if(progressive){const found=candidates.slice(before);if(found.length){ctx.onPartial({kind:'G5',stage:'geometry',results:found.map(p=>({...p,status:'geometry-pending'})),sampled,matched:candidates.length,checked:results.length});await verifyPending(found)}}}
  for(const date of dates)for(const minute of times){check(ctx);completed++;
  // Candidate generation is inexpensive; only request elevations inside the selected circle.
- for(const p of reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0,...(req.centerOnly?{offsets:[-.1,0,.1]}:{})})){if(!withinSearchArea(p,req.center,req.areaRadiusM))continue;batch.push({...p,date,minute});if(batch.length>=LIMIT)await flush()}
+ for(const p of reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0,...(req.centerOnly?{offsets:[-.1,0,.1]}:{})})){if(!withinSearchArea(p,req.center,req.areaRadiusM))continue;batch.push({...p,date,minute});if(batch.length>=(progressive?256:LIMIT))await flush()}
  if(completed%128===0){ctx.onProgress('日時探索 '+completed+'/'+total+' · '+sampled+'点');await new Promise(r=>setTimeout(r,0))}
  }
  await flush();
  candidates.sort((a,b)=>a.align.separation-b.align.separation||a.distance-b.distance);
- const chosen=candidates.slice(0,MAX_VERIFY),points=[],jobs=[];
+ const chosen=progressive?candidates:candidates.slice(0,MAX_VERIFY);if(!progressive)results.push(...await verifySubjectBatch(chosen,target,ctx));
+ return {kind:'G5',status:'sampled',sampled,matched:candidates.length,checked:results.length,limited:results.length<candidates.length,missing,results,policy:{radialStep,minutes:5,days,tolerance:req.tolerance??.27,offsets:req.centerOnly?[-.1,0,.1]:[-1,-.5,0,.5,1]}};
+}
+async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
  for(const c of chosen){
   const ds=lineSampleDistances(c.align.target.distance),start=points.length;
   for(const d of ds)points.push(at(c.observer,c.align.target.az,d,d<100||c.align.target.distance-d<50?'fine':d<2000||c.align.target.distance-d<500?'near':'mid'));
@@ -82,7 +86,7 @@ export async function searchSubjectLocations(req,options={}){
   const interpolate=az=>{const q=clamp(angleDelta(az,sun.az)/span,-1,1),i=q<0?0:1,t=q<0?q+1:q,a=rows[i],b=rows[i+1];return a.angle==null||b.angle==null?null:a.angle+(b.angle-a.angle)*t};
   result.sunVisibility=visibilityEstimate(sun,interpolate,()=>rows.every(r=>r.complete));
  }
- return {kind:'G5',status:'sampled',sampled,matched:candidates.length,checked:chosen.length,limited:candidates.length>chosen.length,missing,results,policy:{radialStep,minutes:5,days,tolerance:req.tolerance??.27,offsets:[-1,-.5,0,.5,1]}};
+ return results;
 }
 function lastContact(date,p,eye){
  const dip=-Math.acos(R/(R+Math.max(0,eye)))/DEG;
@@ -100,8 +104,9 @@ export async function searchHorizonLocations(req,options={}){
  const raw=[];
  for(let n=-Math.floor(radius/step)*step;n<=radius+1e-8;n+=step)for(let e=-Math.floor(radius/step)*step;e<=radius+1e-8;e+=step){const d=Math.hypot(n,e);if(d>radius)continue;const [lat,lon]=destination(req.center.lat,req.center.lon,Math.atan2(e,n)/DEG,d);if(validPoint({lat,lon}))raw.push({lat,lon})}
  ctx.onProgress('候補の標高取得 '+raw.length+'点');
- const ground=await ctx.sample(raw.map(p=>endpoint(p.lat,p.lon))),points=[],jobs=[],results=[];
- for(let i=0;i<raw.length;i++){
+ const ground=await ctx.sample(raw.map(p=>endpoint(p.lat,p.lon))),results=[];
+ const batchSize=req.progressive?4:Math.max(1,raw.length);for(let startIndex=0;startIndex<raw.length;startIndex+=batchSize){check(ctx);const points=[],jobs=[],beforeCount=results.length;
+ for(let i=startIndex;i<Math.min(raw.length,startIndex+batchSize);i++){
   const p=raw[i],eye=ground[i]+req.eyeHeight;
   if(!isNum(eye)){results.push({...p,status:'unknown',reason:'地表標高未取得'});continue}
   const contact=lastContact(req.date,p,eye);
@@ -133,7 +138,8 @@ export async function searchHorizonLocations(req,options={}){
    // horizon. Earlier, reject known total-disk obstruction.
    if(ray.before===.05?angle>contact.dip+.05:angle>ray.sun.alt+ray.sun.radius)blocked=true;
   }
-  results.push({...p,eye,az:sunPosition(req.date,contact.minute,p.lat,p.lon).az,minute:contact.minute,dip:contact.dip,horizon:Number.isFinite(max)?max:null,missing,status:blocked?'blocked':missing||!Number.isFinite(max)?'unknown':'sample-clear'});
+  results.push({...p,date:req.date,eye,az:sunPosition(req.date,contact.minute,p.lat,p.lon).az,minute:contact.minute,dip:contact.dip,horizon:Number.isFinite(max)?max:null,missing,status:blocked?'blocked':missing||!Number.isFinite(max)?'unknown':'sample-clear'});
  }
+ if(req.progressive){ctx.onPartial({kind:'G4',stage:'verified',results:results.slice(beforeCount),sampled:Math.min(raw.length,startIndex+batchSize),checked:results.length});await new Promise(r=>setTimeout(r,0))}}
  return {kind:'G4',status:'sampled',sampled:raw.length,results,policy:{radius,step,radialSamples:horizonDistances.length,sunsetMinutes:20,azimuthSamples:3}};
 }
