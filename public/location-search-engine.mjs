@@ -29,21 +29,23 @@ function validDateList(date,days){
 export async function searchSubjectLocations(req,options={}){
  requireRequest(req);
  const ctx=session(options),days=req.days??1,minutes=req.windowMinutes??0,minM=req.minM??100,maxM=req.maxM??10000,radialStep=req.radialStep??250;
- if(!isNum(req.horizontalOffset??0)||Math.abs(req.horizontalOffset??0)>30||req.areaRadiusM!==undefined&&(!isNum(req.areaRadiusM)||req.areaRadiusM<100||req.areaRadiusM>30000)||!isNum(req.tolerance??.27)||(req.tolerance??.27)<0||(req.tolerance??.27)>2||!isNum(req.verticalOffset??0)||Math.abs(req.verticalOffset??0)>10||!Number.isInteger(days)||days<1||days>7||!Number.isInteger(minutes)||minutes<0||minutes>30||minM<50||maxM>30000||minM>maxM||radialStep<50)throw Error('探索範囲が上限外です');
+ if(!isNum(req.horizontalOffset??0)||Math.abs(req.horizontalOffset??0)>30||req.areaRadiusM!==undefined&&(!isNum(req.areaRadiusM)||req.areaRadiusM<100||req.areaRadiusM>30000)||!isNum(req.tolerance??.27)||(req.tolerance??.27)<0||(req.tolerance??.27)>2||!isNum(req.verticalOffset??0)||Math.abs(req.verticalOffset??0)>10||!Number.isInteger(days)||days<1||days>366||!Number.isInteger(minutes)||minutes<0||minutes>30||minM<50||maxM>30000||minM>maxM||radialStep<50)throw Error('探索範囲が上限外です');
  if(req.minuteEnd!==undefined&&(!isNum(req.minuteEnd)||req.minuteEnd<req.minute||req.minuteEnd>=1440))throw Error('時刻範囲が不正です');
  const dates=validDateList(req.date,days),times=req.minuteEnd!==undefined?[...new Set([...Array.from({length:Math.floor((req.minuteEnd-req.minute)/5)+1},(_,i)=>req.minute+i*5),req.minuteEnd])]:[...new Set([req.minute,...Array.from({length:Math.floor(minutes*2/5)+1},(_,i)=>req.minute-minutes+i*5)])].filter(m=>m>=0&&m<1440).sort((a,b)=>a-b);
- const count=(Math.floor((maxM-minM)/radialStep)+1)*5*dates.length*times.length;
- if(count>LIMIT)throw Error('候補点数が多すぎます。日数・時間幅・距離を縮めてください（最大'+LIMIT+'点）');
- const raw=dates.flatMap(date=>times.flatMap(minute=>reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0}).map(p=>({...p,date,minute})))).filter(p=>withinSearchArea(p,req.center,req.areaRadiusM));
- ctx.onProgress('撮影候補の標高取得 '+raw.length+'点');
- const heights=await ctx.sample([endpoint(req.subject.lat,req.subject.lon),...raw.map(p=>endpoint(p.lat,p.lon))]);
- if(!isNum(heights[0]))return {kind:'G5',status:'unknown',reason:'被写体標高未取得',sampled:raw.length,results:[],missing:raw.length};
- const target={...req.subject,height:heights[0]+req.subjectHeight};
- let missing=0;const candidates=[];
- for(let i=0;i<raw.length;i++){if(!isNum(heights[i+1])){missing++;continue}
-  const p=raw[i],observer={lat:p.lat,lon:p.lon,height:heights[i+1]+req.eyeHeight},align=evaluateAlignment(observer,target,p.date,p.minute,{tolerance:req.tolerance??.27,verticalOffset:req.verticalOffset??0,horizontalOffset:req.horizontalOffset??0});
-  if(align.matched)candidates.push({...p,observer,target,align});
+ const total=dates.length*times.length;
+ const height=await ctx.sample([endpoint(req.subject.lat,req.subject.lon)]);
+ if(!isNum(height[0]))return {kind:'G5',status:'unknown',reason:'被写体標高未取得',sampled:0,results:[],missing:1};
+ const target={...req.subject,height:height[0]+req.subjectHeight};
+ let sampled=0,missing=0,completed=0;const candidates=[],batch=[];
+ async function flush(){if(!batch.length)return;const raw=batch.splice(0);check(ctx);ctx.onProgress('撮影候補の標高取得 · 日時 '+completed+'/'+total+' · '+(sampled+raw.length)+'点');
+ const heights=await ctx.sample(raw.map(p=>endpoint(p.lat,p.lon)));sampled+=raw.length;
+ for(let i=0;i<raw.length;i++){if(!isNum(heights[i])){missing++;continue}const p=raw[i],observer={lat:p.lat,lon:p.lon,height:heights[i]+req.eyeHeight},align=evaluateAlignment(observer,target,p.date,p.minute,{tolerance:req.tolerance??.27,verticalOffset:req.verticalOffset??0,horizontalOffset:req.horizontalOffset??0});if(align.matched)candidates.push({...p,observer,target,align})}}
+ for(const date of dates)for(const minute of times){check(ctx);completed++;
+ // Candidate generation is inexpensive; only request elevations inside the selected circle.
+ for(const p of reverseCandidates(req.subject,date,minute,{minM,maxM,radialStep,horizontalOffset:req.horizontalOffset??0})){if(!withinSearchArea(p,req.center,req.areaRadiusM))continue;batch.push({...p,date,minute});if(batch.length>=LIMIT)await flush()}
+ if(completed%128===0){ctx.onProgress('日時探索 '+completed+'/'+total+' · '+sampled+'点');await new Promise(r=>setTimeout(r,0))}
  }
+ await flush();
  candidates.sort((a,b)=>a.align.separation-b.align.separation||a.distance-b.distance);
  const chosen=candidates.slice(0,MAX_VERIFY),points=[],jobs=[];
  for(const c of chosen){
@@ -80,7 +82,7 @@ export async function searchSubjectLocations(req,options={}){
   const interpolate=az=>{const q=clamp(angleDelta(az,sun.az)/span,-1,1),i=q<0?0:1,t=q<0?q+1:q,a=rows[i],b=rows[i+1];return a.angle==null||b.angle==null?null:a.angle+(b.angle-a.angle)*t};
   result.sunVisibility=visibilityEstimate(sun,interpolate,()=>rows.every(r=>r.complete));
  }
- return {kind:'G5',status:'sampled',sampled:raw.length,matched:candidates.length,checked:chosen.length,limited:candidates.length>chosen.length,missing,results,policy:{radialStep,minutes:5,days,tolerance:req.tolerance??.27,offsets:[-1,-.5,0,.5,1]}};
+ return {kind:'G5',status:'sampled',sampled,matched:candidates.length,checked:chosen.length,limited:candidates.length>chosen.length,missing,results,policy:{radialStep,minutes:5,days,tolerance:req.tolerance??.27,offsets:[-1,-.5,0,.5,1]}};
 }
 function lastContact(date,p,eye){
  const dip=-Math.acos(R/(R+Math.max(0,eye)))/DEG;
