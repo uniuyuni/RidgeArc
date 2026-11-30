@@ -12,16 +12,17 @@ export function fieldMeshWaterMode(observer,requested='auto'){
 // This adapter shares Terrain Lab's mesh worker and renderer, never replaces
 // the search profile with a display-dependent mesh.
 export function createFieldMeshPreview(notify=()=>{}){
- let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,viewLocation=null,moved=false,movableMode=false;
+ let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,localGrids=[],viewLocation=null,moved=false,movableMode=false,coarseCamera=false;
  function close(retainWorker=false){
   epoch++;if(!retainWorker){worker?.terminate();worker=null;}
   renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
-  renderer=null;surface=null;ready=false;done=false;ground=null;water=false;cameraGrid=null;viewLocation=null;moved=false;
+  renderer=null;surface=null;ready=false;done=false;ground=null;water=false;cameraGrid=null;localGrids=[];viewLocation=null;moved=false;coarseCamera=false;
  }
+ function cachedGround(observer){for(const grid of [cameraGrid,...localGrids].filter(Boolean)){const r=grid.region,[x,y]=pixelXY(observer.lat,observer.lon,r.z),pad=grid===cameraGrid?24:2;if(x<r.x+pad||y<r.y+pad||x>=r.x+r.size-1-pad||y>=r.y+r.size-1-pad)continue;const h=groundAt(r,grid.heights,observer.lat,observer.lon);if(Number.isFinite(h))return {height:h,coarse:grid!==cameraGrid}}return null}
  function sync(observer,bearing,enabled,canStart=true,subject=null,coverage='auto',movable=false){
   const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
   const near=region(1025,false,observer,target),plan=fieldMeshAcquisition(observer,bearing,coverage);
-  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const r=cameraGrid.region,[x,y]=pixelXY(observer.lat,observer.lon,r.z),h=groundAt(r,cameraGrid.heights,observer.lat,observer.lon);if(x>=r.x+24&&y>=r.y+24&&x<r.x+r.size-25&&y<r.y+r.size-25&&Number.isFinite(h)){viewLocation={...observer};ground=h;moved=location.lat!==observer.lat||location.lon!==observer.lon;message=moved?'3D 地形再利用・視点移動':'3D 地形再利用';return}}
+  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&(!h.coarse||done)){viewLocation={...observer};ground=h.height;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;message=moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動'):'3D 地形再利用';return}}
   // Distant subject changes that do not change the near footprint reuse it.
   const next=enabled?[observer.lat,observer.lon,near.x,near.y,plan.legacyCoast].join('/'): '';
   if(next===key)return;
@@ -39,6 +40,7 @@ export function createFieldMeshPreview(notify=()=>{}){
      if(m.type==='progress'){message='3D '+m.source+' '+m.done+'/'+m.total}
      else if(m.type==='error'){fail(Error(m.message));return}
      else if(m.type==='cameraGround'){cameraGrid=m}
+     else if(m.type==='buildingGround'&&movableMode){localGrids=m.grids.filter(g=>g.region.z!==cameraGrid?.region.z).sort((a,b)=>b.region.z-a.region.z)}
      else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
@@ -62,12 +64,12 @@ export function createFieldMeshPreview(notify=()=>{}){
    const renderView=terrainSceneView({az:view.az,pitch:view.pitch,fov:view.fov,height:view.height},viewLocation??location,ground,settings);
    if(moved){const frame=cameraFrame(location,viewLocation);renderView.camera={frame,position:surfacePoint(viewLocation.lat,viewLocation.lon,renderView.eye,location)};if(renderView.solarFrame){for(const k of ['sun','right','up','apparent'])if(renderView.solarFrame[k])renderView.solarFrame[k]=rotateCameraVector(frame,renderView.solarFrame[k])}renderView.castShadows=false;}
    if(movableMode)renderView.castShadows=false;
-   ctx.canvas.dataset.meshCameraReuse=String(moved);
+   ctx.canvas.dataset.meshCameraReuse=String(moved);ctx.canvas.dataset.meshCameraQuality=coarseCamera?'regional':'near';
    renderer.draw(renderView);
    if(ctx.canvas.id==='ridge'){lastOptions=settings;lastMainView=renderView}
    ctx.drawImage(surface,0,0,w,h);ctx.canvas.dataset.meshNearRegion=surface.dataset.nearRegion??'';ctx.canvas.dataset.meshSubjectHeight=surface.dataset.subjectHeight??'unknown';ctx.canvas.dataset.meshNearStep=settings.meshStep;ctx.canvas.dataset.meshStyle=settings.style;ctx.canvas.dataset.meshLighting=settings.lighting;ctx.canvas.dataset.meshEye=String(ground+view.height);ctx.canvas.dataset.meshSeaMode=seaMode;ctx.canvas.dataset.meshInspectStyle=inspectStyle;ctx.canvas.dataset.meshCoverage=acquisition.legacyCoast?'legacyCoast':'allAround';ctx.canvas.dataset.meshGroundDelta=profile? (ground-profile.ground).toFixed(2):'pending';return true;
   }catch(e){message='3D 描画失敗：'+e.message;return false}
  }
  function inspect(x,y){if(!renderer||!lastMainView)return null;const width=surface.width,height=surface.height;try{surface.width=Math.max(1,Math.round(height*lastOptions.aspect));return renderer.inspect(lastMainView,x,y)}finally{if(surface.width!==width)surface.width=width}}
- return {sync,paint,close,inspect,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done,comparison:view=>location&&lastOptions&&!moved?'/terrain-lab/?'+terrainComparisonParams(location,targetPoint,acquisitionBearing,view,lastOptions):null,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
+ return {sync,paint,close,inspect,groundAtObserver:o=>viewLocation?.lat===o.lat&&viewLocation?.lon===o.lon&&ready?ground:null,status:()=>message,ground:()=>ground,ready:()=>ready,done:()=>done,comparison:view=>location&&lastOptions&&!moved?'/terrain-lab/?'+terrainComparisonParams(location,targetPoint,acquisitionBearing,view,lastOptions):null,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
 }
