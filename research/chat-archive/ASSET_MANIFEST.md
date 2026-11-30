@@ -14,7 +14,7 @@
 | 範囲 | 状態と次の照合先 |
 |---|---|
 | 参照チャットの過去本文と添付 | 会話「続行する探索」の取得結果は4ターン、添付一覧0、次ページなし。Search Labのユーザー判断を記録。別途、一覧から「RidgeArc設計継続」（添付0）と「丹沢湖ルート調査」（添付1）を確認。履歴一覧は通常・アーカイブ済みの両方を確認。旧実行環境へのアクセスは未確認 |
-| ChatGPT Library | ブラウザでLibraryを開くとログイン画面になり、一覧を閲覧できなかった。存在や件数は未確定 |
+| ChatGPT Library | ブラウザではログインが必要だった。ユーザー提供のZIPは下記に回収。Library全体の網羅性は未確認 |
 | 丹沢湖実写・RAW・元GML | HANDOFFで非公開と明記。ルート調査の添付は下記に回収。実地検証で使った元写真・RAW・GMLは未特定。所有者の撮影保管先・元の標高入手先で確認し、公開せずローカル移行 |
 | 圧縮の独立再現コード、元データ、CSV/JSON・ログ | HANDOFFが独立コードの欠落を明記。過去の作業環境・資料の添付を確認。観測値の出典と計算設定が判明するまで追試値で代用しない |
 | Search Lab手動試用の画像、計測、UIの未コミット試作、失敗時マスク、合成データや正解の過去出力 | Gitの検証コードと記録は参照済み。今回のローカル保管庫開始時は空、PrototypeとDownloadsのプロジェクト名候補を確認。別作業コピーや旧チャット由来の正確な原本名・サイズ・ハッシュは未確定 |
@@ -41,3 +41,10 @@
 | lab-live-parity (15343541069) | 46343360888 | `0fc7268af824dff3a5bfd502a50c142ccac372f6` | 491135 | `cad1c0c565f09cd744453637364e81bfc3b895a068b9a09c8e425dde867feafc` | `research:RidgeArc/chat-archive/ci/experiments/run-46343360888/results/15343541069-lab-live-parity.zip` |
 | lab-live-parity (15363735288) | 46390015885 | `cc5d1d2fa32d38e0db756f4f9ba07fb0ad7e8420` | 491111 | `1e81d60c8ce8166b0af6243046cc7cf6bd40c0af8dc0d94dd9a4046eea73d80d` | `research:RidgeArc/chat-archive/ci/experiments/run-46390015885/results/15363735288-lab-live-parity.zip` |
 | lab-live-parity (15364346248) | 46391504363 | `0c1765528c4c5d65055e131603dadf65ed4848a4` | 491126 | `7524ea08d2e0fdfb521599ee83661c5dbb40f48df09baa0f69e384932d23c0e0` | `research:RidgeArc/chat-archive/ci/experiments/run-46391504363/results/15364346248-lab-live-parity.zip` |
+
+## ユーザー提供の Library ZIP
+
+画像54点（PNG 51点、JPEG 3点）。ZIP全エントリーのCRCを検査済み。画面の目視確認でRidgeArcの地形描画・異常の記録候補、天球ビューと地図UIの構想図、生成・アイコン案、実写の候補を確認。JPEGは `_DSF8860.JPG`、`_DSF8858.JPG`、`_DSF8746.JPG`。撮影元・実験条件・実地検証との同一性は未確認。ソースコード、RAW、GML、計測表は収録されていない。生成案は実景の正解に用いない。画像バイト列は元ZIPに保持し、索引には各エントリー名・サイズ・SHA-256と目視分類を収録。
+
+- `research:RidgeArc/chat-archive/library/archives/名称未設定フォルダ.zip`（47318045バイト、SHA-256 `9e03437ad7976ad68c7d5b44784b9466692ce11c51b68493a6a2df19493a19bf`）
+- `research:RidgeArc/chat-archive/library/archives/inventory.tsv`（9773バイト、SHA-256 `903527562c0fb55d3b27c2fab34f6b5142c572fc6a396c3dd6cc0a0b22f54ed2`）
