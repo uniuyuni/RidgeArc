@@ -59,7 +59,7 @@ function directionalRegions(observer,bearing,a,b,compact){
  return (compact?ordered.slice(0,60):ordered).map(({score,...q})=>q);
 }
 export async function loadNative(r,fetchTile){
- const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),tiles=new Map();
+ const n=r.size,h=new Float32Array(n*n),s=new Uint8Array(n*n),sampleInfo=new Uint8Array(n*n),tiles=new Map();
  h.fill(NaN);
  for(const y of [r.y,r.y+n-1])for(const x of [r.x,r.x+n-1]){
   const key=r.z+'/'+Math.floor(x/256)+'/'+Math.floor(y/256);
@@ -71,9 +71,9 @@ export async function loadNative(r,fetchTile){
   const px=r.x+x,py=r.y+y,a=tiles.get(r.z+'/'+Math.floor(px/256)+'/'+Math.floor(py/256));
   if(!a)continue;
   const i=((py%256)*256+px%256)*4,v=decodeElevation(a[i],a[i+1],a[i+2]);
-  if(v!==null){h[y*n+x]=v;s[y*n+x]=5}
+  if(v!==null){h[y*n+x]=v;s[y*n+x]=5;sampleInfo[y*n+x]=r.z}
  }
- return {heights:h,sources:s};
+ return {heights:h,sources:s,sampleInfo};
 }
 // Select high angular elevations by 1-degree bins in the visible mountain
 // sector. The coarse skyline is only a candidate, not a certified bound.
@@ -89,32 +89,47 @@ export async function classifyNativeWater(r,g,fetchTile){
  await Promise.all([...jobs].map(async([key,items])=>{
   const a=await fetchTile(key);if(!a)return;
   for(let j=0;j<items.length;j+=2)if(isMappedWaterPixel(a,items[j+1])){
-   g.heights[items[j]]=0;g.sources[items[j]]=6;
+   g.heights[items[j]]=0;g.sources[items[j]]=6;if(g.sampleInfo)g.sampleInfo[items[j]]=r.z;
   }
  }));
  return g;
 }
-export function ridgeCandidates(patches,eye=2,bearing=null){
- const peaks=new Map();
+export function ridgeCandidates(patches,eye=2,bearing=null,{layered=false,allAround=false}={}){
+ const peaks=new Map(),secondary=new Map();
  for(const {region:r,positions,materials,counts,indices,valid} of patches){
   const n=r.size;
   for(let i=0;i<n*n;i++){
    if(!valid[i])continue;
    const e=positions[i*3],north=positions[i*3+1],z=positions[i*3+2],d=Math.hypot(e,north);
-   if(d<20000||d>85000)continue;
-   const az=(Math.atan2(e,north)/DEG+360)%360;
-   if(bearing===null?az<95||az>145:Math.abs(((az-bearing+540)%360)-180)>35)continue;
-   const angle=Math.atan2(z-eye,d),bin=Math.floor(az);
-   const prev=peaks.get(bin);
-   if(!prev||angle>prev.angle){
+   if(d<(layered?8000:20000)||d>85000)continue;
+   const az=(Math.atan2(e,north)/DEG+360)%360,front=bearing===null?az>=95&&az<=145:Math.abs(((az-bearing+540)%360)-180)<=35;
+   if(!front&&!allAround)continue;
+   const angle=Math.atan2(z-eye,d),bin=Math.floor(az),primary=front&&d>=20000;
+   const band=d<20000?0:d<45000?1:2,key=Math.floor(az/5)+'/'+band;
+   const needPrimary=primary&&(!peaks.has(bin)||angle>peaks.get(bin).angle);
+   const needSecondary=layered&&(!secondary.has(key)||angle>secondary.get(key).angle);
+   if(needPrimary||needSecondary){
     const [lat,lon]=pixelLatLon(r.x+i%n,r.y+Math.floor(i/n),r.z),[x,y]=pixelXY(lat,lon,DETAIL_Z);
-    peaks.set(bin,{x:Math.floor(x/256)*256,y:Math.floor(y/256)*256,angle,az});
+    const q={x:Math.floor(x/256)*256,y:Math.floor(y/256)*256,angle,az,band};
+    if(needPrimary)peaks.set(bin,q);if(needSecondary)secondary.set(key,q);
    }
   }
  }
  const votes=new Map();
  for(const p of peaks.values()){const key=p.x+'/'+p.y,old=votes.get(key);if(old){old.votes++;old.angle=Math.max(old.angle,p.angle)}else votes.set(key,{...p,votes:1})}
- return [...votes.values()].sort((a,b)=>b.votes-a.votes||b.angle-a.angle).slice(0,DETAIL_LIMIT).map(({x,y})=>({x,y,size:257,z:DETAIL_Z}));
+ const ordered=[...votes.values()].sort((a,b)=>b.votes-a.votes||b.angle-a.angle);
+ const selected=new Map(),add=q=>{if(q)selected.set(q.x+'/'+q.y,q)};
+ ordered.slice(0,layered?Math.min(8,DETAIL_LIMIT):DETAIL_LIMIT).forEach(add);
+ if(layered){
+  // Reserve candidates for foreground and other distance bands, then
+  // for all-around sectors. Never exceed the explicit patch budget.
+  const candidates=[...secondary.values()].sort((a,b)=>b.angle-a.angle),best=list=>list.find(q=>!selected.has(q.x+'/'+q.y));
+  for(const band of [0,1,2])if(selected.size<DETAIL_LIMIT)add(best(candidates.filter(q=>q.band===band&&Math.abs(((q.az-(bearing??113.4)+540)%360)-180)<=35)));
+  const limit=allAround?DETAIL_LIMIT+8:DETAIL_LIMIT;
+  if(allAround)for(let sector=0;sector<8;sector++)if(selected.size<limit)add(best(candidates.filter(q=>Math.floor(q.az/45)===sector)));
+  for(const q of [...ordered,...candidates]){if(selected.size>=limit)break;add(q)}
+ }
+ return [...selected.values()].map(({x,y})=>({x,y,size:257,z:DETAIL_Z}));
 }
 // Convert a native sample-center rectangle to common pixel-edge units.
 // Suppress only base cells wholly inside the replacement region; border
@@ -130,4 +145,4 @@ export function coverageForDetail(r,g){
  // Do not replace a coarse patch where high detail has missing samples.
  return g.heights.every(Number.isFinite);
 }
-export function farMesh(r,g,exclude=[],observer=OBSERVER){return buildMesh(r,g.heights,g.sources,observer,outsideRegions(r,exclude),g.flags)}
+export function farMesh(r,g,exclude=[],observer=OBSERVER){return buildMesh(r,g.heights,g.sources,observer,outsideRegions(r,exclude),g.flags,g.sampleInfo)}

@@ -49,3 +49,24 @@ jobs:
           node-version: '22'
       - run: npm install --no-save --no-package-lock pngjs@7.0.0
       - run: node validation/coast-reference.mjs
+
+  lab-live-parity:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 7ded73187583dec0a46e7140b2c1eb1b8af056b6
+          path: lab-baseline
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1 leaflet@1.9.4 pngjs@7.0.0
+      - run: node validation/terrain-lab-live-parity.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-live-parity
+          path: validation-output/

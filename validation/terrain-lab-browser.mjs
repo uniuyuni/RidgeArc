@@ -19,6 +19,22 @@ try{
  catch(e){console.error('Terrain Lab status:',await page.locator('#status').textContent(),errors);throw e}
  console.log('Terrain Lab status:',await page.locator('#status').textContent());
  assert.equal(await page.locator('#terrain').getAttribute('data-triangles'),String(256*256*2));
+ // Exact RGB equivalence for opaque terrain, with FIELD's transparent
+ // compositing and Lab's opaque sky, using the same geometry and view.
+ const parity=await page.evaluate(async()=>{
+  const {createMeshRenderer}=await import('/terrain-lab-gl.mjs');
+  const {terrainSceneView}=await import('/terrain-scene-config.mjs');
+  const {OBSERVER}=await import('/terrain-lab-mesh.mjs');
+  const make=transparentSky=>createMeshRenderer(Object.assign(document.createElement('canvas'),{width:128,height:96}),OBSERVER,{transparentSky});
+  const lab=make(false),field=make(true),mesh={positions:new Float32Array([-3,10,-2,3,10,-2,-3,10,2,3,10,2]),materials:new Uint8Array(4),indices:new Uint32Array([0,2,1,1,2,3])};
+  const v=terrainSceneView({az:0,pitch:0,fov:60,height:1.6},OBSERVER,0,{date:'2026-11-30',minute:423,lighting:'solar',ready:true,seaMode:'off'});
+  const read=r=>{r.upload(mesh);const faces=r.draw(v),a=new Uint8Array(128*96*4);r.gl.readPixels(0,0,128,96,r.gl.RGBA,r.gl.UNSIGNED_BYTE,a);return {a,faces}};
+  const a=read(lab),b=read(field);let opaque=0,transparent=0,different=0;
+  for(let i=0;i<b.a.length;i+=4){if(b.a[i+3]===255){opaque++;if([0,1,2].some(k=>a.a[i+k]!==b.a[i+k]))different++}else if(b.a[i+3]===0)transparent++}
+  lab.gl.getExtension('WEBGL_lose_context')?.loseContext();field.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return {opaque,transparent,different,faces:[a.faces,b.faces]};
+ });
+ assert.ok(parity.opaque>100&&parity.transparent>100);assert.equal(parity.different,0);assert.deepEqual(parity.faces,[2,2]);
  const result=await page.evaluate(async()=>{
   const {createMeshRenderer}=await import('/terrain-lab-gl.mjs');
   const canvas=document.createElement('canvas');canvas.width=canvas.height=100;const r=createMeshRenderer(canvas);

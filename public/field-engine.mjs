@@ -56,10 +56,28 @@ export function dayAnalysis(profile,date,lat,lon){
   }
  }
  if(begin<1440)runs.push({start:begin/60,end:24,kind:kind(last)});
- return {runs,contacts:contacts.map(c=>({t:c.minute/60,name:(c.to===0?'完全遮蔽':c.from===0?'出現開始':c.to===2?'全円盤出現':'部分遮蔽')+(c.uncertain?'（暫定）':'')}))};
+ return {runs,reappearances:findReappearances(runs),contacts:contacts.map(c=>({t:c.minute/60,name:(c.to===0?'完全遮蔽':c.from===0?'出現開始':c.to===2?'全円盤出現':'部分遮蔽')+(c.uncertain?'（暫定）':'')}))};
 }
 export function makeTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1){
  if(view.renderer==='ray')return rayTerrainTexture(profile,view,w,h,distanceColor,shade,pixelRatio);
  return vectorTerrainTexture(profile,view,w,h,distanceColor,shade,pixelRatio,STEP);
 }
 export {diskBoundary,panoramaY,panoramaAltitude,wrap,angleDelta,clamp};
+
+// A reappearance is visible -> fully hidden -> visible within one day.
+// Unknown intervals break the chain; provisional visibility is retained
+// as a candidate, not upgraded to a confirmed event.
+export function findReappearances(runs){
+ const visible=r=>r.kind==='visible'||r.kind==='provisional',out=[];
+ for(let i=1;i+1<runs.length;i++){
+  const hidden=runs[i],before=runs[i-1],after=runs[i+1];
+  if(hidden.kind!=='hidden'||!visible(before)||!visible(after)||hidden.end<=hidden.start)continue;
+  if(Math.abs(before.end-hidden.start)>1e-8||Math.abs(hidden.end-after.start)>1e-8)continue;
+  let end=after.end,uncertain=before.kind==='provisional'||after.kind==='provisional';
+  for(let j=i+2;j<runs.length&&visible(runs[j])&&Math.abs(runs[j].start-end)<=1e-8;j++){
+   end=runs[j].end;uncertain||=runs[j].kind==='provisional';
+  }
+  out.push({hiddenFrom:hidden.start,t:hidden.end,end,hiddenMinutes:(hidden.end-hidden.start)*60,visibleMinutes:(end-hidden.end)*60,uncertain});
+ }
+ return out;
+}

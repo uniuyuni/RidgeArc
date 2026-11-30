@@ -40,20 +40,20 @@ export function angularSeparation(a,b){
 // G5 candidate generator: trace back from a fixed subject along the sun's
 // local azimuth at the specified time. Recompute topocentric geometry at
 // each candidate instead of claiming the reverse bearing is an exact match.
-export function reverseCandidates(subject,date,minute,{minM=100,maxM=10000,radialStep=100,offsets=[-1,-.5,0,.5,1]}={}){
+export function reverseCandidates(subject,date,minute,{minM=100,maxM=10000,radialStep=100,horizontalOffset=0,offsets=[-1,-.5,0,.5,1]}={}){
  if(!(minM>0&&maxM>=minM&&radialStep>0&&maxM<=70000))throw Error('Invalid search range');
  const sun=sunPosition(date,minute,subject.lat,subject.lon),points=[];
  for(let d=minM;d<=maxM+1e-8;d+=radialStep)for(const offset of offsets){
-  const [lat,lon]=destination(subject.lat,subject.lon,sun.az+180+offset,d);
+  const [lat,lon]=destination(subject.lat,subject.lon,sun.az+180-horizontalOffset+offset,d);
   if(lat<20||lat>46||lon<122||lon>154)continue;
   points.push({lat,lon,distance:d,offset});
  }
  return points;
 }
-export function evaluateAlignment(observer,subject,date,minute,{tolerance=.27,verticalOffset=0}={}){
+export function evaluateAlignment(observer,subject,date,minute,{tolerance=.27,verticalOffset=0,horizontalOffset=0,centerOnly=false}={}){
  const target=targetDirection(observer,subject),sun=sunPosition(date,minute,observer.lat,observer.lon);
- const separation=angularSeparation({...target,alt:target.alt+verticalOffset},sun);
- return {target,sun,separation,matched:separation<=tolerance+sun.radius};
+ const separation=angularSeparation({...target,az:wrap(target.az+horizontalOffset),alt:target.alt+verticalOffset},sun);
+ return {target,sun,separation,matched:separation<=tolerance+(centerOnly?0:sun.radius)};
 }
 // G4: assess a sampled horizon against the geometric sea-level dip. Any
 // known foreground obstruction is decisive; absent data is never "clear".

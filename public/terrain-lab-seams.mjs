@@ -1,4 +1,4 @@
-import {triangleIndices} from './terrain-lab-mesh.mjs';
+import {triangleIndices,groundAt,pixelXY} from './terrain-lab-mesh.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 // A bounded, cartographic repair, not a general ocean fill. Only holes
 // completely surrounded by classified water qualify. Known land, missing
@@ -53,20 +53,83 @@ export function coarseLookup(patches){
    const p=map.get(px+'/'+py);if(!p)continue;
    const i=(y-py)*p.r.size+x-px;
    if(x<px||y<py||x>=px+p.r.size||y>=py+p.r.size||!Number.isFinite(p.grid.heights[i]))continue;
-   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
+   return {xyz:p.mesh.positions.subarray(i*3,i*3+3),height:p.grid.heights[i],sampleInfo:p.grid.sampleInfo?.[i]??0,material:p.mesh.materials[i],provenance:p.mesh.provenance?.[i]??p.grid.sources[i]};
   }
   return null;
  };
 }
+// Recover missing detail samples from the already loaded base DEM, not
+// from a guessed height or the map-derived sea-level proxy. Interpolate
+// only within a triangle of known DEM samples, matching the regular mesh
+// diagonal. Keep all native detail values and record interpolated provenance.
+// Query a known coarse triangle without acquiring new terrain.
+export function baseHeightAt(px,py,lookup){
+ const a=Math.floor(px),b=Math.floor(py),u=px-a,v=py-b;
+ const samples=[[a,b],[a+1,b],[a,b+1],[a+1,b+1]].map(([xx,yy])=>lookup(xx,yy));
+ const finite=q=>!!q&&Number.isFinite(q.height);
+ const alt=finite(samples[0])&&finite(samples[3])&&finite(samples[1])!==finite(samples[2]);
+ const stencil=alt?(u<=v?[[0,1-v],[2,v-u],[3,u]]:[[0,1-u],[3,v],[1,u-v]]):u+v<=1?[[0,1-u-v],[1,u],[2,v]]:[[1,1-v],[2,1-u],[3,u+v-1]];
+ let h=0;
+ for(const [id,weight] of stencil){
+  if(weight<=1e-10)continue;
+  const q=samples[id];if(!finite(q)||(q.provenance&7)!==5)return null;
+  h+=q.height*weight;
+ }
+ return h;
+}
+export function recoverDetailFromBase(r,g,baseZ,lookup,{allowEmpty=false}={}){
+ if(r.z<=baseZ||!allowEmpty&&!g.heights.some(Number.isFinite))return 0;
+ const n=r.size,k=2**(baseZ-r.z);
+ let recovered=0;
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const i=y*n+x;if(Number.isFinite(g.heights[i]))continue;
+  const px=(r.x+x+.5)*k-.5,py=(r.y+y+.5)*k-.5;
+  const h=baseHeightAt(px,py,lookup);
+  if(h===null)continue;
+  g.heights[i]=h;g.sources[i]=5;
+  (g.flags??=new Uint8Array(g.heights.length))[i]=8;
+  (g.sampleInfo??=new Uint8Array(g.heights.length))[i]=baseZ|32;
+  recovered++;
+ }
+ return recovered;
+}
+// Retain unmodified original samples for location queries, even when the
+// display grid has undergone a boundary correction. Fill only query holes
+// for which a real base DEM interpolation was recovered.
+export function recoveredLocationHeight(r,original,display,lat,lon){
+ const raw=groundAt(r,original,lat,lon);
+ if(raw!==null)return raw;
+ if(original===display)return null;
+ const [px,py]=pixelXY(lat,lon,r.z),x=Math.floor(px-r.x),y=Math.floor(py-r.y);
+ if(x<0||y<0||x>=r.size-1||y>=r.size-1)return null;
+ const a=y*r.size+x,ids=[a,a+1,a+r.size,a+r.size+1];
+ const merged=ids.map(i=>Number.isFinite(original[i])?original[i]:display[i]);
+ return groundAt({x:r.x+x,y:r.y+y,z:r.z,size:2},merged,lat,lon);
+}
+// Sample the actual stitched topology in its local Mercator grid. The
+// height interpolation is a local approximation to the spherical mesh.
+export function seamGroundAt(triangles,x,y){
+ if(!triangles)return null;
+ for(let j=0;j<triangles.length;j+=9){
+  const ax=triangles[j],ay=triangles[j+1],bx=triangles[j+3],by=triangles[j+4],cx=triangles[j+6],cy=triangles[j+7];
+  if(x<Math.min(ax,bx,cx)-1e-6||x>Math.max(ax,bx,cx)+1e-6||y<Math.min(ay,by,cy)-1e-6||y>Math.max(ay,by,cy)+1e-6)continue;
+  const den=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy);if(Math.abs(den)<1e-10)continue;
+  const u=((by-cy)*(x-cx)+(cx-bx)*(y-cy))/den,v=((cy-ay)*(x-cx)+(ax-cx)*(y-cy))/den,z=1-u-v;
+  if(u>=-1e-6&&v>=-1e-6&&z>=-1e-6){
+   const h=u*triangles[j+2]+v*triangles[j+5]+z*triangles[j+8];if(Number.isFinite(h))return h;
+  }
+ }
+ return null;
+}
 const chain=(x0,y0,x1,y1)=>{const n=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)),a=[];for(let i=0;i<=n;i++)a.push([x0+Math.sign(x1-x0)*i,y0+Math.sign(y1-y0)*i]);return a};
 // Connect two monotone chains with a zipper; both chains retain every
 // sample. Their four corner connector edges are shared by adjacent sides.
-export function stitchMesh(mesh,g,p,lookup,protect){
+export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false,lodOptions){
  const n=mesh.region.size,include=innerCells(p),outer=[],ids=new Map(),triangles=[];
  function vertex(x,y){
   const key=x+'/'+y;if(ids.has(key))return ids.get(key);
   const v=lookup(x,y);if(!v){ids.set(key,-1);return -1}
-  const i=n*n+outer.length;outer.push(v);ids.set(key,i);return i;
+  const i=n*n+outer.length;outer.push({...v,x,y});ids.set(key,i);return i;
  }
  function inside(x,y){const i=y*n+x;return Number.isFinite(g.heights[i])?i:-1}
  const add=(a,b,c)=>{if(a>=0&&b>=0&&c>=0&&a!==b&&b!==c&&c!==a)triangles.push(a,b,c)};
@@ -88,9 +151,16 @@ export function stitchMesh(mesh,g,p,lookup,protect){
  // the previous experiment rather than cutting out a valid base surface.
  if([...ids.values()].some(i=>i<0))return null;
  const positions=new Float32Array(mesh.positions.length+outer.length*3),materials=new Uint8Array(mesh.materials.length+outer.length),provenance=new Uint8Array(mesh.materials.length+outer.length);
- positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);
- outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32});
+ const sampleInfo=mesh.sampleInfo?new Uint8Array(materials.length):null;
+ positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);if(sampleInfo)sampleInfo.set(mesh.sampleInfo);
+ outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32;if(sampleInfo)sampleInfo[n*n+i]=v.sampleInfo??0});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
- const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags);
- return {...mesh,positions,materials,provenance,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
+ const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags,lodOptions);
+ let seamGround=null;
+ if(captureGround){
+  const k=2**(mesh.region.z-p.z),r=mesh.region;
+  seamGround=new Float32Array(triangles.length*3);
+  triangles.forEach((id,j)=>{const q=id<n*n?[id%n,Math.floor(id/n),g.heights[id]]:((v)=>[(v.x+.5)*k-.5-r.x,(v.y+.5)*k-.5-r.y,v.height])(outer[id-n*n]);seamGround.set(q,j*3)});
+ }
+ return {...mesh,positions,materials,provenance,sampleInfo,seamGround,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
 }

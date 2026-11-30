@@ -1,5 +1,5 @@
 import {tilePixel,elevationStencil,interpolatedHeight,decodeElevation} from './core.mjs';
-const tiles=new Map(),MAX_TILES=256;
+const tiles=new Map(),MAX_TILES=384;
 // Bounded automatic retry; a missing GSI tile is a source fallback, not a network error.
 // Keep the same timeout on browsers without AbortSignal.timeout (older WebKit).
 function requestTimeout(ms){

@@ -18,7 +18,7 @@ const server=createServer(async(req,res)=>{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser;
 try{
- browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox']});
+ browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
  const context=await browser.newContext({viewport:{width:1280,height:900}});
  const pixels=new PNG({width:256,height:256});
  for(let i=0;i<pixels.data.length;i+=4){pixels.data[i+2]=100;pixels.data[i+3]=255;}
@@ -32,6 +32,34 @@ try{
   await route.fulfill({status:200,contentType:'image/png',headers:{'access-control-allow-origin':'*'},body:tile});
  });
  await context.route('https://mreversegeocoder.gsi.go.jp/reverse-geocoder/**',route=>route.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({results:{lv01Nm:'検証用地名'}})}));
+ if(!live){
+  const meshPage=await context.newPage(),meshErrors=[];meshPage.on('pageerror',e=>meshErrors.push(e.message));
+  await meshPage.addInitScript(()=>{
+   const Original=window.Worker;
+   window.Worker=class extends Original{
+    constructor(url,...args){super(url,...args);this.meshFixture=String(url).includes('terrain-lab-worker.mjs')}
+    postMessage(data,...args){if(this.meshFixture)window.__fieldMeshRequest=data;return super.postMessage(this.meshFixture?{...data,fixture:true}:data,...args)}
+   };
+  });
+  await meshPage.goto('http://127.0.0.1:'+server.address().port+'/field/?renderer=mesh');
+  await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000});
+  assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
+  assert.deepEqual(await meshPage.evaluate(()=>window.__fieldMeshRequest.subject),{lat:36.81457,lon:137.04533});
+  assert.equal(await meshPage.evaluate(()=>window.__fieldMeshRequest.bearing),null);assert.equal(await meshPage.evaluate(()=>window.__fieldMeshRequest.allAround),false);
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-near-step'),'1');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-style'),'landscape');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-lighting'),'solar');
+  const compare=new URL(await meshPage.locator('#meshCompare').evaluate(a=>a.href));assert.equal(compare.searchParams.get('subjectLat'),'36.81457');assert.equal(compare.searchParams.get('minute'),'423');assert.equal(compare.searchParams.get('meshStep'),'1');assert.equal(compare.searchParams.get('legacyCoast'),'1');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-sea-mode'),'continuous');
+  await meshPage.locator('#meshControls select').nth(0).selectOption('analytic');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-sea-mode'),'analytic');
+  await meshPage.locator('#meshControls select').nth(1).selectOption('water');
+  assert.equal(await meshPage.locator('#ridge').getAttribute('data-mesh-inspect-style'),'water');
+  await meshPage.locator('[data-sheet=search]').click();
+  assert.equal(await meshPage.locator('[data-sheet=search]').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(meshErrors,[]);await meshPage.close();
+ }
+ if(!live){const trial=await context.newPage(),trialErrors=[];trial.on('pageerror',e=>trialErrors.push(e.message));await trial.goto('http://127.0.0.1:'+server.address().port+'/field/?searchLab=1');await trial.waitForSelector('#searchLabPanel:not([hidden])');assert.match(await trial.locator('.demo').textContent(),/逆探索/);await trial.locator('#searchLabKind').selectOption('location');await trial.waitForSelector('#searchLabLocation:not([hidden])');await trial.waitForSelector('.searchLabRingHit');assert.equal(await trial.locator('.searchLabHandle').count(),0);await trial.locator('[data-search-time=morning]').click();assert.equal(await trial.locator('#searchLabTime').inputValue(),'04:00');assert.equal(await trial.locator('#searchLabEndTime').inputValue(),'10:00');const ring=await trial.locator('.searchLabRingHit').boundingBox();assert.ok(ring&&ring.width>0);await trial.locator('#searchLabReference').selectOption('horizon');assert.equal(await trial.locator('#searchLabReferenceControls').isHidden(),true);await trial.locator('[data-sheet=search]').click();assert.equal(await trial.locator('#searchLabPanel').isHidden(),true);assert.match(await trial.locator('.demo').textContent(),/通常/);assert.deepEqual(trialErrors,[]);await trial.close()}
  const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();
@@ -460,13 +488,13 @@ try{
   assert.deepEqual(mapErrors,[]);await mapLab.close();
   const lab=await context.newPage();
   await lab.goto('http://127.0.0.1:'+server.address().port+'/ui-lab/location-search.html');
-  await lab.locator('#kind').selectOption('G4');
+  await lab.locator('#goalG4').click();await lab.locator('#centerFields details').last().locator('summary').click();
   await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('100');
   await lab.locator('#run').click();
   await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000});
   assert.equal(await lab.locator('#results article').count(),5);
   assert.equal(await lab.locator('#run').isEnabled(),true);
-  await lab.locator('#kind').selectOption('G5');
+  await lab.locator('#goalG5').click();await lab.locator('#subjectFields details summary').click();
   const targetHeight=await lab.evaluate(async()=>{const {sunPosition,R,DEG}=await import('/core.mjs');const s=sunPosition('2026-11-30',423,36.81457,137.04533),d=500;return Math.max(0,1.6+Math.tan(s.alt*DEG)*d+d*d/(2*R))});
   await lab.locator('#subjectHeight').fill(String(targetHeight));await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000});
@@ -502,7 +530,7 @@ try{
  if(live){
   const lab=await context.newPage();
   await lab.goto('http://127.0.0.1:'+server.address().port+'/ui-lab/location-search.html');
-  await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');await lab.locator('#tolerance').fill('2');
+  await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');await lab.locator('#g5 details').last().locator('summary').click();await lab.locator('#tolerance').fill('2');await lab.locator('#subjectFields details summary').click();
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
   const subjectStatus=await lab.locator('#status').innerText();console.log('LIVE G5:',subjectStatus,await lab.locator('#results').innerText());
   assert.match(subjectStatus,/候補 5点/);
@@ -512,7 +540,7 @@ try{
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
   console.log('LIVE inland G5:',await lab.locator('#status').innerText(),await lab.locator('#results').innerText());
   assert.ok(await lab.locator('#results article').count()>0,'real inland candidate elevations must reach the verification path');
-  await lab.locator('#kind').selectOption('G4');await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('250');
+  await lab.locator('#goalG4').click();await lab.locator('#centerFields details').last().locator('summary').click();await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('250');
   await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
   console.log('LIVE G4:',await lab.locator('#status').innerText(),await lab.locator('#results').innerText());
   assert.equal(await lab.locator('#results article').count(),1);

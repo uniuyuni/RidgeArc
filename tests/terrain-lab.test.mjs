@@ -10,7 +10,9 @@ test('native geographic grid contains observer and subject and preserves pixel c
 test('full regular mesh keeps all triangles, never fills missing vertices',()=>{
  assert.deepEqual([...triangleIndices([1,2,3,4],2)],[0,2,1,1,2,3]);
  assert.deepEqual([...triangleIndices([NaN,2,3,4],2)],[1,2,3]);
- assert.equal(triangleIndices([1,NaN,3,4],2).length,0);
+ assert.deepEqual([...triangleIndices([1,NaN,3,4],2)],[0,2,3]);
+ assert.deepEqual([...triangleIndices([1,2,NaN,4],2)],[0,3,1]);
+ assert.equal(triangleIndices([1,NaN,NaN,4],2).length,0);
 });
 test('mesh retains heights and uses a camera-independent ENU coordinate',()=>{
  const r=region(3,true),h=new Float32Array(9).fill(5),s=new Uint8Array(9).fill(1);
@@ -74,4 +76,91 @@ test('coarse fallback reconstructs a sampled plane without staircase; native and
   assert.equal(g.sources[y*9+x],2);
  }
  const missing=await loadGrid(r,async()=>null);assert.ok(missing.heights.every(Number.isNaN));
+});
+
+test('ground sampling follows alternate diagonal when three vertices survive',()=>{
+ const r={x:1024,y:1024,size:2,z:17},h=new Float32Array([10,NaN,20,30]);
+ const [lat,lon]=pixelLatLon(r.x+.25,r.y+.75,r.z);
+ assert.ok(Math.abs(groundAt(r,h,lat,lon)-20)<1e-5);
+ const [lat2,lon2]=pixelLatLon(r.x+.75,r.y+.25,r.z);
+ assert.equal(groundAt(r,h,lat2,lon2),null);
+});
+
+test('a distant subject cannot displace the observer near grid',()=>{
+ const distant={lat:36.575,lon:137.62},r=region(1025,false,OBSERVER,distant);
+ assert.deepEqual(r,region(1025,false,OBSERVER,null));
+ const [x,y]=pixelXY(OBSERVER.lat,OBSERVER.lon);
+ assert.ok(x-r.x>20&&y-r.y>20&&r.x+r.size-1-x>20&&r.y+r.size-1-y>20);
+ const h=new Float32Array(r.size*r.size).fill(7);
+ assert.ok(Math.abs(groundAt(r,h,OBSERVER.lat,OBSERVER.lon)-7)<1e-9);
+ assert.equal(groundAt(r,h,distant.lat,distant.lon),null);
+});
+test('near subject retains the existing midpoint-centered grid',()=>{
+ const center={lat:(OBSERVER.lat+SUBJECT.lat)/2,lon:(OBSERVER.lon+SUBJECT.lon)/2};
+ const [x,y]=pixelXY(center.lat,center.lon);
+ assert.deepEqual(region(),{x:Math.floor(x)-512,y:Math.floor(y)-512,size:1025,z:17});
+});
+
+test('near mesh recovers missing high-resolution DEM from broad DEM zooms',async()=>{
+ const r={x:8192,y:8192,size:5,z:17};
+ const native=new Uint8ClampedArray(256*256*4),coarse=new Uint8ClampedArray(native.length);
+ for(let i=0;i<native.length;i+=4){native.set([128,0,0,255],i);coarse.set([0,4,176,255],i)}
+ native.set([0,7,208,255],0);
+ for(const z of [13,12,11]){
+  const g=await loadGrid(r,async k=>k.startsWith('dem1a_png/')?native:k.startsWith('dem_png/'+z+'/')?coarse:null);
+  assert.equal(g.heights[0],20);assert.equal(g.sources[0],1);
+  assert.ok(g.heights.slice(1).every(v=>v===12));
+  assert.ok(g.sources.slice(1).every(v=>v===5));
+  assert.equal(triangleIndices(g.heights,r.size).length,96);
+ }
+ const unknown=await loadGrid(r,async()=>null);
+ assert.ok(unknown.heights.every(Number.isNaN));
+});
+
+test('near grid retains the actual source zoom of fallback DEM',async()=>{
+ const r={x:8192,y:8192,size:5,z:17},a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4)a.set([0,4,176,255],i);
+ const g=await loadGrid(r,async k=>k.startsWith('dem_png/11/')?a:null);
+ assert.ok(g.sampleInfo.every(v=>v===11));
+ const m=buildMesh(r,g.heights,g.sources,OBSERVER,undefined,g.flags,g.sampleInfo);
+ assert.equal(m.sampleInfo[0],11);
+ structuredClone(m.sampleInfo,{transfer:[m.sampleInfo.buffer]});assert.equal(g.sampleInfo[0],11);
+});
+
+test('coarse sampling does not extrapolate across an absent nearest sample',async()=>{
+ const r={x:1024,y:1024,size:5,z:17},a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4)a.set([0,4,176,255],i);
+ a.set([128,0,0,255],0);
+ const g=await loadGrid(r,async k=>k.startsWith('dem5a_png/')?a:null);
+ // (0,0) coarse pixel missing; the fine point at (0.375,0.375)
+ // is in the missing corner, not in the surviving triangle.
+ assert.ok(Number.isNaN(g.heights[3*r.size+3]));
+});
+
+test('three known coarse corners recover an affine surface rather than a staircase',async()=>{
+ const r={x:1024,y:1024,size:5,z:17},a=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<a.length;i+=4)a.set([0,4,176,255],i);
+ // At (0.375,0.375) relative to coarse pixel (256,256),
+ // the missing bottom-right corner does not affect the containing triangle.
+ a.set([0,3,232,255],0);a.set([0,4,176,255],4);
+ a.set([0,5,120,255],256*4);a.set([128,0,0,255],257*4);
+ const g=await loadGrid(r,async k=>k.startsWith('dem5a_png/')?a:null),id=3*r.size+3;
+ assert.ok(Math.abs(g.heights[id]-12.25)<1e-6);
+ assert.equal(g.sampleInfo[id],15|64);
+});
+
+test('layered ridge selection retains foreground and other azimuths within budget',()=>{
+ const patch=(x,y,e,n,z)=>({region:{x,y,size:2,z:12},positions:new Float32Array([e,n,z,0,0,0,0,0,0,0,0,0]),valid:new Uint8Array([1,0,0,0])});
+ const front=patch(923000,409000,40000,0,3000),near=patch(922500,409000,10000,0,500),back=patch(922000,409000,-40000,0,3000);
+ const old=ridgeCandidates([front,near,back],2,90);
+ const newer=ridgeCandidates([front,near,back],2,90,{layered:true,allAround:true});
+ assert.equal(old.length,1);assert.equal(newer.length,3);assert.ok(newer.some(q=>q.x===old[0].x&&q.y===old[0].y));
+});
+
+test('default FIELD subject is beyond observer-only near grid but included in joint grid',()=>{
+ const a=region(1025,false,OBSERVER,null),b=region(1025,false,OBSERVER,SUBJECT),[x,y]=pixelXY(SUBJECT.lat,SUBJECT.lon);
+ assert.ok(x>=a.x+a.size-1||y>=a.y+a.size-1||x<a.x||y<a.y);
+ // The subject must remain inside even after clipping to a z11 seam
+ // (at most 64 fine cells removed on either side).
+ assert.ok(x>b.x+64&&x<b.x+b.size-1-64&&y>b.y+64&&y<b.y+b.size-1-64);
 });

@@ -9,28 +9,31 @@ L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',{maxZoom:
 const markers={subject:L.marker([36.81457,137.04533],{draggable:true}).bindTooltip('被写体',{permanent:true}).addTo(map),center:L.marker([36.81668,137.03949],{draggable:true}).bindTooltip('探索中心',{permanent:true}).addTo(map)};
 const layer=L.layerGroup().addTo(map);
 let worker=null,job=0,watchdog=0;
+function updatePointText(){for(const prefix of ['subject','center']){const p=point(prefix);$(prefix+'Point').textContent=valid(p)?p.lat.toFixed(5)+'°, '+p.lon.toFixed(5)+'°':'地点未設定'}}
 function putPoint(prefix,p){
  if(!valid(p))return;
- $(prefix+'Lat').value=p.lat.toFixed(7);$(prefix+'Lon').value=p.lon.toFixed(7);markers[prefix].setLatLng([p.lat,p.lon]);
+ $(prefix+'Lat').value=p.lat.toFixed(7);$(prefix+'Lon').value=p.lon.toFixed(7);markers[prefix].setLatLng([p.lat,p.lon]);updatePointText();
 }
 for(const prefix of ['subject','center']){
  markers[prefix].on('dragend',()=>{const p=markers[prefix].getLatLng();putPoint(prefix,{lat:p.lat,lon:p.lng})});
- for(const suffix of ['Lat','Lon'])$(prefix+suffix).onchange=()=>{const p=point(prefix);if(valid(p))markers[prefix].setLatLng([p.lat,p.lon])};
+ for(const suffix of ['Lat','Lon'])$(prefix+suffix).onchange=()=>{const p=point(prefix);if(valid(p))markers[prefix].setLatLng([p.lat,p.lon]);updatePointText()};
 }
 map.on('click',e=>putPoint($('pick').value,{lat:e.latlng.lat,lon:e.latlng.lng}));
 function mode(){
  const g5=$('kind').value==='G5';
+ $('goalG5').setAttribute('aria-pressed',String(g5));$('goalG4').setAttribute('aria-pressed',String(!g5));$('previewG5').style.display=g5?'':'none';$('previewG4').style.display=g5?'none':'';
+ $('stepPoint').textContent=g5?'1. 地図で撮りたい被写体を選ぶ':'1. 地図で探したいエリアの中心を選ぶ';$('pointHelp').textContent=g5?'地図をクリックするか、被写体ピンを動かしてください。初期値は雨晴海岸の女岩です。':'地図をクリックするか、中心ピンを動かしてください。指定半径内で日没を見られる場所を探します。';updatePointText();
  $('g5').hidden=!g5;$('subjectFields').hidden=!g5;$('centerFields').hidden=g5;$('pick').value=g5?'subject':'center';
  for(const [key,marker] of Object.entries(markers))if(key===(g5?'subject':'center'))marker.addTo(map);else marker.remove();
 }
-$('kind').onchange=mode;mode();
+$('kind').onchange=mode;for(const kind of ['G5','G4'])$('goal'+kind).onclick=()=>{if(worker){job++;done()}$('kind').value=kind;layer.clearLayers();results.replaceChildren();status.textContent='未探索';mode()};mode();
 const hh=m=>{m=Math.max(0,Math.min(1439,Math.round(m)));return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')};
 function element(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e}
 function openField(p,req,kind){
  const subject=p.target??{...req.subject,height:0},observer=p.observer??{...p,height:p.eye??req.eyeHeight};
  const direction=p.align?.target??targetDirection(observer,subject),day=p.date??req.date,minute=Math.round(p.minute??req.minute);
  const snapshot={version:1,observer:{lat:p.lat,lon:p.lon,height:req.eyeHeight},subject:{lat:subject.lat,lon:subject.lon,locked:true,distance:direction.distance},date:day,minute:Math.max(0,Math.min(1439,minute)),view:{az:p.align?.sun.az??p.az??270,pitch:p.align?.sun.alt??0,fov:20},map:{lat:p.lat,lon:p.lon,zoom:15},ui:{page:'both',split:.4,layers:['太陽','太陽の軌跡','距離色','地平線'],tracks:['太陽可視','被写体の日照'],compass:'scale',coordinates:true,loupe:false,splitLoupe:true,sun:{minimum:true,marker:false,glow:true}},timeline:{start:day,end:day,days:1,expanded:false,lockTime:true},search:{active:false,body:'sun',start:null,span:366,direction:'both',days:733,center:0,target:null}};
- const url=new URL('../field/',location.href);url.hash='snapshot='+encodeSnapshot(snapshot);window.open(url.href,'_blank','noopener');
+ const url=new URL('../field/',location.href);url.searchParams.set('renderer','mesh');url.hash='snapshot='+encodeSnapshot(snapshot);window.open(url.href,'_blank','noopener');
 }
 function render(data,req){
  layer.clearLayers();results.replaceChildren();

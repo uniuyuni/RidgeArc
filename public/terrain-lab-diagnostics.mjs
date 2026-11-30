@@ -1,7 +1,7 @@
 import {DEG,R,panoramaY} from './core.mjs';
 import {waterVertex} from './terrain-lab-water.mjs';
 import {OBSERVER} from './terrain-lab-mesh.mjs';
-export function sourceLabel(code){return (['不明','DEM1A','DEM5A','DEM5B','DEM5C','DEM10系','水域'][code&7])+(code&8?' / 双線形補間':'')+(code&16?' / 水面穴補修':'')+(code&32?' / 接続外周頂点':'')+(code&64?' / 異解像度境界調整（表示推定）':'')+(code&128?' / 地図水域材質（DEM標高維持）':'')}
+export function sourceLabel(code,info=0){return (['不明','DEM1A','DEM5A','DEM5B','DEM5C','DEM10系','水域'][code&7])+(info&&(code&7)!==6?' / 取得z'+(info&31):'')+(code&8?(info&32?' / 広域DEM三角形補間':info&64?' / 欠損セル三角形補間':' / 双線形補間'):'')+(code&16?' / 水面穴補修':'')+(code&32?' / 接続外周頂点':'')+(code&64?' / 異解像度境界調整（表示推定）':'')+(code&128?' / 地図水域材質（DEM標高維持）':'')}
 export function selectMesh(m,v){
  if(m.layer==='preview')return null;
  if(v.mode==='near'&&m.layer!=='near'||v.mode==='base'&&m.layer==='detail'||v.inspectLayer&&v.inspectLayer!=='all'&&v.inspectLayer!==m.layer)return null;
@@ -47,4 +47,16 @@ export function geographic(p,observer=OBSERVER){
 export function edgeIndices(indices){
  const out=new Uint32Array(indices.length*2);
  for(let i=0;i<indices.length;i+=3){const a=indices[i],b=indices[i+1],c=indices[i+2],j=i*2;out[j]=a;out[j+1]=b;out[j+2]=b;out[j+3]=c;out[j+4]=c;out[j+5]=a}return out;
+}
+
+// Deduplicate identical topology, not merely equal counts. Keep the
+// actual arrays until all selected levels have been registered.
+export function uniqueIndex(arrays,array){
+ for(const item of arrays){const other=item.array;if(other===array||other.length===array.length&&other.every((v,i)=>v===array[i]))return item;}
+ return null;
+}
+export function referencedBounds(positions,arrays){
+ const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity],seen=new Uint8Array(positions.length/3);
+ for(const a of arrays)for(const i of a){if(seen[i])continue;seen[i]=1;for(let j=0;j<3;j++){const v=positions[i*3+j];if(Number.isFinite(v)){bounds[j]=Math.min(bounds[j],v);bounds[j+3]=Math.max(bounds[j+3],v)}}}
+ return bounds.every(Number.isFinite)?bounds:[0,0,0,0,0,0];
 }
