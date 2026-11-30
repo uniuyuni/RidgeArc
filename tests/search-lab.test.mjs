@@ -16,3 +16,6 @@ test('progressive G5 emits geometry before verified results',async()=>{const sub
 
 import {regionalEvidence} from '../public/location-search-regions.mjs';
 test('regional evidence combines distinct locations at different times, not repeats or blocked cells',()=>{const center={lat:36.8,lon:137},p={...center,lat:center.lat+.0001,lon:center.lon+.0001,date:'2026-11-30',minute:420,los:{status:'sample-clear'},sunVisibility:{estimate:1,uncertain:false}},q={...p,lat:p.lat+.0001,minute:425},opts={center,radialStep:50,areaRadiusM:1000};assert.equal(regionalEvidence([p,q],'G5',opts)[0].cls,'visible');assert.equal(regionalEvidence([p,{...p,minute:425}],'G5',opts).length,0);assert.equal(regionalEvidence([p,q,{...q,status:'blocked'}],'G5',opts).length,0);assert.equal(regionalEvidence([p,{...q,sunVisibility:null}],'G5',opts)[0].cls,'unknown')});
+
+import {evidenceColor,evidenceCellKey} from '../public/location-search-regions.mjs';
+test('date gradient fixed to selected period and same cell key',()=>{assert.equal(evidenceColor('visible','2026-11-30','2026-11-30',11),'#115c45');assert.equal(evidenceColor('visible','2026-12-10','2026-11-30',11),'#a7d5bc');assert.equal(evidenceCellKey({lat:36.8,lon:137},{center:{lat:36.8,lon:137}}),'0,0')});

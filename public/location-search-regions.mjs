@@ -43,7 +43,10 @@ export function regionalEvidence(points,kind,{radialStep=50,gridStep=250,center,
  const visible=unique.filter(q=>q.cls==='visible'),support=visible.length>=2?visible:unique,cls=visible.length>=2?'visible':'unknown';
  const corners=[[c.i,c.j],[c.i+1,c.j],[c.i+1,c.j+1],[c.i,c.j+1]].map(([i,j])=>[center.lat+j*size/latScale,center.lon+i*size/lonScale]);
  const radius=areaRadiusM??radiusM;if(radius&&corners.some(([lat,lon])=>targetDirection({...center,height:0},{lat,lon,height:0}).distance>radius))continue;
- out.push({key,cls,corners,points:support.map(q=>q.p)});
+ out.push({key,cls,corners,points:support.map(q=>q.p),date:support.map(q=>q.p.date).filter(Boolean).sort()[0]});
  }
  return out;
 }
+
+export function evidenceColor(cls,date,start,days=1){const fraction=Math.max(0,Math.min(1,(Date.parse(date)-Date.parse(start))/86400000/Math.max(1,days-1)))||0;const a=cls==='visible'?[17,92,69]:[139,88,18],b=cls==='visible'?[167,213,188]:[246,218,151];return '#'+a.map((v,i)=>Math.round(v+(b[i]-v)*fraction).toString(16).padStart(2,'0')).join('')}
+export function evidenceCellKey(p,{center,radialStep=50,gridStep=250}={},kind='G5'){if(!center)return null;const size=kind==='G4'?gridStep:radialStep;return Math.floor((p.lon-center.lon)*111195*Math.cos(center.lat*Math.PI/180)/size)+','+Math.floor((p.lat-center.lat)*111195/size)}
