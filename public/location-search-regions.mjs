@@ -27,3 +27,23 @@ export function sampledTriangles(points,kind,{radialStep=50,gridStep=250}={}){
  }
  return out;
 }
+
+// A regional search asks whether a composition exists at ANY selected time.
+// Use a fixed local grid to aggregate evidence from different times, never
+// infer continuous visibility from a lone point or join across empty cells.
+export function regionalEvidence(points,kind,{radialStep=50,gridStep=250,center,areaRadiusM,radiusM}={}){
+ if(!center)return [];
+ const size=kind==='G4'?gridStep:radialStep,latScale=111195,lonScale=latScale*Math.cos(center.lat*Math.PI/180),cells=new Map(),out=[];
+ for(const p of points){const cls=resultClass(p,kind),x=(p.lon-center.lon)*lonScale,y=(p.lat-center.lat)*latScale,i=Math.floor(x/size),j=Math.floor(y/size),key=i+','+j;
+ let c=cells.get(key);if(!c){c={i,j,points:[],blocked:false};cells.set(key,c)}
+ if(cls==='blocked'){c.blocked=true;continue}if(cls!=='pending')c.points.push({p,cls,x,y});
+ }
+ for(const [key,c] of cells){if(c.blocked)continue;const unique=[];for(const q of c.points){if(!unique.some(a=>Math.hypot(a.x-q.x,a.y-q.y)<2))unique.push(q)}
+ if(unique.length<2)continue;
+ const visible=unique.filter(q=>q.cls==='visible'),support=visible.length>=2?visible:unique,cls=visible.length>=2?'visible':'unknown';
+ const corners=[[c.i,c.j],[c.i+1,c.j],[c.i+1,c.j+1],[c.i,c.j+1]].map(([i,j])=>[center.lat+j*size/latScale,center.lon+i*size/lonScale]);
+ const radius=areaRadiusM??radiusM;if(radius&&corners.some(([lat,lon])=>targetDirection({...center,height:0},{lat,lon,height:0}).distance>radius))continue;
+ out.push({key,cls,corners,points:support.map(q=>q.p)});
+ }
+ return out;
+}
