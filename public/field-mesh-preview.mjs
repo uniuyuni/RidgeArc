@@ -35,7 +35,10 @@ export function createFieldMeshPreview(notify=()=>{}){
   try{const hit=scene.renderer.inspect({projection:'perspective',az:0,pitch:-90,fov:1,mode:'detail',meshStep:'1',seaMode:'mesh',eye:top,camera:{frame:cameraFrame(scene.location,at),position:surfacePoint(at.lat,at.lon,top,scene.location)}},0,0);return hit&&Number.isFinite(hit.distance)?top-hit.distance:null}catch{return null}
  }
  function cameraGround(scene,at,fallbackHeight){const h=renderedSurface(scene,at);return Number.isFinite(h)?(Number.isFinite(fallbackHeight)?Math.max(h,fallbackHeight):h):fallbackHeight}
- function sync(observer,bearing,enabled,canStart=true,subject=null,coverage='auto',movable=false){
+ function sync(observer,bearing,enabled,canStart=true,subject=null,coverage='auto',movable=false,hold=false){
+  // While the observer is being dragged, only move the camera over the terrain
+  // already loaded; acquisition for the new point starts when the drag ends.
+  if(hold&&movable&&enabled&&(renderer&&ready||previous)){const at={...observer};if(renderer&&ready){const h=cachedGround(at);moved=location.lat!==at.lat||location.lon!==at.lon;ground=moved?cameraGround({renderer,location},at,h?.height??null)??ground:(h?.height??ground);coarseCamera=!!h?.coarse}viewLocation=at;return}
   const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
   const near=region(1025,false,observer,target),plan=fieldMeshAcquisition(observer,bearing,coverage);
   if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&(!h.coarse||done)){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({renderer,location},observer,h.height):h.height;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動'):'3D 地形再利用';return}}
