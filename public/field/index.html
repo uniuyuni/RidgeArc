@@ -95,7 +95,7 @@ function labLocationLabel(lat,lon,role){
  return name+(showLabCoordinates?' · '+lat.toFixed(5)+', '+lon.toFixed(5):'');
 }
 function setLabSubject(lat,lon){state.subject.lat=lat;state.subject.lon=lon}
-function updateLabSubject(p){if(searchLab?.mapClick({lat:e.latlng.lat,lon:e.latlng.lng}))return;if(subjectPicking){subjectPicking=false;$('subjectPickHint').hidden=true}state.subject.locked=true;setLabSubject(p.lat,p.lng);draw()}
+function updateLabSubject(p){if(searchLab?.mapClick({lat:p.lat,lon:p.lng}))return;if(subjectPicking){subjectPicking=false;$('subjectPickHint').hidden=true}state.subject.locked=true;setLabSubject(p.lat,p.lng);draw()}
 function toggleLabSubjectLock(){if(state.subject.locked){state.subject.distance=labDistance(state.lat,state.lon,state.subject.lat,state.subject.lon);state.subject.locked=false}else state.subject.locked=true;draw()}
 function subjectKey(p){return p.lat.toFixed(7)+','+p.lon.toFixed(7)}
 function syncLabSubject(){
