@@ -49,6 +49,16 @@ try{
  assert.match(await page.locator('.subjectLabLabel').innerText(),/女岩/);
  assert.equal((await page.locator('#clock').innerText()).trim(),'07:03');
  assert.equal(await page.locator('#date').inputValue(),'2026-11-30');
+ // Clearing the date (picker clear/reset button) must keep the last valid date instead of breaking the timeline with NaN.
+ await page.locator('#date').fill('');await page.locator('#date').dispatchEvent('change');
+ assert.equal(await page.locator('#date').inputValue(),'2026-11-30');
+ assert.doesNotMatch(await page.locator('#ridgeStats').innerText(),/NaN/);
+ {
+  const before=errors.length,box=await page.locator('#timeCanvas').boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+80);await page.mouse.down();await page.mouse.move(box.x+box.width/2-40,box.y+80,{steps:3});await page.mouse.move(box.x+box.width/2,box.y+80,{steps:3});await page.mouse.up();
+  assert.equal(errors.length,before,'timeline drag after clearing date: '+errors.slice(before).join(' | '));
+  assert.equal(await page.locator('#date').inputValue(),'2026-11-30');
+ }
  if(!live){
   const dome=page.locator('#map .sky-dome-overlay'),track=dome.locator('.sky-track');
   assert.equal(await dome.locator('.sky-current').count(),1);
