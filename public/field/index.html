@@ -219,8 +219,8 @@ function drawLoupeScene(c,w,h){
  if(state.layers.has('太陽の軌跡')){for(let hour=0;hour<24;hour+=state.fov>100?2:1){let p=solar(hour),[x,y]=coords(p);if(p.alt< -2||x<16||x>w-16||y<14||y>h-25)continue;reserveTime(hh(hour),x,y-6,'10px system-ui','#f4e5cb',2)}}
  if(state.layers.has('太陽')){let [x,y]=coords(s);if(x>=0&&x<=w&&y>=0&&y<=h-20&&s.alt>=-3){if(showSunMarker(s,state,w,sunOptions)){const hor=horizon(profile,s.az),hidden=hor!=null&&s.alt<=hor;if(!hidden||state.layers.has('遮蔽中の太陽・軌跡'))drawSunMarker(c,x,y,hidden)}let q=y-Math.max(5,solarDisplayRadius(s,state,w,sunOptions))-9;reserveTime(hh(t),x,q,'bold 11px system-ui','#fff0c7',3)}}
 
- if(!profile){c.fillStyle='#e5edf0';c.textAlign='center';c.font='12px system-ui';c.fillText('地形未取得 · 太陽位置のみ表示',w/2,h*.75)}
- else{for(let x=0;x<w;x+=3){let az=wrap(state.az+(x-w/2)*state.fov/w);if(!directionComplete(profile,az)){c.fillStyle='#d6a56a88';c.fillRect(x,h-29,2,3)}}}
+ if(!profile&&$('ridge').dataset.activeRenderer!=='mesh'){c.fillStyle='#e5edf0';c.textAlign='center';c.font='12px system-ui';c.fillText('地形未取得 · 太陽位置のみ表示',w/2,h*.75)}
+ else if(profile){for(let x=0;x<w;x+=3){let az=wrap(state.az+(x-w/2)*state.fov/w);if(!directionComplete(profile,az)){c.fillStyle='#d6a56a88';c.fillRect(x,h-29,2,3)}}}
  if(state.layers.has('山名・標高'))drawNamedPeaks(c,w,h,timeLabels.map(t=>t.box));
  c.save();c.textAlign='center';c.strokeStyle='#293d55';for(const t of timeLabels){c.font=t.font;c.lineWidth=t.lineWidth;c.fillStyle=t.fill;c.strokeText(t.text,t.x,t.y);c.fillText(t.text,t.x,t.y)}c.restore();
  if(labSearch.active){drawLabTarget(c,w,h);searchLab?.drawAnchor(c,w,h)}
