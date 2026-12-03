@@ -66,7 +66,11 @@ export function createFieldMeshPreview(notify=()=>{}){
      else if(m.type==='error'){fail(Error(m.message));return}
      else if(m.type==='cameraGround'){cameraGrid=m}
      else if(m.type==='buildingGround'&&movableMode){localGrids=m.grids.filter(g=>g.region.z!==cameraGrid?.region.z).sort((a,b)=>b.region.z-a.region.z)}
-     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
+     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);
+      // A near-only acquisition has no regional base to recover a missing
+      // observer sample from; the kept complete scene's surface stands in.
+      if(m.layer==='near'&&!Number.isFinite(m.ground)&&nearOnly&&previous){const h=renderedSurface(previous,location);if(Number.isFinite(h))m.ground=h}
+      if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
      else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={nearOnly,phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};if(nearOnly){message=ready?(m.nearMissing||m.tileFailures?'3D 一部欠損（遠景は再利用）':'3D 取得完了（遠景は再利用）'):'3D 視点標高未取得';notify();return}dropPrevious();message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
@@ -92,6 +96,7 @@ export function createFieldMeshPreview(notify=()=>{}){
    // terrain) is drawn first from the new camera; the new near mesh is drawn on
    // top as soon as it exists. Both renderers use a transparent sky.
    if(underlay&&previous.groundKey!==viewLocation.lat+','+viewLocation.lon){previous.groundKey=viewLocation.lat+','+viewLocation.lon;previous.viewGround=cameraGround(previous,viewLocation,null)??previous.ground}
+   globalThis.__ridgearcMeshDebug=()=>({ready,done,nearOnly,ground,moved,underlay:!!underlay,viewLocation,location,previousLocation:previous?.location??null,previousGround:previous?.ground??null,previousViewGround:previous?.viewGround??null,probe:previous&&viewLocation?renderedSurface(previous,viewLocation):null});
    const scenes=[];
    if(underlay)scenes.push({...previous,ground:current?ground:previous.viewGround,moved:true,underlay:true});
    if(current)scenes.push({renderer,surface,location,ground,acquisition,water,moved,underlay:false});
