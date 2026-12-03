@@ -98,7 +98,9 @@ export function createFieldMeshPreview(notify=()=>{}){
    if(underlay&&previous.groundKey!==viewLocation.lat+','+viewLocation.lon){previous.groundKey=viewLocation.lat+','+viewLocation.lon;previous.viewGround=cameraGround(previous,viewLocation,null)??previous.ground}
    globalThis.__ridgearcMeshDebug=()=>({ready,done,nearOnly,ground,moved,underlay:!!underlay,viewLocation,location,previousLocation:previous?.location??null,previousGround:previous?.ground??null,previousViewGround:previous?.viewGround??null,probe:previous&&viewLocation?renderedSurface(previous,viewLocation):null});
    const scenes=[];
-   if(underlay)scenes.push({...previous,ground:current?ground:previous.viewGround,moved:true,underlay:true});
+   // The kept scene's coarse surface can sit above the fine ground at the new
+   // point; an eye below it would fill the view with the inside of a hill.
+   if(underlay)scenes.push({...previous,ground:current&&Number.isFinite(ground)?Math.max(ground,previous.viewGround??-Infinity):previous.viewGround,moved:true,underlay:true});
    if(current)scenes.push({renderer,surface,location,ground,acquisition,water,moved,underlay:false});
    let top=null;
    for(const scene of scenes){
