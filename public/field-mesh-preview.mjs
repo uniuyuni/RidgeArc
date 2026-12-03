@@ -61,7 +61,7 @@ export function createFieldMeshPreview(notify=()=>{}){
      else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
-     else if(m.type==='done'){done=true;dropPrevious();message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
+     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};dropPrevious();message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
      notify();
     }catch(e){fail(e)}
    };

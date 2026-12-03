@@ -33,11 +33,14 @@ export async function fetchWithRetry(url,{fetcher=fetch,wait=ms=>new Promise(r=>
 // are remembered for a day, data tiles for 30 days.
 const TILE_CACHE='ridgearc-gsi-tiles-v1',DATA_TTL=30*86400000,MISSING_TTL=86400000;
 let tileCache=null;
+// Fetch counters for acquisition diagnostics (per worker).
+export const tileStats={cacheHits:0,network:0,networkMs:0};
 function openTileCache(){if(tileCache)return tileCache;tileCache=(typeof caches==='object'&&caches?.open?caches.open(TILE_CACHE):Promise.resolve(null)).catch(()=>null);return tileCache}
 export async function fetchTileCached(url,options={}){
  const cache=await openTileCache(),consume=options.consume??(r=>r);
- if(cache){try{const hit=await cache.match(url);if(hit){const age=Date.now()-Date.parse(hit.headers.get('x-ridgearc-cached')||hit.headers.get('date')||0);if(age>=0&&age<(hit.status===404?MISSING_TTL:DATA_TTL))return consume(hit)}}catch{}}
- return fetchWithRetry(url,{...options,consume:async r=>{
+ if(cache){try{const hit=await cache.match(url);if(hit){const age=Date.now()-Date.parse(hit.headers.get('x-ridgearc-cached')||hit.headers.get('date')||0);if(age>=0&&age<(hit.status===404?MISSING_TTL:DATA_TTL)){tileStats.cacheHits++;return consume(hit)}}}catch{}}
+ tileStats.network++;const started=performance.now();
+ return fetchWithRetry(url,{...options,consume:async r=>{tileStats.networkMs+=performance.now()-started;
   if(cache&&(r.ok||r.status===404)){try{const body=r.status===404?null:await r.clone().blob(),headers=new Headers({'x-ridgearc-cached':new Date().toUTCString(),'content-type':r.headers.get('content-type')||'image/png'});await cache.put(url,new Response(body,{status:r.status,headers}))}catch{}}
   return consume(r);
  }});
