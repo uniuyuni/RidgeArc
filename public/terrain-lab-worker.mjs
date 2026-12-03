@@ -38,7 +38,7 @@ self.onmessage=async({data})=>{
   phase('near');
   if(data.movable)postMessage({type:'cameraGround',region:r,heights:originalHeights});
   send(near,'near','near',{buildMs:performance.now()-t,waterRepair:nearWaterRepair,subjectPoint,subjectHeight,subjectSource,boundaryStats,mappedWater});
-  if(data.fixture||data.nearOnly){postMessage({type:'done',...tileStatus()});return}
+  if(data.fixture||data.nearOnly){postMessage({type:'done',phases,...tileStatus()});return}
   postMessage({type:'progress',source:'独立水域マスク',done:0,total:2});
   const fineMask=await loadSeaMask(14,6,getTile,observer);postMessage({type:'progress',source:'独立水域マスク',done:1,total:2});
   const coarseMask=await loadSeaMask(12,6,getTile,observer);

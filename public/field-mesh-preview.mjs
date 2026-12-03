@@ -15,16 +15,21 @@ export function createFieldMeshPreview(notify=()=>{}){
  let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,localGrids=[],viewLocation=null,moved=false,movableMode=false,coarseCamera=false;
  // Search Lab: the last complete scene stays visible while a new location loads
  // or after it fails, instead of leaving the landscape empty.
- let previous=null,lastPaint=0,idleTimer=0,meshRevision=0;const rendered=new WeakMap();
+ let previous=null,lastPaint=0,idleTimer=0,meshRevision=0;
+ // After a short move the kept complete scene remains the distant terrain
+ // (its 85 km base still covers the new view), so only the near mesh around
+ // the new observer is acquired. Farther moves rebuild everything.
+ let nearOnly=false;const FAR_REUSE_M=10000;
+ const distanceM=(a,b)=>{const k=Math.PI/180,x=(b.lon-a.lon)*k*Math.cos((a.lat+b.lat)/2*k),y=(b.lat-a.lat)*k;return Math.hypot(x,y)*6371000};const rendered=new WeakMap();
  function dropPrevious(){previous?.renderer.gl.getExtension('WEBGL_lose_context')?.loseContext();previous=null}
  function close(retainWorker=false,keepScene=false){
   epoch++;if(!retainWorker){worker?.terminate();worker=null;}
   // Only a complete scene replaces the kept one; a partial (near-only) scene
   // would hide the distant terrain the kept scene still provides.
-  if(keepScene&&renderer&&ready&&(done||!previous)){dropPrevious();previous={renderer,surface,location,ground,acquisition,water}}
+  if(keepScene&&renderer&&ready&&!nearOnly&&(done||!previous)){dropPrevious();previous={renderer,surface,location,ground,acquisition,water,complete:done}}
   else renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
   if(!keepScene)dropPrevious();
-  renderer=null;surface=null;ready=false;done=false;ground=null;water=false;cameraGrid=null;localGrids=[];viewLocation=null;moved=false;coarseCamera=false;
+  renderer=null;surface=null;ready=false;done=false;ground=null;water=false;cameraGrid=null;localGrids=[];viewLocation=null;moved=false;coarseCamera=false;nearOnly=false;
  }
  function cachedGround(observer){for(const grid of [cameraGrid,...localGrids].filter(Boolean)){const r=grid.region,[x,y]=pixelXY(observer.lat,observer.lon,r.z),pad=grid===cameraGrid?24:2;if(x<r.x+pad||y<r.y+pad||x>=r.x+r.size-1-pad||y>=r.y+r.size-1-pad)continue;const h=groundAt(r,grid.heights,observer.lat,observer.lon);if(Number.isFinite(h))return {height:h,coarse:grid!==cameraGrid}}return null}
  // Height of the rendered surface below a moved camera. Coarse regional grids
@@ -35,15 +40,18 @@ export function createFieldMeshPreview(notify=()=>{}){
   try{const hit=scene.renderer.inspect({projection:'perspective',az:0,pitch:-90,fov:1,mode:'detail',meshStep:'1',seaMode:'mesh',eye:top,camera:{frame:cameraFrame(scene.location,at),position:surfacePoint(at.lat,at.lon,top,scene.location)}},0,0);return hit&&Number.isFinite(hit.distance)?top-hit.distance:null}catch{return null}
  }
  function cameraGround(scene,at,fallbackHeight){const h=renderedSurface(scene,at);return Number.isFinite(h)?(Number.isFinite(fallbackHeight)?Math.max(h,fallbackHeight):h):fallbackHeight}
- function sync(observer,bearing,enabled,canStart=true,subject=null,coverage='auto',movable=false){
+ function sync(observer,bearing,enabled,canStart=true,subject=null,coverage='auto',movable=false,hold=false){
+  // While the observer is dragged, only the camera moves over the terrain
+  // already loaded; acquisition for the new point starts on release.
+  if(hold&&movable&&enabled&&(renderer&&ready||previous)){const at={...observer};if(renderer&&ready){const h=cachedGround(at);moved=location.lat!==at.lat||location.lon!==at.lon;ground=moved?cameraGround({renderer,location},at,h?.height??null)??ground:(h?.height??ground);coarseCamera=!!h?.coarse}viewLocation=at;return}
   const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
   const near=region(1025,false,observer,target),plan=fieldMeshAcquisition(observer,bearing,coverage);
-  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&(!h.coarse||done)){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({renderer,location},observer,h.height):h.height;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動'):'3D 地形再利用';return}}
+  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&!h.coarse){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({renderer,location},observer,h.height):h.height;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=(moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動'):'3D 地形再利用')+(nearOnly?'（遠景は前の地形）':'');return}}
   // Distant subject changes that do not change the near footprint reuse it.
   const next=enabled?[observer.lat,observer.lon,near.x,near.y,plan.legacyCoast].join('/'): '';
   if(next===key)return;
   close(!!worker&&done&&enabled&&canStart,movable&&enabled&&canStart);key='';if(!enabled||!canStart)return;key=next;location={...observer};viewLocation=location;movableMode=movable;targetPoint=target;acquisitionBearing=bearing;acquisition=plan;lastMainView=null;
-  const token=epoch;message='3D 地形取得中';
+  const token=epoch;nearOnly=!!(movable&&previous?.complete&&!plan.legacyCoast&&distanceM(previous.location,observer)<=FAR_REUSE_M);message=nearOnly?'3D 近景取得中':'3D 地形取得中';
   try{
    surface=document.createElement('canvas');
    renderer=createMeshRenderer(surface,observer,{transparentSky:true});
@@ -61,15 +69,15 @@ export function createFieldMeshPreview(notify=()=>{}){
      else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
-     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};dropPrevious();message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
+     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={nearOnly,phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};if(nearOnly){message=ready?(m.nearMissing||m.tileFailures?'3D 一部欠損（遠景は再利用）':'3D 取得完了（遠景は再利用）'):'3D 視点標高未取得';notify();return}dropPrevious();message=ready?(m.nearMissing||m.missingSamples||m.tileFailures?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
      notify();
     }catch(e){fail(e)}
    };
-   worker.postMessage({observer,subject:target,bearing:plan.bearing,allAround:plan.allAround,preserveRelief:false,movable});
+   worker.postMessage({observer,subject:target,bearing:plan.bearing,allAround:plan.allAround,preserveRelief:false,movable,nearOnly});
   }catch(e){close();message='3D 失敗：'+e.message;notify()}
  }
  function paint(ctx,w,h,view,profile,options={}){
-  const current=renderer&&ready,underlay=previous&&viewLocation&&!done;
+  const current=renderer&&ready,underlay=previous&&viewLocation&&(!done||nearOnly);
   if((!current&&!underlay)||!(w>0&&h>0))return false;
   // The perspective intermediate cannot represent a 180-degree frame or
   // some steep views. The existing FIELD renderer remains the fallback.
