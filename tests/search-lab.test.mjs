@@ -19,3 +19,16 @@ test('regional evidence combines distinct locations at different times, not repe
 
 import {evidenceColor,evidenceCellKey} from '../public/location-search-regions.mjs';
 test('date gradient fixed to selected period and same cell key',()=>{assert.equal(evidenceColor('visible','2026-11-30','2026-11-30',11),'#115c45');assert.equal(evidenceColor('visible','2026-12-10','2026-11-30',11),'#a7d5bc');assert.equal(evidenceCellKey({lat:36.8,lon:137},{center:{lat:36.8,lon:137}}),'0,0')});
+test('composition area search returns cells within the radius-linked tolerance',async()=>{
+ const {searchSubjectArea,pointTolerance,areaGrid}=await import('../public/location-search-engine.mjs');
+ assert.equal(pointTolerance(100,1000,{maxAngle:1}),1);
+ assert.ok(Math.abs(pointTolerance(20000,1000,{maxAngle:1})-Math.atan2(200,20000)*180/Math.PI)<1e-9);
+ const center={lat:36.81668,lon:137.03949};assert.ok(areaGrid(center,1000,100).length>300);
+ const subject={lat:36.81457,lon:137.04533},stages=[];
+ const r=await searchSubjectArea({subject,center,date:'2026-11-30',minute:240,minuteEnd:600,days:30,areaRadiusM:1000,eyeHeight:1.6,subjectHeight:20,maxAngle:1},{sample:async p=>Float64Array.from(p,()=>0),onPartial:p=>stages.push(p.stage)});
+ assert.ok(r.matched>0);assert.equal(stages[0],'geometry');
+ for(const p of r.results){assert.ok(p.align.separation<=p.tolerance+1e-9);assert.ok(p.tolerance<=1);assert.ok(p.cell&&Number.isInteger(p.cell.i))}
+ assert.ok(r.grid.points.length>0);
+ const tight=await searchSubjectArea({subject,center,date:'2026-11-30',minute:240,minuteEnd:600,days:30,areaRadiusM:1000,eyeHeight:1.6,subjectHeight:20,maxAngle:.1},{sample:async p=>Float64Array.from(p,()=>0)});
+ assert.ok(tight.matched<r.matched);
+});
