@@ -1,5 +1,5 @@
 import {R,DEG,destination,sunPosition,wrap,visibilityEstimate,clamp,angleDelta} from './core.mjs';
-import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment} from './location-geometry.mjs';
+import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment,angularSeparation} from './location-geometry.mjs';
 import {sampleElevationBatch} from './terrain-store.mjs';
 
 const LIMIT=2400,MAX_VERIFY=64;
@@ -66,7 +66,7 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
  for(const result of results.filter(r=>r.los.status!=='blocked')){
   const sun=result.align.sun,span=sun.radius/Math.max(.05,Math.cos(sun.alt*DEG)),start=solarPoints.length;
   for(const az of [sun.az-span,sun.az,sun.az+span]){
-   for(const d of horizonDistances)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
+   for(const d of sunDiskDistances)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
   }
   solarJobs.push({result,sun,span,start});
  }
@@ -76,8 +76,8 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
   const rows=[];
   for(let j=0;j<3;j++){
    let max=-Infinity,complete=true;
-   for(let k=0;k<horizonDistances.length;k++){
-    const d=horizonDistances[k],z=solarHeights[start+j*horizonDistances.length+k];
+   for(let k=0;k<sunDiskDistances.length;k++){
+    const d=sunDiskDistances[k],z=solarHeights[start+j*sunDiskDistances.length+k];
     if(!isNum(z)){complete=false;continue}
     max=Math.max(max,Math.atan2(z-result.observer.height-d*d/(2*R),d)/DEG);
    }
@@ -96,6 +96,10 @@ function lastContact(date,p,eye){
  return null;
 }
 const horizonDistances=[10,20,40,80,150,250,400,600,800,1000,1500,2000,...Array.from({length:24},(_,i)=>2500+500*i),...Array.from({length:28},(_,i)=>15000+2000*i)];
+// Sun-disc occlusion for subject searches: distant ranges (e.g. Tateyama seen
+// from Amaharashi, 50-65 km) need 250 m steps beyond 14 km, or crests are
+// skipped and a hidden sun is judged visible.
+const sunDiskDistances=[...horizonDistances.filter(d=>d<=14000),...Array.from({length:224},(_,i)=>14250+250*i)];
 // G4: coarse regional grid, last 20 min of sunset at each site. The known
 // bare-ground sample can reject a candidate, never certify unsampled terrain.
 export async function searchHorizonLocations(req,options={}){
@@ -151,3 +155,53 @@ export async function inspectLocation(req,options={}){requireRequest(req);const 
  if(dates.length>1&&dates.indexOf(date)%16===0){ctx.onProgress('指定地点の日時検証 '+(dates.indexOf(date)+1)+'/'+dates.length);await new Promise(r=>setTimeout(r,0))}}
  found.sort((a,b)=>a.align.separation-b.align.separation);const results=[];for(let i=0;i<found.length;i+=8){const verified=await verifySubjectBatch(found.slice(i,i+8),target,ctx);results.push(...verified);ctx.onPartial({kind:'G5',stage:'verified',results:verified,checked:results.length,matched:found.length})}
  return {status:'sampled',results,best,matched:found.length};}
+
+// Composition search over an area (Search Lab v1). The composition is the
+// sun's on-screen offset from the subject. Every grid point inside the search
+// circle is tested at every sampled date/time; a point is a candidate when its
+// best separation from the composition is within its own tolerance. The
+// tolerance follows the search radius: being areaTolerance x radius metres
+// away from an exact match is accepted, converted to an angle at the point's
+// distance from the subject, and capped at maxAngle degrees.
+export function areaGrid(center,radiusM,spacingM){
+ const out=[],n=Math.floor(radiusM/spacingM);
+ for(let j=-n;j<=n;j++)for(let i=-n;i<=n;i++){const e=i*spacingM,nn=j*spacingM,d=Math.hypot(e,nn);if(d>radiusM+1e-6)continue;const [lat,lon]=destination(center.lat,center.lon,Math.atan2(e,nn)/DEG,d);if(validPoint({lat,lon}))out.push({lat,lon,i,j})}
+ return out;
+}
+export function pointTolerance(distanceToSubject,radiusM,{areaTolerance=.2,maxAngle=1}={}){
+ const spatial=Math.atan2(areaTolerance*radiusM,Math.max(1,distanceToSubject))/DEG;return Math.min(maxAngle,spatial);
+}
+export async function searchSubjectArea(req,options={}){
+ requireRequest(req);
+ const ctx=session(options),radius=req.areaRadiusM,days=req.days??1,maxAngle=req.maxAngle??1,areaTolerance=req.areaTolerance??.2,h0=req.horizontalOffset??0,v0=req.verticalOffset??0;
+ if(!isNum(radius)||radius<100||radius>30000||!Number.isInteger(days)||days<1||days>366||!isNum(maxAngle)||maxAngle<=0||maxAngle>10||!isNum(h0)||Math.abs(h0)>30||!isNum(v0)||Math.abs(v0)>10)throw Error('探索範囲が上限外です');
+ const end=req.minuteEnd??req.minute;if(!isNum(end)||end<req.minute||end>=1440)throw Error('時刻範囲が不正です');
+ const spacing=req.spacingM??Math.max(20,Math.min(250,Math.round(radius/25))),grid=areaGrid(req.center,radius,spacing);
+ ctx.onProgress('探索範囲の標高取得 '+grid.length+'点');
+ const heights=await ctx.sample([endpoint(req.subject.lat,req.subject.lon),...grid.map(p=>endpoint(p.lat,p.lon))]);
+ if(!isNum(heights[0]))return {kind:'G5A',status:'unknown',reason:'被写体標高未取得',sampled:0,results:[],grid:{spacing,points:[]}};
+ const target={...req.subject,height:heights[0]+req.subjectHeight};
+ const points=grid.map((p,k)=>{const ground=heights[k+1];if(!isNum(ground))return {...p,ground:null};const observer={lat:p.lat,lon:p.lon,height:ground+req.eyeHeight},dir=targetDirection(observer,target);return {...p,ground,observer,dir,tolerance:pointTolerance(dir.distance,radius,{areaTolerance,maxAngle}),best:null}});
+ const live=points.filter(p=>p.observer&&p.dir.distance>=(req.minM??50));
+ const dates=validDateList(req.date,days),times=[];for(let m=req.minute;m<=end;m+=5)times.push(m);if(times.at(-1)!==end)times.push(end);
+ // The desired sun direction at a point is the subject direction shifted by
+ // the composition offset; the sun direction varies negligibly over the area.
+ for(let di=0;di<dates.length;di++){check(ctx);const date=dates[di];
+  for(const minute of times){const sun=sunPosition(date,minute,req.center.lat,req.center.lon);if(sun.alt<-1.5)continue;
+   for(const p of live){const sep=angularSeparation({az:wrap(p.dir.az+h0),alt:p.dir.alt+v0},sun);if(!p.best||sep<p.best.sep)p.best={sep,date,minute}}}
+  if(di%8===7){ctx.onProgress('日時探索 '+(di+1)+'/'+dates.length);await new Promise(r=>setTimeout(r,0))}
+ }
+ const results=[];
+ for(const p of live){if(!p.best||p.best.sep>p.tolerance+3)continue;
+  const at=m=>evaluateAlignment(p.observer,target,p.best.date,m,{tolerance:p.tolerance,centerOnly:true,horizontalOffset:h0,verticalOffset:v0});
+  let a=Math.max(0,p.best.minute-5),b=Math.min(1439,p.best.minute+5);while(b-a>1/60){const x=a+(b-a)/3,y=b-(b-a)/3;if(at(x).separation<at(y).separation)b=y;else a=x}
+  const minute=(a+b)/2,align=at(minute);if(!align.matched)continue;
+  results.push({lat:p.lat,lon:p.lon,cell:{i:p.i,j:p.j,spacing},date:p.best.date,minute,align,observer:p.observer,target,distance:align.target.distance,tolerance:p.tolerance,deviation:align.separation/Math.max(1e-6,p.tolerance),status:'geometry-pending'});
+ }
+ results.sort((x,y)=>x.deviation-y.deviation);
+ const ground={spacing,center:req.center,points:points.filter(p=>isNum(p.ground)).map(p=>({i:p.i,j:p.j,lat:p.lat,lon:p.lon,ground:p.ground}))};
+ ctx.onPartial({kind:'G5A',stage:'geometry',results,grid:ground,sampled:grid.length,matched:results.length,checked:0});
+ const verified=[];
+ for(let i=0;i<results.length;i+=16){check(ctx);const batch=await verifySubjectBatch(results.slice(i,i+16),target,ctx);for(const r of batch)r.status=r.los.status==='blocked'?'blocked':r.status;verified.push(...batch);ctx.onPartial({kind:'G5A',stage:'verified',results:batch,sampled:grid.length,matched:results.length,checked:verified.length});await new Promise(r=>setTimeout(r,0))}
+ return {kind:'G5A',status:'sampled',sampled:grid.length,matched:results.length,checked:verified.length,results:verified,grid:ground,target,missing:points.length-live.length,policy:{spacing,maxAngle,areaTolerance,days,times:times.length}};
+}
