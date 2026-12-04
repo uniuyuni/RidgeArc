@@ -66,7 +66,7 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
  for(const result of results.filter(r=>r.los.status!=='blocked')){
   const sun=result.align.sun,span=sun.radius/Math.max(.05,Math.cos(sun.alt*DEG)),start=solarPoints.length;
   for(const az of [sun.az-span,sun.az,sun.az+span]){
-   for(const d of horizonDistances)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
+   for(const d of sunDiskDistances)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
   }
   solarJobs.push({result,sun,span,start});
  }
@@ -76,8 +76,8 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
   const rows=[];
   for(let j=0;j<3;j++){
    let max=-Infinity,complete=true;
-   for(let k=0;k<horizonDistances.length;k++){
-    const d=horizonDistances[k],z=solarHeights[start+j*horizonDistances.length+k];
+   for(let k=0;k<sunDiskDistances.length;k++){
+    const d=sunDiskDistances[k],z=solarHeights[start+j*sunDiskDistances.length+k];
     if(!isNum(z)){complete=false;continue}
     max=Math.max(max,Math.atan2(z-result.observer.height-d*d/(2*R),d)/DEG);
    }
@@ -96,6 +96,10 @@ function lastContact(date,p,eye){
  return null;
 }
 const horizonDistances=[10,20,40,80,150,250,400,600,800,1000,1500,2000,...Array.from({length:24},(_,i)=>2500+500*i),...Array.from({length:28},(_,i)=>15000+2000*i)];
+// Sun-disc occlusion for subject searches: distant ranges (e.g. Tateyama seen
+// from Amaharashi, 50-65 km) need 250 m steps beyond 14 km, or crests are
+// skipped and a hidden sun is judged visible.
+const sunDiskDistances=[...horizonDistances.filter(d=>d<=14000),...Array.from({length:224},(_,i)=>14250+250*i)];
 // G4: coarse regional grid, last 20 min of sunset at each site. The known
 // bare-ground sample can reject a candidate, never certify unsampled terrain.
 export async function searchHorizonLocations(req,options={}){
