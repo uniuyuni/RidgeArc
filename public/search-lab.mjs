@@ -1,6 +1,6 @@
 import {targetDirection} from './location-geometry.mjs';
 import {sampleElevationBatch} from './terrain-store.mjs';
-import {angleDelta,destination,wrap} from './core.mjs';
+import {angleDelta,destination,wrap,sunPosition} from './core.mjs';
 import {pointTolerance,areaCell} from './location-search-engine.mjs';
 import {areaClass,candidateKey,resultClass,regionalEvidence,evidenceColor,evidenceCellKey} from './location-search-regions.mjs';
 export function compositionOffsets(target,anchor){return {horizontalOffset:angleDelta(target.az,anchor.az),verticalOffset:target.alt-anchor.alt}}
@@ -10,6 +10,18 @@ export function defaultEndDate(start){
  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(start??'');if(!m)return '';
  const y=+m[1],mo=+m[2]-1+2,d=+m[3],last=new Date(Date.UTC(y,mo+1,0)).getUTCDate(),t=new Date(Date.UTC(y,mo,Math.min(d,last)));
  return Number.isFinite(t.getTime())&&new Date(Date.UTC(y,+m[2]-1,d)).getUTCDate()===d?t.toISOString().slice(0,10):'';
+}
+// Below this the sun no longer lights the sky (civil twilight ends).
+export const NIGHT_SUN_ALT=-6;
+// Composition sun when none has been placed: the sun now; when it is below
+// NIGHT_SUN_ALT, the sun on the horizon (alt 0) at the sunrise or sunset
+// nearest in time, before or after now.
+export function initialSunTarget(date,minute,lat,lon){
+ const at=m=>sunPosition(date,m,lat,lon),now=at(minute);
+ if(now.alt>=NIGHT_SUN_ALT)return {az:now.az,alt:now.alt};
+ const cross=dir=>{for(let o=5;o<=1440;o+=5)if(at(minute+dir*o).alt>=0){let lo=o-5,hi=o;while(hi-lo>1/60){const mid=(lo+hi)/2;if(at(minute+dir*mid).alt>=0)hi=mid;else lo=mid}return minute+dir*hi}return null},
+ c=[cross(1),cross(-1)].filter(m=>m!==null).sort((a,b)=>Math.abs(a-minute)-Math.abs(b-minute))[0];
+ return c===undefined?{az:now.az,alt:now.alt}:{az:at(c).az,alt:0};
 }
 export function mountSearchLab({getState,getTarget,getDate,getTime,getMap,project,select,refresh,active,fitDates,dateAt,dayNum}){
  const $=id=>document.getElementById(id),panel=$('searchLabPanel'),kind=$('searchLabKind'),status=$('searchLabStatus');
@@ -32,8 +44,8 @@ export function mountSearchLab({getState,getTarget,getDate,getTime,getMap,projec
  centerHandle.on('click',e=>{if(e.originalEvent)pickAt(map.mouseEventToLatLng(e.originalEvent))}).on('dragstart',invalidate).on('drag',()=>setCenter(centerHandle.getLatLng())).on('dragend',()=>renderArea());
  ringHit=L.circle([0,0],{color:'#e34c53',opacity:0,weight:24,fill:false,interactive:true,className:'searchLabRingHit'});
  ringHit.on('add',()=>{const el=ringHit.getElement();if(!el)return;L.DomEvent.disableClickPropagation(el);let drag=null;
- const finish=e=>{if(!drag||e.pointerId!==drag.id)return;const old=drag;drag=null;el.classList.remove('dragging');if(old.mapDragging)map.dragging.enable();if(el.hasPointerCapture?.(e.pointerId))el.releasePointerCapture(e.pointerId);e.stopPropagation();if(e.type==='pointerup'&&!old.moved)pickAt(old.at)};
- el.addEventListener('pointerdown',e=>{if(e.button!==0||drag)return;e.preventDefault();e.stopPropagation();drag={id:e.pointerId,mapDragging:map.dragging.enabled(),x:e.clientX,y:e.clientY,at:map.mouseEventToLatLng(e),moved:false};map.dragging.disable();el.setPointerCapture(e.pointerId);el.classList.add('dragging')});
+ const finish=e=>{if(!drag||e.pointerId!==drag.id)return;const old=drag;drag=null;el.classList.remove('dragging');if(old.mapDragging)map.dragging.enable();if(el.hasPointerCapture?.(e.pointerId))el.releasePointerCapture(e.pointerId);e.stopPropagation()};
+ el.addEventListener('pointerdown',e=>{if(e.button!==0||drag)return;e.preventDefault();e.stopPropagation();drag={id:e.pointerId,mapDragging:map.dragging.enabled(),x:e.clientX,y:e.clientY,moved:false};map.dragging.disable();el.setPointerCapture(e.pointerId);el.classList.add('dragging')});
  el.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;e.preventDefault();e.stopPropagation();if(!drag.moved){if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;drag.moved=true;invalidate()}const p=map.mouseEventToLatLng(e),c=center??point(),d=targetDirection({...c,height:0},{lat:p.lat,lon:p.lng,height:0});radiusM=Math.max(100,Math.min(5000,Math.round(d.distance/10)*10));area.setRadius(radiusM);ringHit.setRadius(radiusM);$('searchLabArea').textContent='探索半径 '+(radiusM/1000).toFixed(2)+' km'});
  for(const event of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(event,finish);
  el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation()});

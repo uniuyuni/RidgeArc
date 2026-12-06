@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {searchSubjectArea,areaGrid,areaCell} from '../public/location-search-engine.mjs';
 import {areaClass,SUN_SHOWN_MIN} from '../public/location-search-regions.mjs';
-import {defaultEndDate} from '../public/search-lab.mjs';
+import {defaultEndDate,initialSunTarget} from '../public/search-lab.mjs';
 import {targetDirection} from '../public/location-geometry.mjs';
 import {sunPosition,destination,angleDelta} from '../public/core.mjs';
 
@@ -90,3 +90,12 @@ test('default search end is two months later, clamped to the month end',()=>{
  assert.equal(defaultEndDate('2026-12-30'),'2027-02-28');
  assert.equal(defaultEndDate(''),'');assert.equal(defaultEndDate('2026-02-30'),'');assert.equal(defaultEndDate(undefined),'');
 });
+
+// Initial composition sun: the sun now, or at night the horizon sun at the nearest sunrise/sunset.
+{const date='2026-11-30',lat=36.8,lon=137,alt=m=>sunPosition(date,m,lat,lon).alt;
+ let rise,set;for(let m=0;m<1440;m++)if(alt(m)<0&&alt(m+1)>=0)rise=m+1;else if(alt(m)>=0&&alt(m+1)<0)set=m;
+ const near=(m,az)=>Math.abs(angleDelta(sunPosition(date,m,lat,lon).az,az))<1;
+ test('initialSunTarget keeps the current sun by day',()=>{assert.deepEqual(initialSunTarget(date,720,lat,lon),{az:sunPosition(date,720,lat,lon).az,alt:alt(720)})});
+ test('initialSunTarget at 22:00 is the evening sunset on the horizon',()=>{const t=initialSunTarget(date,1320,lat,lon);assert.equal(t.alt,0);assert.ok(t.az>235&&t.az<250,String(t.az));assert.ok(near(set,t.az));assert.ok(!near(rise,t.az))});
+ test('initialSunTarget at 03:00 is the next sunrise on the horizon',()=>{const t=initialSunTarget(date,180,lat,lon);assert.equal(t.alt,0);assert.ok(t.az>110&&t.az<125,String(t.az));assert.ok(near(rise,t.az))});
+ test('initialSunTarget in twilight keeps the current sun',()=>{const m=set+15,t=initialSunTarget(date,m,lat,lon);assert.ok(alt(m)<0&&alt(m)>-6);assert.deepEqual(t,{az:sunPosition(date,m,lat,lon).az,alt:alt(m)})})}
