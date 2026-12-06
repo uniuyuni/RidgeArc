@@ -1,4 +1,5 @@
 import {tilePixel,elevationStencil,interpolatedHeight,decodeElevation} from './core.mjs';
+import {isMappedWaterPixel} from './coast-surface.mjs';
 const tiles=new Map(),MAX_TILES=384;
 // Bounded automatic retry; a missing GSI tile is a source fallback, not a network error.
 // Keep the same timeout on browsers without AbortSignal.timeout (older WebKit).
@@ -120,4 +121,33 @@ export async function sampleElevationBatch(points,{isCurrent=()=>true,onProgress
   for(const {i,st} of items){const h=interpolatedHeight(st,read);if(h!==null)values[i]=h;}
  }
  return values;
+}
+
+// Composition search: the GSI DEM has no values over the sea, so a DEM gap on
+// sea in the GSI pale map is taken as sea level (0 m). Sea is the sea fill
+// colour (with the existing recovery of enclosed annotation pixels) or the
+// blue coastline line and its antialiased edge: blue near full and clearly
+// bluer than red. A gap on land, under a label, symbol, islet or pier drawn
+// on the sea (a label cannot be told from a rock), or where the map tile is
+// missing stays NaN. Lakes share the colour but normally have DEM values.
+const seaHue=(rgba,i)=>rgba[i+3]===255&&rgba[i+2]>=240&&rgba[i+2]-rgba[i]>=40&&rgba[i+2]>=rgba[i+1];
+const seaPixel=(rgba,i)=>!!rgba&&(isMappedWaterPixel(rgba,i)||seaHue(rgba,i));
+export async function fillSeaLevel(points,values,{isCurrent=()=>true,onProgress=()=>{},fetchTile=getTile}={}){
+ const items=[],keys=new Set();
+ for(let i=0;i<points.length;i++){
+  if(Number.isFinite(values[i]))continue;
+  const p=points[i],q=tilePixel(p.lat,p.lon,p.detail==='near'||p.detail==='fine'?14:12),key='pale/'+q.key;
+  items.push([i,key,q.i]);keys.add(key);
+ }
+ const queue=[...keys],loaded=new Map();let done=0;
+ await Promise.all(Array.from({length:6},async()=>{
+  while(queue.length&&isCurrent()){const key=queue.pop();loaded.set(key,await fetchTile(key));done++;if(done===keys.size||done%8===0)onProgress('海面判定 '+done+'/'+keys.size)}
+ }));
+ if(!isCurrent())return null;
+ for(const [i,key,pixel] of items)if(seaPixel(loaded.get(key),pixel))values[i]=0;
+ return values;
+}
+export async function sampleGroundOrSea(points,options={}){
+ const values=await sampleElevationBatch(points,options);
+ return values&&fillSeaLevel(points,values,options);
 }

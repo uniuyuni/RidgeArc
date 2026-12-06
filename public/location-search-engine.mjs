@@ -1,6 +1,6 @@
 import {R,DEG,destination,sunPosition,wrap,visibilityEstimate,clamp,angleDelta} from './core.mjs';
 import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment,angularSeparation} from './location-geometry.mjs';
-import {sampleElevationBatch} from './terrain-store.mjs';
+import {sampleGroundOrSea} from './terrain-store.mjs';
 
 const LIMIT=2400,MAX_VERIFY=64;
 // Largest angular distance between the sun's closest approach and the nearest
@@ -16,7 +16,7 @@ function requireRequest(req){
 }
 function check(ctx){if(!ctx.isCurrent())throw Error('探索を中断しました')}
 function session(options){
- const sample=options.sample??sampleElevationBatch,isCurrent=options.isCurrent??(()=>true),onProgress=options.onProgress??(()=>{}),onPartial=options.onPartial??(()=>{});
+ const sample=options.sample??sampleGroundOrSea,isCurrent=options.isCurrent??(()=>true),onProgress=options.onProgress??(()=>{}),onPartial=options.onPartial??(()=>{});
  return {isCurrent,onProgress,onPartial,async sample(points,strictNear=true){check(this);const values=await sample(points,{isCurrent,onProgress,strictNear});check(this);if(!values)throw Error('探索を中断しました');return values}};
 }
 function lineSampleDistances(d){
