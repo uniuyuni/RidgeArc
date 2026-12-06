@@ -29,21 +29,44 @@ export async function fetchWithRetry(url,{fetcher=fetch,wait=ms=>new Promise(r=>
 // Persistent tile cache shared by every worker and page load (Cache API).
 // Each worker keeps only a small decoded LRU, and one all-around acquisition
 // needs more tiles than that, so without this a small observer move or a
-// restarted worker downloaded the same GSI tiles again. Missing (404) tiles
-// are remembered for a day, data tiles for 30 days.
-const TILE_CACHE='ridgearc-gsi-tiles-v1',DATA_TTL=30*86400000,MISSING_TTL=86400000;
+// restarted worker downloaded the same GSI tiles again. Data tiles are kept
+// for 30 days. A missing (404) tile is kept only as long as the in-memory
+// entry (getTile retries a missing tile after 5 minutes).
+// Only a response that consume() accepted (for GSI tiles: decoded as a PNG)
+// and that came straight from the tile server as image/png is stored; a
+// stored entry that consume() rejects is deleted and fetched again.
+export const TILE_CACHE='ridgearc-gsi-tiles-v1',DATA_TTL=30*86400000,MISSING_TTL=300000;
 let tileCache=null;
 // Fetch counters for acquisition diagnostics (per worker).
-export const tileStats={cacheHits:0,network:0,networkMs:0};
+export const tileStats={cacheHits:0,missingHits:0,cacheRejected:0,network:0,networkMs:0};
 function openTileCache(){if(tileCache)return tileCache;tileCache=(typeof caches==='object'&&caches?.open?caches.open(TILE_CACHE):Promise.resolve(null)).catch(()=>null);return tileCache}
+const cacheable=r=>r.status===404||r.ok&&!r.redirected&&/^image\/png\b/i.test(r.headers.get('content-type')||'');
 export async function fetchTileCached(url,options={}){
  const cache=await openTileCache(),consume=options.consume??(r=>r);
- if(cache){try{const hit=await cache.match(url);if(hit){const age=Date.now()-Date.parse(hit.headers.get('x-ridgearc-cached')||hit.headers.get('date')||0);if(age>=0&&age<(hit.status===404?MISSING_TTL:DATA_TTL)){tileStats.cacheHits++;return consume(hit)}}}catch{}}
+ if(cache){
+  let hit=null;try{hit=await cache.match(url)}catch{}
+  if(hit){const age=Date.now()-Date.parse(hit.headers.get('x-ridgearc-cached')||hit.headers.get('date')||0);
+   if(age>=0&&age<(hit.status===404?MISSING_TTL:DATA_TTL)){
+    try{const value=await consume(hit);if(hit.status===404)tileStats.missingHits++;else tileStats.cacheHits++;return value}
+    catch{tileStats.cacheRejected++;try{await cache.delete(url)}catch{}}
+   }}
+ }
  tileStats.network++;const started=performance.now();
  return fetchWithRetry(url,{...options,consume:async r=>{tileStats.networkMs+=performance.now()-started;
-  if(cache&&(r.ok||r.status===404)){try{const body=r.status===404?null:await r.clone().blob(),headers=new Headers({'x-ridgearc-cached':new Date().toUTCString(),'content-type':r.headers.get('content-type')||'image/png'});await cache.put(url,new Response(body,{status:r.status,headers}))}catch{}}
-  return consume(r);
+  const copy=cache&&cacheable(r)?r.clone():null,value=await consume(r);
+  if(copy){try{const body=copy.status===404?null:await copy.blob(),headers=new Headers({'x-ridgearc-cached':new Date().toUTCString(),'content-type':copy.headers.get('content-type')||'image/png'});await cache.put(url,new Response(body,{status:copy.status,headers}))}catch{}}
+  return value;
  }});
+}
+// A body that is not a 256x256 PNG (an error page, a captive portal) is a
+// permanent failure for this request: it is neither retried nor cached.
+async function decodeTile(blob){
+ try{
+  if(typeof createImageBitmap!=='function'||typeof OffscreenCanvas!=='function')throw Error('このブラウザはWorker内のPNGデコードに未対応');const bmp=await createImageBitmap(blob,{colorSpaceConversion:'none'});
+  const c=new OffscreenCanvas(256,256);
+  const g=c.getContext('2d',{willReadFrequently:true});try{if(!g)throw Error('Worker内のCanvas 2D初期化に失敗');if(bmp.width!==256||bmp.height!==256)throw Error('標高タイルの画像サイズが不正');g.drawImage(bmp,0,0)}finally{bmp.close()}
+  return g.getImageData(0,0,256,256).data;
+ }catch(e){const error=Error(e?.message||'標高タイルの画像を読めません');error.permanent=true;throw error}
 }
 export function getTile(key,{onRetry=()=>{},onFailure=()=>{}}={}){
  let entry=tiles.get(key);
@@ -55,12 +78,7 @@ export function getTile(key,{onRetry=()=>{},onFailure=()=>{}}={}){
  }
  entry={task:null,retryAt:0,pending:true,failed:false,error:null,listeners:new Set([onRetry])};
  const task=(async()=>{
-  const blob=await fetchTileCached('https://cyberjapandata.gsi.go.jp/xyz/'+key+'.png',{consume:r=>r.status===404?null:r.blob(),onRetry:event=>{for(const cb of entry.listeners)cb({...event,key})}});
-  if(blob===null)return null;
-  if(typeof createImageBitmap!=='function'||typeof OffscreenCanvas!=='function')throw Error('このブラウザはWorker内のPNGデコードに未対応');const bmp=await createImageBitmap(blob,{colorSpaceConversion:'none'});
-  const c=new OffscreenCanvas(256,256);
-  const g=c.getContext('2d',{willReadFrequently:true});try{if(!g)throw Error('Worker内のCanvas 2D初期化に失敗');if(bmp.width!==256||bmp.height!==256)throw Error('標高タイルの画像サイズが不正');g.drawImage(bmp,0,0)}finally{bmp.close()}
-  return g.getImageData(0,0,256,256).data;
+  return fetchTileCached('https://cyberjapandata.gsi.go.jp/xyz/'+key+'.png',{consume:async r=>r.status===404?null:decodeTile(await r.blob()),onRetry:event=>{for(const cb of entry.listeners)cb({...event,key})}});
  })();
  entry.task=task.then(data=>{if(data==null)entry.retryAt=Date.now()+300000;return data;}).catch(e=>{entry.failed=true;entry.error=e?.message||String(e);if(tiles.get(key)===entry)tiles.delete(key);return null;}).finally(()=>{entry.pending=false;entry.listeners.clear()});
  tiles.set(key,entry);
