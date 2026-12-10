@@ -1,8 +1,11 @@
 import {R,DEG,destination,sunPosition,wrap,visibilityEstimate,clamp,angleDelta} from './core.mjs';
 import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment,angularSeparation} from './location-geometry.mjs';
-import {sampleElevationBatch} from './terrain-store.mjs';
+import {sampleGroundOrSea} from './terrain-store.mjs';
 
 const LIMIT=2400,MAX_VERIFY=64;
+// Largest angular distance between the sun's closest approach and the nearest
+// 5-minute sample (the sun moves at most 0.25 deg/min), plus rounding.
+const COARSE_STEP_MARGIN=.65;
 export function withinSearchArea(p,center,radius){return !radius||targetDirection({...center,height:0},{...p,height:0}).distance<=radius}
 const endpoint=(lat,lon)=>({lat,lon,detail:'fine'});
 const isNum=Number.isFinite;
@@ -13,7 +16,7 @@ function requireRequest(req){
 }
 function check(ctx){if(!ctx.isCurrent())throw Error('探索を中断しました')}
 function session(options){
- const sample=options.sample??sampleElevationBatch,isCurrent=options.isCurrent??(()=>true),onProgress=options.onProgress??(()=>{}),onPartial=options.onPartial??(()=>{});
+ const sample=options.sample??sampleGroundOrSea,isCurrent=options.isCurrent??(()=>true),onProgress=options.onProgress??(()=>{}),onPartial=options.onPartial??(()=>{});
  return {isCurrent,onProgress,onPartial,async sample(points,strictNear=true){check(this);const values=await sample(points,{isCurrent,onProgress,strictNear});check(this);if(!values)throw Error('探索を中断しました');return values}};
 }
 function lineSampleDistances(d){
@@ -168,6 +171,13 @@ export function areaGrid(center,radiusM,spacingM){
  for(let j=-n;j<=n;j++)for(let i=-n;i<=n;i++){const e=i*spacingM,nn=j*spacingM,d=Math.hypot(e,nn);if(d>radiusM+1e-6)continue;const [lat,lon]=destination(center.lat,center.lon,Math.atan2(e,nn)/DEG,d);if(validPoint({lat,lon}))out.push({lat,lon,i,j})}
  return out;
 }
+// Inverse of areaGrid: the (i,j) cell a location falls in. The local
+// equirectangular approximation stays within a few metres of destination()
+// inside the 5 km search radius the UI allows (cells are at least 20 m).
+export function areaCell(center,spacingM,loc){
+ const e=(loc.lon-center.lon)*DEG*R*Math.cos(center.lat*DEG),n=(loc.lat-center.lat)*DEG*R;
+ return {i:Math.round(e/spacingM)+0,j:Math.round(n/spacingM)+0};
+}
 export function pointTolerance(distanceToSubject,radiusM,{areaTolerance=.2,maxAngle=1}={}){
  const spatial=Math.atan2(areaTolerance*radiusM,Math.max(1,distanceToSubject))/DEG;return Math.min(maxAngle,spatial);
 }
@@ -181,27 +191,41 @@ export async function searchSubjectArea(req,options={}){
  const heights=await ctx.sample([endpoint(req.subject.lat,req.subject.lon),...grid.map(p=>endpoint(p.lat,p.lon))]);
  if(!isNum(heights[0]))return {kind:'G5A',status:'unknown',reason:'被写体標高未取得',sampled:0,results:[],grid:{spacing,points:[]}};
  const target={...req.subject,height:heights[0]+req.subjectHeight};
- const points=grid.map((p,k)=>{const ground=heights[k+1];if(!isNum(ground))return {...p,ground:null};const observer={lat:p.lat,lon:p.lon,height:ground+req.eyeHeight},dir=targetDirection(observer,target);return {...p,ground,observer,dir,tolerance:pointTolerance(dir.distance,radius,{areaTolerance,maxAngle}),best:null}});
- const live=points.filter(p=>p.observer&&p.dir.distance>=(req.minM??50));
+ const points=grid.map((p,k)=>{const ground=heights[k+1];if(!isNum(ground))return {...p,ground:null};const observer={lat:p.lat,lon:p.lon,height:ground+req.eyeHeight},dir=targetDirection(observer,target);return {...p,ground,observer,dir,tolerance:pointTolerance(dir.distance,radius,{areaTolerance,maxAngle}),days:[]}});
+ // Points without ground are not evaluated (reported as missingGround);
+ // points closer to the subject than minM are excluded by the request.
+ const missingGround=points.filter(p=>!p.observer).length,live=points.filter(p=>p.observer&&p.dir.distance>=(req.minM??50)),excludedNear=points.length-missingGround-live.length;
  const dates=validDateList(req.date,days),times=[];for(let m=req.minute;m<=end;m+=5)times.push(m);if(times.at(-1)!==end)times.push(end);
- // The desired sun direction at a point is the subject direction shifted by
- // the composition offset; the sun direction varies negligibly over the area.
- for(let di=0;di<dates.length;di++){check(ctx);const date=dates[di];
-  for(const minute of times){const sun=sunPosition(date,minute,req.center.lat,req.center.lon);if(sun.alt<-1.5)continue;
-   for(const p of live){const sep=angularSeparation({az:wrap(p.dir.az+h0),alt:p.dir.alt+v0},sun);if(!p.best||sep<p.best.sep)p.best={sep,date,minute}}}
+ // Coarse pass: the sun is computed once per date and time at the search
+ // centre. Between 5-minute samples the true closest approach can be up to
+ // ~0.65 deg from the nearest sample, and over the search area the sun's
+ // direction differs by about the radius in degrees of arc. Every date whose
+ // coarse best is within tolerance+margin is kept, so a date that matches
+ // between two samples is not lost to another date that merely lands on one.
+ const margin=COARSE_STEP_MARGIN+radius/R/DEG,dayBest=new Float64Array(live.length),dayMinute=new Float64Array(live.length);let evaluated=0;
+ for(let di=0;di<dates.length;di++){check(ctx);const date=dates[di];dayBest.fill(Infinity);
+  for(const minute of times){const sun=sunPosition(date,minute,req.center.lat,req.center.lon);if(sun.alt<-1.5)continue;evaluated++;
+   for(let k=0;k<live.length;k++){const p=live[k],sep=angularSeparation({az:wrap(p.dir.az+h0),alt:p.dir.alt+v0},sun);if(sep<dayBest[k]){dayBest[k]=sep;dayMinute[k]=minute}}}
+  for(let k=0;k<live.length;k++)if(dayBest[k]<=live[k].tolerance+margin)live[k].days.push({sep:dayBest[k],date,minute:dayMinute[k]});
   if(di%8===7){ctx.onProgress('日時探索 '+(di+1)+'/'+dates.length);await new Promise(r=>setTimeout(r,0))}
  }
+ // Fine pass, clipped to the requested time window: kept dates are refined in
+ // order of their coarse separation until no remaining date can beat the best
+ // refined one (its true minimum is at least coarse separation - margin).
  const results=[];
- for(const p of live){if(!p.best||p.best.sep>p.tolerance+3)continue;
-  const at=m=>evaluateAlignment(p.observer,target,p.best.date,m,{tolerance:p.tolerance,centerOnly:true,horizontalOffset:h0,verticalOffset:v0});
-  let a=Math.max(0,p.best.minute-5),b=Math.min(1439,p.best.minute+5);while(b-a>1/60){const x=a+(b-a)/3,y=b-(b-a)/3;if(at(x).separation<at(y).separation)b=y;else a=x}
-  const minute=(a+b)/2,align=at(minute);if(!align.matched)continue;
-  results.push({lat:p.lat,lon:p.lon,cell:{i:p.i,j:p.j,spacing},date:p.best.date,minute,align,observer:p.observer,target,distance:align.target.distance,tolerance:p.tolerance,deviation:align.separation/Math.max(1e-6,p.tolerance),status:'geometry-pending'});
+ for(const p of live){if(!p.days.length)continue;p.days.sort((x,y)=>x.sep-y.sep);let best=null;
+  for(const day of p.days){if(best&&day.sep-margin>=best.align.separation)break;
+   const at=m=>evaluateAlignment(p.observer,target,day.date,m,{tolerance:p.tolerance,centerOnly:true,horizontalOffset:h0,verticalOffset:v0});
+   let a=Math.max(req.minute,day.minute-5),b=Math.min(end,day.minute+5);while(b-a>1/60){const x=a+(b-a)/3,y=b-(b-a)/3;if(at(x).separation<at(y).separation)b=y;else a=x}
+   const minute=(a+b)/2,align=at(minute);if(!best||align.separation<best.align.separation)best={date:day.date,minute,align}}
+  if(!best.align.matched)continue;const {date,minute,align}=best;
+  results.push({lat:p.lat,lon:p.lon,cell:{i:p.i,j:p.j,spacing},date,minute,align,observer:p.observer,target,distance:align.target.distance,tolerance:p.tolerance,deviation:align.separation/Math.max(1e-6,p.tolerance),status:'geometry-pending'});
  }
  results.sort((x,y)=>x.deviation-y.deviation);
  const ground={spacing,center:req.center,points:points.filter(p=>isNum(p.ground)).map(p=>({i:p.i,j:p.j,lat:p.lat,lon:p.lon,ground:p.ground}))};
- ctx.onPartial({kind:'G5A',stage:'geometry',results,grid:ground,sampled:grid.length,matched:results.length,checked:0});
+ const reason=!evaluated?'指定した時間帯は太陽が地平線下です':undefined,counts={missingGround,excludedNear};
+ ctx.onPartial({kind:'G5A',stage:'geometry',results,grid:ground,sampled:grid.length,matched:results.length,checked:0,reason,...counts});
  const verified=[];
- for(let i=0;i<results.length;i+=16){check(ctx);const batch=await verifySubjectBatch(results.slice(i,i+16),target,ctx);for(const r of batch)r.status=r.los.status==='blocked'?'blocked':r.status;verified.push(...batch);ctx.onPartial({kind:'G5A',stage:'verified',results:batch,sampled:grid.length,matched:results.length,checked:verified.length});await new Promise(r=>setTimeout(r,0))}
- return {kind:'G5A',status:'sampled',sampled:grid.length,matched:results.length,checked:verified.length,results:verified,grid:ground,target,missing:points.length-live.length,policy:{spacing,maxAngle,areaTolerance,days,times:times.length}};
+ for(let i=0;i<results.length;i+=16){check(ctx);const batch=await verifySubjectBatch(results.slice(i,i+16),target,ctx);verified.push(...batch);ctx.onPartial({kind:'G5A',stage:'verified',results:batch,sampled:grid.length,matched:results.length,checked:verified.length,reason,...counts});await new Promise(r=>setTimeout(r,0))}
+ return {kind:'G5A',status:'sampled',sampled:grid.length,matched:results.length,checked:verified.length,results:verified,grid:ground,target,reason,...counts,policy:{spacing,maxAngle,areaTolerance,days,times:times.length}};
 }
