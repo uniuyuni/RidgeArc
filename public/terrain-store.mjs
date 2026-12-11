@@ -154,7 +154,8 @@ export async function fillSeaLevel(points,values,{isCurrent=()=>true,onProgress=
   while(queue.length&&isCurrent()){const key=queue.pop();loaded.set(key,await fetchTile(key));done++;if(done===keys.size||done%8===0)onProgress('海面判定 '+done+'/'+keys.size)}
  }));
  if(!isCurrent())return null;
- for(const [i,key,pixel] of items)if(seaPixel(loaded.get(key),pixel))values[i]=0;
+ // values.sea: indices filled as sea level, so callers can mark them.
+ values.sea=new Set();for(const [i,key,pixel] of items)if(seaPixel(loaded.get(key),pixel)){values[i]=0;values.sea.add(i)}
  return values;
 }
 export async function sampleGroundOrSea(points,options={}){
