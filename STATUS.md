@@ -2,7 +2,7 @@
 
 2026-12-11。PR #64 の統合検証候補の上に、Search Lab の下書きPRを3段重ねている（#66→#67→#68、いずれも未マージの下書き）。既存資料上のFIELD系列はβ0.11／描画修正β0.11.1。Search Labは同じ開発ブランチの試作。引き継ぎ作業ではリリース番号を更新していない。
 
-[引き継ぎ入口](research/chat-archive/README.md)、[旧来の引き継ぎ](docs/HANDOFF.md)、[ユーザー確定ロードマップ](docs/ROADMAP.md)、[Search Labレビュー修正の状況](status/searchlab-review-fixes.md)。
+[引き継ぎ入口](research/chat-archive/README.md)、[旧来の引き継ぎ](docs/HANDOFF.md)、[ユーザー確定ロードマップ](docs/ROADMAP.md)、[Search Labレビュー修正の状況](status/searchlab-review-fixes.md)、[判断不要のバグ修正 #69](status/searchlab-bugfix.md)。
 
 基準実装3f2e285の回帰CI 5件とCloudflareプレビュー成功。保管庫に計14件（CI成果物12件、要件書、丹沢湖ルート調査の添付JPEG）を保存し、読み戻し照合済み。さらにLibrary由来として渡されたZIP（画像54点）と索引を保全。
 
