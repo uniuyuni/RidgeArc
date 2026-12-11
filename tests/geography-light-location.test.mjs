@@ -73,3 +73,10 @@ test('G4 evaluates sampled sunset paths and rejects known ridges; missing DEM is
  calls=0;const missing=await searchHorizonLocations(req,{sample:async p=>{calls++;return Float64Array.from(p,()=>calls===1?0:NaN)}});
  assert.ok(missing.results.every(p=>p.status==='unknown'));
 });
+test('B0: ground at a 0 m target is not an obstruction; relief in front of it still is',()=>{
+ const o={...origin},t={...target,height:0},d=targetDirection(o,t).distance,low={distance:2500,height:-20};
+ // 3 m before the target the terrain is 0.5 m above the grazing line: the target's own cell.
+ assert.equal(finiteLOS(o,t,[low,{distance:d-3,height:chordHeight(o.height,0,d,d-3)+.5}]).status,'sample-clear');
+ // 15 m before the target the same rise is a brow in front of it.
+ assert.equal(finiteLOS(o,t,[low,{distance:d-15,height:chordHeight(o.height,0,d,d-15)+.5}]).status,'blocked');
+});
