@@ -29,7 +29,7 @@ export function surfaceHeightAt(surfaces,at){
 // This adapter shares Terrain Lab's mesh worker and renderer, never replaces
 // the search profile with a display-dependent mesh.
 export function createFieldMeshPreview(notify=()=>{}){
- let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,localGrids=[],viewLocation=null,moved=false,movableMode=false,coarseCamera=false;
+ let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',doneMessage='3D 取得完了',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,localGrids=[],viewLocation=null,moved=false,movableMode=false,coarseCamera=false;
  // Search Lab: the last complete scene stays visible while a new location loads
  // or after it fails, instead of leaving the landscape empty.
  let previous=null,lastPaint=0,idleTimer=0,meshRevision=0;
@@ -68,7 +68,7 @@ export function createFieldMeshPreview(notify=()=>{}){
   if(hold&&movable&&enabled&&(renderer&&ready||previous)){const at={...observer};if(renderer&&ready){const h=cachedGround(at);moved=location.lat!==at.lat||location.lon!==at.lon;const g=moved?cameraGround({surfaces,location},at,h?.height??null):(h?.height??ground);groundEstimated=!Number.isFinite(g);if(!groundEstimated)ground=g;coarseCamera=!!h?.coarse}viewLocation=at;return}
   const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
   const near=region(1025,false,observer,target),plan=fieldMeshAcquisition(observer,bearing,coverage);
-  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&!h.coarse){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({surfaces,location},observer,h.height):h.height;groundEstimated=false;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=(moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動'):'3D 地形再利用')+(nearOnly?'（遠景は前の地形）':'');return}}
+  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&!h.coarse){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({surfaces,location},observer,h.height):h.height;groundEstimated=false;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動')+(nearOnly?'（遠景は前の地形）':''):doneMessage;return}}
   // Distant subject changes that do not change the near footprint reuse it.
   const next=enabled?[observer.lat,observer.lon,near.x,near.y,plan.legacyCoast].join('/'): '';
   if(next===key)return;
@@ -100,7 +100,7 @@ export function createFieldMeshPreview(notify=()=>{}){
       if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;if(substituted)coarseCamera=true;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
-     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={nearOnly,phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};failedKey='';failures=0;if(nearOnly){incomplete=!!(m.nearMissing||m.tileFailures||previous?.incomplete);message=ready?(incomplete?'3D 一部欠損（遠景は再利用）':'3D 取得完了（遠景は再利用）'):'3D 視点標高未取得';notify();return}dropPrevious();incomplete=!!(m.nearMissing||m.missingSamples||m.tileFailures);message=ready?(incomplete?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
+     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={nearOnly,phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};failedKey='';failures=0;if(nearOnly){incomplete=!!(m.nearMissing||m.tileFailures||previous?.incomplete);message=doneMessage=ready?(incomplete?'3D 一部欠損（遠景は再利用）':'3D 取得完了（遠景は再利用）'):'3D 視点標高未取得';notify();return}dropPrevious();incomplete=!!(m.nearMissing||m.missingSamples||m.tileFailures);message=doneMessage=ready?(incomplete?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
      notify();
     }catch(e){fail(e)}
    };
