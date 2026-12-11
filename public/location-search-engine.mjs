@@ -65,8 +65,14 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
  const results=jobs.map(({c,ds,start})=>{const los=finiteLOS(c.observer,target,ds.map((distance,i)=>({distance,height:hs[start+i]})));
   return {...c,los,status:los.status==='blocked'?'blocked':los.status==='unknown'?'unknown':'subject-sample-clear',sunVisibility:null};
  });
+ await solarVisibility(results.filter(r=>r.los.status!=='blocked'),ctx);
+ return results;
+}
+// Sun disc against the sampled terrain, for items with an observer and the
+// sun of their alignment; sets item.sunVisibility.
+async function solarVisibility(items,ctx){
  const solarPoints=[],solarJobs=[];
- for(const result of results.filter(r=>r.los.status!=='blocked')){
+ for(const result of items){
   const sun=result.align.sun,span=sun.radius/Math.max(.05,Math.cos(sun.alt*DEG)),start=solarPoints.length;
   for(const az of [sun.az-span,sun.az,sun.az+span]){
    for(const d of sunDiskDistances)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
@@ -89,7 +95,6 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
   const interpolate=az=>{const q=clamp(angleDelta(az,sun.az)/span,-1,1),i=q<0?0:1,t=q<0?q+1:q,a=rows[i],b=rows[i+1];return a.angle==null||b.angle==null?null:a.angle+(b.angle-a.angle)*t};
   result.sunVisibility=visibilityEstimate(sun,interpolate,()=>rows.every(r=>r.complete));
  }
- return results;
 }
 function lastContact(date,p,eye){
  const dip=-Math.acos(R/(R+Math.max(0,eye)))/DEG;
@@ -151,10 +156,12 @@ export async function searchHorizonLocations(req,options={}){
  return {kind:'G4',status:'sampled',sampled:raw.length,results,policy:{radius,step,radialSamples:horizonDistances.length,sunsetMinutes:20,azimuthSamples:3}};
 }
 
+// A sun centre below this is no composition (area and point search agree).
+export const SUN_MIN_ALT=-1.5;
 export async function inspectLocation(req,options={}){requireRequest(req);const ctx=session(options),p=req.location;if(!validPoint(p))throw Error('座標が探索対象外です');const h=await ctx.sample([endpoint(p.lat,p.lon),endpoint(req.subject.lat,req.subject.lon)]);if(!Number.isFinite(h[0])||!Number.isFinite(h[1]))return {status:'unknown',results:[],reason:'標高未取得'};const observer={...p,height:h[0]+req.eyeHeight},target={...req.subject,height:h[1]+req.subjectHeight};const dates=validDateList(req.date,req.days??1),start=req.minute,end=req.minuteEnd??start,found=[];let best=null;
  if(req.reference==='horizon'){const contact=lastContact(req.date,p,observer.height);if(!contact)return {status:'unknown',results:[],reason:'日没未検出'};const result=await searchHorizonLocations({...req,center:p,radiusM:100,gridStep:250},options);return {status:'sampled',results:result.results};}
  for(const date of dates){check(ctx);const at=m=>evaluateAlignment(observer,target,date,m,{tolerance:req.tolerance??.12,centerOnly:true,horizontalOffset:req.horizontalOffset??0,verticalOffset:req.verticalOffset??0});const times=[];for(let m=start;m<=end;m+=5)times.push(m);if(times.at(-1)!==end)times.push(end);
- const values=times.map(m=>at(m));for(let i=0;i<times.length;i++){if(i&&values[i].separation>values[i-1].separation||i+1<times.length&&values[i].separation>values[i+1].separation)continue;let a=times[Math.max(0,i-1)],b=times[Math.min(times.length-1,i+1)];while(b-a>1/60){const x=a+(b-a)/3,y=b-(b-a)/3;if(at(x).separation<at(y).separation)b=y;else a=x}const choices=[times[i],a,b,(a+b)/2].map(minute=>({minute,align:at(minute)})).sort((x,y)=>x.align.separation-y.align.separation),q=choices[0],candidate={...p,date,minute:q.minute,align:q.align,observer,target,distance:q.align.target.distance};if(!best||candidate.align.separation<best.align.separation)best=candidate;if(q.align.matched)found.push(candidate)}
+ const values=times.map(m=>at(m));for(let i=0;i<times.length;i++){if(i&&values[i].separation>values[i-1].separation||i+1<times.length&&values[i].separation>values[i+1].separation)continue;let a=times[Math.max(0,i-1)],b=times[Math.min(times.length-1,i+1)];while(b-a>1/60){const x=a+(b-a)/3,y=b-(b-a)/3;if(at(x).separation<at(y).separation)b=y;else a=x}const choices=[times[i],a,b,(a+b)/2].map(minute=>({minute,align:at(minute)})).sort((x,y)=>x.align.separation-y.align.separation),q=choices[0];if(q.align.sun.alt<SUN_MIN_ALT)continue;const candidate={...p,date,minute:q.minute,align:q.align,observer,target,distance:q.align.target.distance};if(!best||candidate.align.separation<best.align.separation)best=candidate;if(q.align.matched)found.push(candidate)}
  if(dates.length>1&&dates.indexOf(date)%16===0){ctx.onProgress('指定地点の日時検証 '+(dates.indexOf(date)+1)+'/'+dates.length);await new Promise(r=>setTimeout(r,0))}}
  found.sort((a,b)=>a.align.separation-b.align.separation);const results=[];for(let i=0;i<found.length;i+=8){const verified=await verifySubjectBatch(found.slice(i,i+8),target,ctx);results.push(...verified);ctx.onPartial({kind:'G5',stage:'verified',results:verified,checked:results.length,matched:found.length})}
  return {status:'sampled',results,best,matched:found.length};}
@@ -166,6 +173,16 @@ export async function inspectLocation(req,options={}){requireRequest(req);const 
 // tolerance follows the search radius: being areaTolerance x radius metres
 // away from an exact match is accepted, converted to an angle at the point's
 // distance from the subject, and capped at maxAngle degrees.
+async function verifyDays(cells,ctx){
+ const items=[];
+ for(const c of cells)for(const d of c.days??[]){
+  if(d.date===c.date&&d.minute===c.minute){d.sunVisibility=c.sunVisibility;continue}
+  d.sunVisibility=null;if(c.los?.status==='blocked')continue;
+  items.push({day:d,observer:c.observer,align:{sun:d.sun}});
+ }
+ ctx.onProgress('日ごとの太陽の遮蔽 '+items.length+'件');
+ await solarVisibility(items,ctx);for(const it of items)it.day.sunVisibility=it.sunVisibility;
+}
 export function areaGrid(center,radiusM,spacingM){
  const out=[],n=Math.floor(radiusM/spacingM);
  for(let j=-n;j<=n;j++)for(let i=-n;i<=n;i++){const e=i*spacingM,nn=j*spacingM,d=Math.hypot(e,nn);if(d>radiusM+1e-6)continue;const [lat,lon]=destination(center.lat,center.lon,Math.atan2(e,nn)/DEG,d);if(validPoint({lat,lon}))out.push({lat,lon,i,j})}
@@ -191,7 +208,7 @@ export async function searchSubjectArea(req,options={}){
  const heights=await ctx.sample([endpoint(req.subject.lat,req.subject.lon),...grid.map(p=>endpoint(p.lat,p.lon))]);
  if(!isNum(heights[0]))return {kind:'G5A',status:'unknown',reason:'被写体標高未取得',sampled:0,results:[],grid:{spacing,points:[]}};
  const target={...req.subject,height:heights[0]+req.subjectHeight};
- const points=grid.map((p,k)=>{const ground=heights[k+1];if(!isNum(ground))return {...p,ground:null};const observer={lat:p.lat,lon:p.lon,height:ground+req.eyeHeight},dir=targetDirection(observer,target);return {...p,ground,observer,dir,tolerance:pointTolerance(dir.distance,radius,{areaTolerance,maxAngle}),days:[]}});
+ const points=grid.map((p,k)=>{const ground=heights[k+1];if(!isNum(ground))return {...p,ground:null};const sea=!!heights.sea?.has(k+1),observer={lat:p.lat,lon:p.lon,height:ground+req.eyeHeight},dir=targetDirection(observer,target);return {...p,ground,observer,dir,tolerance:pointTolerance(dir.distance,radius,{areaTolerance,maxAngle}),days:[],...(sea?{sea}:{})}});
  // Points without ground are not evaluated (reported as missingGround);
  // points closer to the subject than minM are excluded by the request.
  const missingGround=points.filter(p=>!p.observer).length,live=points.filter(p=>p.observer&&p.dir.distance>=(req.minM??50)),excludedNear=points.length-missingGround-live.length;
@@ -204,7 +221,7 @@ export async function searchSubjectArea(req,options={}){
  // between two samples is not lost to another date that merely lands on one.
  const margin=COARSE_STEP_MARGIN+radius/R/DEG,dayBest=new Float64Array(live.length),dayMinute=new Float64Array(live.length);let evaluated=0;
  for(let di=0;di<dates.length;di++){check(ctx);const date=dates[di];dayBest.fill(Infinity);
-  for(const minute of times){const sun=sunPosition(date,minute,req.center.lat,req.center.lon);if(sun.alt<-1.5)continue;evaluated++;
+  for(const minute of times){const sun=sunPosition(date,minute,req.center.lat,req.center.lon);if(sun.alt<SUN_MIN_ALT)continue;evaluated++;
    for(let k=0;k<live.length;k++){const p=live[k],sep=angularSeparation({az:wrap(p.dir.az+h0),alt:p.dir.alt+v0},sun);if(sep<dayBest[k]){dayBest[k]=sep;dayMinute[k]=minute}}}
   for(let k=0;k<live.length;k++)if(dayBest[k]<=live[k].tolerance+margin)live[k].days.push({sep:dayBest[k],date,minute:dayMinute[k]});
   if(di%8===7){ctx.onProgress('日時探索 '+(di+1)+'/'+dates.length);await new Promise(r=>setTimeout(r,0))}
@@ -214,12 +231,16 @@ export async function searchSubjectArea(req,options={}){
  // refined one (its true minimum is at least coarse separation - margin).
  const results=[];
  for(const p of live){if(!p.days.length)continue;p.days.sort((x,y)=>x.sep-y.sep);let best=null;
-  for(const day of p.days){if(best&&day.sep-margin>=best.align.separation)break;
+  const matched=[];
+  for(const day of p.days){let dayBest=null;
    const at=m=>evaluateAlignment(p.observer,target,day.date,m,{tolerance:p.tolerance,centerOnly:true,horizontalOffset:h0,verticalOffset:v0});
    let a=Math.max(req.minute,day.minute-5),b=Math.min(end,day.minute+5);while(b-a>1/60){const x=a+(b-a)/3,y=b-(b-a)/3;if(at(x).separation<at(y).separation)b=y;else a=x}
-   const minute=(a+b)/2,align=at(minute);if(!best||align.separation<best.align.separation)best={date:day.date,minute,align}}
+   const minute=(a+b)/2,align=at(minute);dayBest={date:day.date,minute,align};if(align.matched)matched.push(dayBest);if(!best||align.separation<best.align.separation)best=dayBest}
   if(!best.align.matched)continue;const {date,minute,align}=best;
-  results.push({lat:p.lat,lon:p.lon,cell:{i:p.i,j:p.j,spacing},date,minute,align,observer:p.observer,target,distance:align.target.distance,tolerance:p.tolerance,deviation:align.separation/Math.max(1e-6,p.tolerance),status:'geometry-pending'});
+  // Every date that matches at this point, best first: the timeline steps
+  // through them. Sun visibility per date is filled in by the days stage.
+  matched.sort((x,y)=>x.align.separation-y.align.separation);
+  results.push({lat:p.lat,lon:p.lon,cell:{i:p.i,j:p.j,spacing},date,minute,align,observer:p.observer,target,distance:align.target.distance,tolerance:p.tolerance,deviation:align.separation/Math.max(1e-6,p.tolerance),status:'geometry-pending',...(p.sea?{sea:true}:{}),days:matched.map(m=>({date:m.date,minute:m.minute,separation:m.align.separation,deviation:m.align.separation/Math.max(1e-6,p.tolerance),sun:{az:m.align.sun.az,alt:m.align.sun.alt,radius:m.align.sun.radius}}))});
  }
  results.sort((x,y)=>x.deviation-y.deviation);
  const ground={spacing,center:req.center,points:points.filter(p=>isNum(p.ground)).map(p=>({i:p.i,j:p.j,lat:p.lat,lon:p.lon,ground:p.ground}))};
@@ -227,5 +248,8 @@ export async function searchSubjectArea(req,options={}){
  ctx.onPartial({kind:'G5A',stage:'geometry',results,grid:ground,sampled:grid.length,matched:results.length,checked:0,reason,...counts});
  const verified=[];
  for(let i=0;i<results.length;i+=16){check(ctx);const batch=await verifySubjectBatch(results.slice(i,i+16),target,ctx);verified.push(...batch);ctx.onPartial({kind:'G5A',stage:'verified',results:batch,sampled:grid.length,matched:results.length,checked:verified.length,reason,...counts});await new Promise(r=>setTimeout(r,0))}
+ // Days stage: the sun of every other matching date at each cell. The subject
+ // line of sight does not depend on the date and is shared.
+ for(let i=0;i<verified.length;i+=16){check(ctx);const batch=verified.slice(i,i+16);await verifyDays(batch,ctx);ctx.onPartial({kind:'G5A',stage:'days',results:batch,sampled:grid.length,matched:results.length,checked:verified.length,reason,...counts});await new Promise(r=>setTimeout(r,0))}
  return {kind:'G5A',status:'sampled',sampled:grid.length,matched:results.length,checked:verified.length,results:verified,grid:ground,target,reason,...counts,policy:{spacing,maxAngle,areaTolerance,days,times:times.length}};
 }

@@ -69,7 +69,17 @@ async function decodeTile(blob){
   return g.getImageData(0,0,256,256).data;
  }catch(e){const error=Error(e?.message||'標高タイルの画像を読めません');error.permanent=true;throw error}
 }
+// GSI elevation and map tiles cover Japan only. Tiles wholly outside this box
+// (the bounds the location search already uses) have no data: they resolve to
+// null without a request, instead of hundreds of 404s far from Japan.
+export const COVERAGE={south:20,north:46,west:122,east:154};
+export function tileOutsideCoverage(key){
+ const m=/(\d+)\/(\d+)\/(\d+)$/.exec(key);if(!m)return false;
+ const z=+m[1],x=+m[2],y=+m[3],n=2**z,lon=v=>v/n*360-180,lat=v=>Math.atan(Math.sinh(Math.PI*(1-2*v/n)))*180/Math.PI;
+ return lon(x+1)<COVERAGE.west||lon(x)>COVERAGE.east||lat(y)<COVERAGE.south||lat(y+1)>COVERAGE.north;
+}
 export function getTile(key,{onRetry=()=>{},onFailure=()=>{}}={}){
+ if(tileOutsideCoverage(key))return Promise.resolve(null);
  let entry=tiles.get(key);
  if(entry&&entry.retryAt&&Date.now()>=entry.retryAt){tiles.delete(key);entry=null}
  if(entry){
@@ -144,7 +154,8 @@ export async function fillSeaLevel(points,values,{isCurrent=()=>true,onProgress=
   while(queue.length&&isCurrent()){const key=queue.pop();loaded.set(key,await fetchTile(key));done++;if(done===keys.size||done%8===0)onProgress('海面判定 '+done+'/'+keys.size)}
  }));
  if(!isCurrent())return null;
- for(const [i,key,pixel] of items)if(seaPixel(loaded.get(key),pixel))values[i]=0;
+ // values.sea: indices filled as sea level, so callers can mark them.
+ values.sea=new Set();for(const [i,key,pixel] of items)if(seaPixel(loaded.get(key),pixel)){values[i]=0;values.sea.add(i)}
  return values;
 }
 export async function sampleGroundOrSea(points,options={}){

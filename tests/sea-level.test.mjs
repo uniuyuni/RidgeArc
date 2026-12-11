@@ -23,4 +23,6 @@ test('a DEM gap on sea or the coastline becomes sea level; gaps on land, labels 
  assert.ok(Number.isNaN(out[5]));assert.ok(fetched.includes('pale/'+tilePixel(points[5].lat,points[5].lon,12).key));
  assert.ok(Number.isNaN(out[6]));
  assert.equal(fetched.filter(k=>k===seaKey).length,1);
+ // Q8: the filled points are marked as sea, a DEM value is not.
+ assert.deepEqual([...out.sea].sort(),[0,1]);
 });
