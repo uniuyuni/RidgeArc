@@ -1,4 +1,4 @@
-import {getTile} from './terrain-store.mjs';
+import {getTile,tileStats} from './terrain-store.mjs';
 import {refineRidges,mergeRaySamples} from './adaptive-terrain.mjs';
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
@@ -6,6 +6,10 @@ import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
 let generation=0;
+// Stage timings for the load measurement (design 4.6); sent with the profile.
+let timing=null;const now=()=>performance.now();
+function resetTiming(){timing={start:now(),sources:{},stage:{},tiles:{...tileStats}}}
+function addTime(group,name,ms){const t=timing?.[group];if(t)t[name]=(t[name]??0)+ms}
 const pause=()=>new Promise(r=>setTimeout(r,0));
 const bands=[
  // Resolve nearby rock stacks and small islands at native DEM scale.
@@ -38,13 +42,14 @@ async function resolveSamples(samples,ground,source,stats,isCurrent,requests){
  const keys=new Set();
  for(const p of candidates)for(const q of stencil(p,source))keys.add(source.id+'/'+q.key);
  if(source.smooth)for(const q of stencil(ground,source))keys.add(source.id+'/'+q.key);
- const loaded=new Map(),queue=[...keys];let done=0;
+ const loaded=new Map(),queue=[...keys];let done=0;const loadStart=now();
  await Promise.all(Array.from({length:6},async()=>{
   while(queue.length&&isCurrent()){const key=queue.pop();loaded.set(key,await getTile(key,requests));done++;
    if(isCurrent())postMessage({type:'progress',id:generation,message:'標高取得 '+source.name+' '+done+'/'+keys.size+' タイル',done,total:keys.size});
   }
  }));
  if(!isCurrent())return;
+ addTime('sources',source.name+' tiles',now()-loadStart);const interpStart=now();
  const read=p=>lookup(p,loaded,source.id);
  const localGround=source.smooth?interpolatedHeight(stencil(ground,source),read):null;
  if(ground.h==null&&localGround!=null){ground.h=localGround;ground.source=source.name}
@@ -57,6 +62,7 @@ async function resolveSamples(samples,ground,source,stats,isCurrent,requests){
   p.h=h+correction;p.source=source.name;used++;
  }
  stats[source.name]=(stats[source.name]||0)+used;
+ addTime('sources',source.name+' sample',now()-interpStart);
 }
 // Near sea-level observer only; map colour is a display hint, not DEM.
 async function resolveWater(rays,ground,distances,isCurrent,requests){
@@ -80,6 +86,7 @@ async function resolveWater(rays,ground,distances,isCurrent,requests){
 }
 async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true){
  const rays=[],samples=[],ground={lat:target.lat,lon:target.lon,h:null};let failedTiles=0,firstTileError=null;const requests={onFailure:e=>{failedTiles++;if(!firstTileError)firstTileError=(e?.key?e.key+'：':'')+(e?.message??'原因不明')},onRetry:e=>{if(isCurrent())postMessage({type:'progress',id:generation,phase:'retry',message:'通信不安定・再試行 '+e.attempt+'/'+e.max+'：'+(e.key?e.key+'：':'')+e.message,attempt:e.attempt,max:e.max})}};
+ const samplesStart=now();
  const distances=Float64Array.from(bands.flatMap(b=>Array.from({length:Math.floor((b.end-b.start)/b.inc)+1},(_,i)=>b.start+i*b.inc)));
  for(let i=0;i<rayCount;i++){
   const row=[];
@@ -91,11 +98,14 @@ async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true){
   }rays.push(row);
   if(i%120===119){await new Promise(r=>setTimeout(r,0));if(!isCurrent())return null;}
  }
+ addTime('stage','samples',now()-samplesStart);
  const stats={};
  for(const source of sourcePlan){if(!isCurrent())return null;await resolveSamples(samples,ground,source,stats,isCurrent,requests);}
  if(!isCurrent())return null;
  if(ground.h==null)throw Error(firstTileError?'観測地点の標高が取得できません：'+firstTileError:'観測地点の標高が取得できません。DEM収録範囲外または欠損です。');
+ const waterStart=now();
  const water=includeWater?await resolveWater(rays,ground,distances,isCurrent,requests):null;
+ addTime('stage','water',now()-waterStart);
  if(!isCurrent())return null;
  const heights=[],complete=[];let valid=0,count=0;
  for(const row of rays){
@@ -143,6 +153,7 @@ async function handleLight({id,lat,lon,date,force},rayCount){
  if(id===generation)postMessage({type:'light',id,profile:lightRetained,analysis,date});
 }
 async function project(data,height,id){
+ const projectStart=now();
  const surfaces=[];
  for(let i=0;i<data.heights.length;i++){
   const ray=mergeRaySamples(data.distances,data.heights[i],data.refined[i]);const s=projectTerrainRay(ray.distances,ray.heights,data.ground,height,true);
@@ -153,17 +164,20 @@ async function project(data,height,id){
   if(i%120===119){await pause();if(id!==generation)return;}
  }
  if(id!==generation)return;
- postMessage({type:'profile',id,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,surfaces,total:surfaces.map(s=>s.angle),height});
+ addTime('stage','project',now()-projectStart);
+ const t=timing&&{...timing.stage,sources:timing.sources,totalMs:now()-timing.start,tiles:Object.fromEntries(Object.entries(tileStats).map(([k,v])=>[k,+(v-(timing.tiles[k]??0)).toFixed(1)])),sentAt:performance.timeOrigin+now()};
+ postMessage({type:'profile',id,timing:t,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,surfaces,total:surfaces.map(s=>s.angle),height});
 }
 // rayCount is injectable for small offline regression fixtures only.
 export async function handleTerrainRequest(e,rayCount=N){
  const {id,lat,lon,height,mode,force,cancel}=e.data;
  generation=id;if(cancel)return;
+ if(mode!=='light')resetTiming();
  try{
   if(mode==='light'){await handleLight(e.data,rayCount);return;}
   const key=pointKey({lat,lon});
   if(force||retainedBase?.key!==key||retainedBase.heights.length!==rayCount){const data=await loadTerrain({lat,lon},()=>id===generation,rayCount,true);if(!data||id!==generation)return;retainedBase=data;retained=null;}
-  if(!retained||retained.eyeHeight!==height){const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;}
+  if(!retained||retained.eyeHeight!==height){const refineStart=now();const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;addTime('stage','refine',now()-refineStart);}
   if(id===generation)postMessage({type:'progress',id,message:'稜線を計算中'});
  await project(retained,height,id);
  }catch(e){if(id===generation)postMessage({type:'error',id,message:String(e.message||e)});}

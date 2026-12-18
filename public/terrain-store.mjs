@@ -42,13 +42,13 @@ export async function fetchWithRetry(url,{fetcher=fetch,wait=ms=>new Promise(r=>
 export const TILE_CACHE='ridgearc-gsi-tiles-v1',DATA_TTL=30*86400000,MISSING_TTL=DATA_TTL;
 let tileCache=null;
 // Fetch counters for acquisition diagnostics (per worker).
-export const tileStats={cacheHits:0,missingHits:0,cacheRejected:0,network:0,networkMs:0};
+export const tileStats={cacheHits:0,missingHits:0,cacheRejected:0,network:0,networkMs:0,cacheMs:0,decodeMs:0,decoded:0};
 function openTileCache(){if(tileCache)return tileCache;tileCache=(typeof caches==='object'&&caches?.open?caches.open(TILE_CACHE):Promise.resolve(null)).catch(()=>null);return tileCache}
 const cacheable=r=>r.status===404||r.ok&&!r.redirected&&/^image\/png\b/i.test(r.headers.get('content-type')||'');
 export async function fetchTileCached(url,options={}){
  const cache=await openTileCache(),consume=options.consume??(r=>r);
  if(cache){
-  let hit=null;try{hit=await cache.match(url)}catch{}
+  let hit=null;const matchStart=performance.now();try{hit=await cache.match(url)}catch{}tileStats.cacheMs+=performance.now()-matchStart;
   if(hit){const age=Date.now()-Date.parse(hit.headers.get('x-ridgearc-cached')||hit.headers.get('date')||0);
    if(age>=0&&age<(hit.status===404?MISSING_TTL:DATA_TTL)){
     try{const value=await consume(hit);if(hit.status===404)tileStats.missingHits++;else tileStats.cacheHits++;return value}
@@ -65,11 +65,12 @@ export async function fetchTileCached(url,options={}){
 // A body that is not a 256x256 PNG (an error page, a captive portal) is a
 // permanent failure for this request: it is neither retried nor cached.
 async function decodeTile(blob){
+ const started=performance.now();
  try{
   if(typeof createImageBitmap!=='function'||typeof OffscreenCanvas!=='function')throw Error('このブラウザはWorker内のPNGデコードに未対応');const bmp=await createImageBitmap(blob,{colorSpaceConversion:'none'});
   const c=new OffscreenCanvas(256,256);
   const g=c.getContext('2d',{willReadFrequently:true});try{if(!g)throw Error('Worker内のCanvas 2D初期化に失敗');if(bmp.width!==256||bmp.height!==256)throw Error('標高タイルの画像サイズが不正');g.drawImage(bmp,0,0)}finally{bmp.close()}
-  return g.getImageData(0,0,256,256).data;
+  const data=g.getImageData(0,0,256,256).data;tileStats.decodeMs+=performance.now()-started;tileStats.decoded++;return data;
  }catch(e){const error=Error(e?.message||'標高タイルの画像を読めません');error.permanent=true;throw error}
 }
 // GSI elevation and map tiles cover Japan only. Tiles wholly outside this box
