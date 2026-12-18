@@ -65,10 +65,21 @@ import {mountSubjectLight} from "../subject-light-ui.mjs";
  import {mountAlignment} from "../alignment-ui.mjs";
  import {project, zoomAtPoint, horizon, directionComplete, visibility, solarAt, dayAnalysis, makeTerrainTexture,diskBoundary,panoramaY,panoramaAltitude,wrap,angleDelta} from "../field-engine.mjs";
 import {LOUPE_FOV,loadSunOptions,sunDiskPath,solarDisplayRadius,showSunMarker,drawSolarGlow,solarGlowOpacity,drawSunMarker} from "../solar-display.mjs";
-// User's FIELD screenshot (2026-11-28): coordinates rounded to five decimals.
-const INITIAL_OBSERVER=Object.freeze({lat:36.81668,lon:137.03949,name:'雨晴海岸'}),INITIAL_SUBJECT=Object.freeze({lat:36.81457,lon:137.04533,name:'女岩'}),INITIAL_MAP_ZOOM=16;
-const INITIAL_VIEW=Object.freeze({time:423/60,az:116.6,pitch:4.5,fov:9,height:1.6});
+// Opening scenes. Default: Diamond Fuji from Mt Takao. Observer = highest GSI
+// DEM cell of the summit (598.7 m), subject = Kengamine (3774.4 m in the DEM);
+// 55.2 km at 237.97 deg, 3.04 deg up, line of sight clear. With this app's sun
+// (Bennett refraction) the sun's centre comes closest to the summit on
+// 2026-12-21/22 at 16:11-16:12 JST, 0.27 deg away: the disc touches it.
+// ?scene=amaharashi keeps the original reference (user's FIELD screenshot,
+// 2026-11-28, five decimals) that the browser validation runs against.
+const SCENES={
+ takao:{observer:{lat:35.62533,lon:139.24371,name:'高尾山'},subject:{lat:35.36078,lon:138.72729,name:'富士山頂'},date:'2026-12-22',view:{time:972/60,az:237.97,pitch:3.6,fov:9,height:1.6}},
+ amaharashi:{observer:{lat:36.81668,lon:137.03949,name:'雨晴海岸'},subject:{lat:36.81457,lon:137.04533,name:'女岩'},date:'2026-11-30',view:{time:423/60,az:116.6,pitch:4.5,fov:9,height:1.6}}
+},INITIAL_SCENE=SCENES[new URLSearchParams(location.search).get('scene')]??SCENES.takao;
+const INITIAL_OBSERVER=Object.freeze(INITIAL_SCENE.observer),INITIAL_SUBJECT=Object.freeze(INITIAL_SCENE.subject),INITIAL_MAP_ZOOM=16;
+const INITIAL_VIEW=Object.freeze(INITIAL_SCENE.view);
 const $=id=>document.getElementById(id), state={...INITIAL_VIEW,renderer:(({renderer})=>['ray','mesh'].includes(renderer)?renderer:'vector')(Object.fromEntries(new URLSearchParams(location.search))),zoom:1,page:'both',layers:new Set(['太陽','太陽の軌跡','遮蔽中の太陽・軌跡','距離色','地平線','天球ドーム','天球の高度ガイド','天球の時刻ラベル']),tracks:new Set(['太陽可視','被写体の日照']),lat:INITIAL_OBSERVER.lat,lon:INITIAL_OBSERVER.lon,ground:null,demSource:null};const cats={'天体':['太陽','太陽の軌跡','遮蔽中の太陽・軌跡','天球ドーム','天球の高度ガイド','天球の時刻ラベル','天球の季節軌跡','太陽方位線','月','月の軌跡'],'地形':['山名・標高','稜線輪郭','距離色','地平線','可視領域'],'光・大気':['日照・陰影','薄明・空色','透明度'],'気象':['低層雲','中層雲','高層雲','風'],'自然現象':['夕焼け条件','雲海','水鏡','潮位']};const implemented=new Set(['太陽','太陽の軌跡','遮蔽中の太陽・軌跡','距離色','稜線輪郭','地平線','日照・陰影','山名・標高','薄明・空色','天球ドーム','天球の高度ガイド','天球の時刻ラベル','天球の季節軌跡','太陽方位線']);const trackData=[['太陽可視',0,24,'#bba27a'],['被写体の日照',0,24,'#d9b779']];let subjectPicking=false,subjectMarker=null,subjectLight=null,compositionPicking=false,compositionTarget=null,compositionContext=null,alignmentPanel=null;let map,marker,circle,wedge,horizonShade,mapSolarOverlay,wedgeEdges=[],wedgeTouches=new Map(),playing=false,last=0;const mobile=()=>matchMedia('(max-width:760px) and (orientation:portrait)').matches;
+$('date').value=INITIAL_SCENE.date;
 $('ridge').dataset.renderer=state.renderer;
 const meshSettings={seaMode:new URLSearchParams(location.search).get('meshSea')??'auto',inspectStyle:'normal',waterTexture:true,style:'landscape',lighting:'solar',meshStep:'1',coverage:'auto'};
 let observerDragFrame=0;let meshRedraw=0;const meshPreview=createFieldMeshPreview(()=>{if(!meshRedraw)meshRedraw=requestAnimationFrame(()=>{meshRedraw=0;if(isSearchLab&&labSearch.active&&searchLab?.kind()==='location'){syncGround();updateHorizon()}drawRidge();drawLoupe()})});

@@ -41,7 +41,7 @@ try{
     postMessage(data,...args){if(this.meshFixture)window.__fieldMeshRequest=data;return super.postMessage(this.meshFixture?{...data,fixture:true}:data,...args)}
    };
   });
-  await meshPage.goto('http://127.0.0.1:'+server.address().port+'/field/?renderer=mesh');
+  await meshPage.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi&renderer=mesh');
   await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000});
   assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
   assert.deepEqual(await meshPage.evaluate(()=>window.__fieldMeshRequest.subject),{lat:36.81457,lon:137.04533});
@@ -59,7 +59,7 @@ try{
   assert.equal(await meshPage.locator('[data-sheet=search]').getAttribute('aria-pressed'),'true');
   assert.deepEqual(meshErrors,[]);await meshPage.close();
  }
- if(!live){const trial=await context.newPage(),trialErrors=[];trial.on('pageerror',e=>trialErrors.push(e.message));await trial.goto('http://127.0.0.1:'+server.address().port+'/field/?searchLab=1');await trial.waitForSelector('#searchLabPanel:not([hidden])');assert.match(await trial.locator('.demo').textContent(),/逆探索/);await trial.locator('#searchLabKind').selectOption('location');await trial.waitForSelector('#searchLabLocation:not([hidden])');await trial.waitForSelector('.searchLabRingHit');assert.equal(await trial.locator('.searchLabHandle').count(),0);await trial.locator('[data-search-time=morning]').click();assert.equal(await trial.locator('#searchLabTime').inputValue(),'04:00');assert.equal(await trial.locator('#searchLabEndTime').inputValue(),'10:00');const ring=await trial.locator('.searchLabRingHit').boundingBox();assert.ok(ring&&ring.width>0);await trial.locator('#searchLabReference').selectOption('horizon');assert.equal(await trial.locator('#searchLabReferenceControls').isHidden(),true);await trial.locator('[data-sheet=search]').click();assert.equal(await trial.locator('#searchLabPanel').isHidden(),true);assert.match(await trial.locator('.demo').textContent(),/通常/);assert.deepEqual(trialErrors,[]);await trial.close()}
+ if(!live){const trial=await context.newPage(),trialErrors=[];trial.on('pageerror',e=>trialErrors.push(e.message));await trial.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi&searchLab=1');await trial.waitForSelector('#searchLabPanel:not([hidden])');assert.match(await trial.locator('.demo').textContent(),/逆探索/);await trial.locator('#searchLabKind').selectOption('location');await trial.waitForSelector('#searchLabLocation:not([hidden])');await trial.waitForSelector('.searchLabRingHit');assert.equal(await trial.locator('.searchLabHandle').count(),0);await trial.locator('[data-search-time=morning]').click();assert.equal(await trial.locator('#searchLabTime').inputValue(),'04:00');assert.equal(await trial.locator('#searchLabEndTime').inputValue(),'10:00');const ring=await trial.locator('.searchLabRingHit').boundingBox();assert.ok(ring&&ring.width>0);await trial.locator('#searchLabReference').selectOption('horizon');assert.equal(await trial.locator('#searchLabReferenceControls').isHidden(),true);await trial.locator('[data-sheet=search]').click();assert.equal(await trial.locator('#searchLabPanel').isHidden(),true);assert.match(await trial.locator('.demo').textContent(),/通常/);assert.deepEqual(trialErrors,[]);await trial.close()}
  const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();
@@ -69,7 +69,7 @@ try{
    constructor(...args){super(...args);this.addEventListener('message',e=>{if(e.data.type==='profile')window.__terrainProfile=e.data})}
   };
  });
- await page.goto('http://127.0.0.1:'+server.address().port+'/field/');
+ await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');
  await page.waitForFunction(()=>/^DEM /.test(document.querySelector('#fieldAcquisition')?.dataset.detail),null,{timeout:live?180000:90000});
  console.log('observer:',await page.locator('#fieldAcquisition').getAttribute('data-detail'),Date.now()-start+'ms');
  // Verify the shipped initial coastal observer and small-island subject, not just a synthetic inland fixture.
@@ -514,7 +514,7 @@ try{
     }
    };
   });
-  await failure.goto('http://127.0.0.1:'+server.address().port+'/field/');
+  await failure.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');
   await failure.locator('#fieldAcqDetail').waitFor({state:'visible'});
   await failure.locator('#subjectAcqDetail').waitFor({state:'visible'});
   assert.match(await failure.locator('#fieldAcqDetail').innerText(),/dem_png.*HTTP 503/);

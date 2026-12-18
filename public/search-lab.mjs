@@ -94,7 +94,7 @@ export function mountSearchLab({getState,getTarget,getDate,getTime,getMap,projec
   rows=areaResults;rebuildDays();if(data.missingGround!==undefined)areaMissing=data.missingGround;if(data.reason!==undefined)areaReason=data.reason;
   // List: matches first, then unverified, unknown, hidden; smaller deviation first.
   const rank={visible:0,pending:1,unknown:2,blocked:3},dev=r=>r.p.deviation??r.p.align?.separation??0;$('searchLabResults').append(...[...records.values()].sort((a,b)=>(rank[a.cls]??4)-(rank[b.cls]??4)||dev(a)-dev(b)).map(r=>r.button));
-  if(final)inspectLabel='';if(!inspectWorker&&!inspectLabel||final)status.textContent=(final?'探索完了':'探索中')+' · 候補 '+areaResults.length+'区画 / 検証 '+(data.checked??0)+' / '+(data.sampled??0)+'点探索'+(areaMissing?' / 標高未取得 '+areaMissing+'点（未評価）':'')+(areaReason?' / '+areaReason:'');refreshBar()}
+  if(final)inspectLabel='';if(!inspectWorker&&!inspectLabel||final)status.textContent=(final?'探索完了':'探索中')+' · 候補 '+areaResults.length+'区画 / 検証 '+(data.checked??0)+' / '+(data.sampled??0)+'点探索'+(areaMissing?' / 標高未取得 '+areaMissing+'点（未評価）':'')+(areaReason?' / '+areaReason:'');refreshBar();if(final)refresh()}
  // Cell style. With a date chosen on the timeline: the cell the observer is on
  // keeps its colour with a white frame, other cells that match on that date
  // are orange candidates, hidden ones are faint and the rest nearly clear.
