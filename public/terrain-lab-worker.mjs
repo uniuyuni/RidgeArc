@@ -66,6 +66,11 @@ self.onmessage=async({data})=>{
    postMessage({type:'progress',source:'広域DEM z'+baseZ,done:i+1,total:regions.length});
   }
   phase('base z'+baseZ+' x'+regions.length);
+  // Show the coarse far terrain now (B8): ridge detail, medium patches and
+  // seams take longer. The vertices go once, as copies (the seams below still
+  // read them); the final pass sends only the trimmed topology for the same key.
+  const earlyFar=!!data.earlyFar&&!data.fixture;
+  if(earlyFar)for(let i=0;i<patches.length;i++){const m=patches[i].mesh,c={positions:m.positions.slice(),materials:m.materials.slice(),provenance:m.provenance.slice(),waterGap:m.waterGap.slice(),indices:m.indices.slice()};postMessage({type:'mesh',layer:'base',key:'b'+i,early:true,...c,region:m.region,counts:m.counts},Object.values(c).map(a=>a.buffer))}
   const lookup=coarseLookup(patches);let recoveredDetail=0,recoveredNear=0;
   if(nearMissing){
    recoveredNear=recoverDetailFromBase(r,g,baseZ,lookup,{allowEmpty:true});
@@ -126,6 +131,7 @@ self.onmessage=async({data})=>{
   for(let i=0;i<patches.length;i++){
    const {r:q,grid,mesh}=patches[i],a=outsideStitched(q,nearPlans),b=outsideRegions(q,nearFallback),c=outsideStitched(q,detailPlans),d=outsideRegions(q,detailFallback),baseInclude=(x,y)=>a(x,y)&&b(x,y),refinedInclude=(x,y)=>baseInclude(x,y)&&c(x,y)&&d(x,y);
    const topology=pairedMeshLevels(grid.heights,grid.sources,q.size,baseInclude,refinedInclude,grid.flags,lodOptions,triangleIndices);
+   if(earlyFar){const t=[topology.indices.buffer,topology.refinedIndices.buffer,...Object.values(topology.levels).map(a=>a.buffer),...Object.values(topology.refinedLevels).map(a=>a.buffer)];postMessage({type:'topology',key:'b'+i,...topology},[...new Set(t)]);continue}
    const transfers=[mesh.positions.buffer,mesh.materials.buffer,mesh.provenance.buffer,...(mesh.sampleInfo?[mesh.sampleInfo.buffer]:[]),topology.indices.buffer,topology.refinedIndices.buffer,...Object.values(topology.levels).map(a=>a.buffer),...Object.values(topology.refinedLevels).map(a=>a.buffer)];
    postMessage({type:'mesh',layer:'base',key:'b'+i,...mesh,...topology},[...new Set(transfers)]);
   }

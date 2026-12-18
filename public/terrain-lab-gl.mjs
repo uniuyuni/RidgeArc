@@ -422,7 +422,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
  function upload(mesh,key='near',layer='near'){
   if(layer!=='preview')revision++;dispose(meshes.get(key));
   const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-  const vertex=gl.createBuffer(),material=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,provenance],topologies=[];
+  const vertex=gl.createBuffer(),material=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,provenance],topologies=[],indexBuffers=[];
   // Without a per-vertex water gap (bridges, buildings, far patches) the
   // generic attribute value 0 applies: no height limit, as before.
   if(mesh.waterGap){const b=gl.createBuffer();buffers.push(b);gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,mesh.waterGap,gl.STATIC_DRAW);gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,1,gl.UNSIGNED_BYTE,false,0,0)}else{gl.disableVertexAttribArray(3)}
@@ -431,7 +431,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   gl.bindBuffer(gl.ARRAY_BUFFER,provenance);gl.bufferData(gl.ARRAY_BUFFER,mesh.provenance??Uint8Array.from(mesh.materials,m=>m?6:0),gl.STATIC_DRAW);gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.UNSIGNED_BYTE,false,0,0);
   function register(a){
    const old=uniqueIndex(topologies,a);if(old)return old.index;
-   const b=gl.createBuffer();buffers.push(b);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,a,gl.STATIC_DRAW);
+   const b=gl.createBuffer();buffers.push(b);indexBuffers.push(b);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,a,gl.STATIC_DRAW);
    topologies.push({array:a,index:b});return b;
   }
   const index=register(mesh.indices),refined=mesh.refinedIndices?register(mesh.refinedIndices):null;
@@ -440,7 +440,19 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   if(gl.getError()!==gl.NO_ERROR){for(const b of buffers)gl.deleteBuffer(b);gl.deleteVertexArray(vao);meshes.delete(key);throw Error('地形メッシュのGPU転送失敗')}
   const bounds=referencedBounds(mesh.positions,mesh.refinedIndices?[mesh.indices,mesh.refinedIndices]:[mesh.indices]);
   const gpuBytes=mesh.positions.byteLength+mesh.materials.byteLength+(mesh.provenance?.byteLength??mesh.materials.length)+topologies.reduce((n,q)=>n+q.array.byteLength,0);
-  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,gpuBytes,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region});return gpuBytes;
+  meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,gpuBytes,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region,positions:mesh.positions,indexBuffers});return gpuBytes;
+ }
+ // Replace only the triangles of an uploaded mesh (same vertices): the early
+ // coarse far terrain is trimmed where near, detail and medium patches stitch in.
+ function setTopology(key,t){
+  const m=meshes.get(key);if(!m)return false;revision++;
+  for(const b of m.indexBuffers){dropWire(b);gl.deleteBuffer(b)}
+  m.buffers=m.buffers.filter(b=>!m.indexBuffers.includes(b));const topologies=[],indexBuffers=[];
+  gl.bindVertexArray(m.vao);
+  const register=a=>{const old=uniqueIndex(topologies,a);if(old)return old.index;const b=gl.createBuffer();m.buffers.push(b);indexBuffers.push(b);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,a,gl.STATIC_DRAW);topologies.push({array:a,index:b});return b};
+  const levels=l=>Object.fromEntries(Object.entries(l??{}).map(([k,a])=>[k,{index:register(a),count:a.length}]));
+  Object.assign(m,{index:register(t.indices),count:t.indices.length,refined:t.refinedIndices?register(t.refinedIndices):null,refinedCount:t.refinedIndices?.length??0,levels:levels(t.levels),refinedLevels:levels(t.refinedLevels),bounds:referencedBounds(m.positions,t.refinedIndices?[t.indices,t.refinedIndices]:[t.indices]),indexBuffers});
+  gl.bindVertexArray(null);return true;
  }
  // Layers coarser than this (z11 base, z12 medium) do not use the map water texture.
  const MASK_MIN_Z=14;
@@ -542,5 +554,5 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   }
   return hit;
  }
- return {upload,draw,readDepth,setSeaMasks,setMaterialWaterMask,setCoverMask,subjectLight,inspect,gl};
+ return {upload,setTopology,draw,readDepth,setSeaMasks,setMaterialWaterMask,setCoverMask,subjectLight,inspect,gl};
 }
