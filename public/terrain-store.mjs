@@ -36,7 +36,10 @@ export async function fetchWithRetry(url,{fetcher=fetch,wait=ms=>new Promise(r=>
 // Only a response that consume() accepted (for GSI tiles: decoded as a PNG)
 // and that came straight from the tile server as image/png is stored; a
 // stored entry that consume() rejects is deleted and fetched again.
-export const TILE_CACHE='ridgearc-gsi-tiles-v1',DATA_TTL=30*86400000,MISSING_TTL=300000;
+// A 404 means GSI has no data there (sea, outside a DEM's coverage): kept as
+// long as data. The in-memory retry (getTile, 5 min) only goes back to this
+// cache. Network failures are never stored.
+export const TILE_CACHE='ridgearc-gsi-tiles-v1',DATA_TTL=30*86400000,MISSING_TTL=DATA_TTL;
 let tileCache=null;
 // Fetch counters for acquisition diagnostics (per worker).
 export const tileStats={cacheHits:0,missingHits:0,cacheRejected:0,network:0,networkMs:0};

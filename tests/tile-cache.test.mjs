@@ -24,9 +24,9 @@ test('tile cache: a miss goes to the network once, then hits',async()=>{
  await at(DATA_TTL+60000,()=>fetchTileCached(url,{fetcher:s.fetcher,consume}));assert.equal(s.calls.length,2);
 });
 
-test('tile cache: a missing tile is kept only as long as the 5-minute retry',async()=>{
+test('tile cache: a missing tile (404) is kept 30 days, like data',async()=>{
  store.clear();const s=server(()=>png(null,404)),url='u/404',before={...tileStats};
- assert.equal(MISSING_TTL,300000);
+ assert.equal(MISSING_TTL,30*86400000);
  assert.equal(await fetchTileCached(url,{fetcher:s.fetcher,consume}),null);
  assert.equal(await fetchTileCached(url,{fetcher:s.fetcher,consume}),null);
  assert.equal(s.calls.length,1);assert.equal(tileStats.missingHits-before.missingHits,1);
