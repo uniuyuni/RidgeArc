@@ -74,3 +74,13 @@ test('different coverage never shares an incompatible triangle buffer',()=>{
  const n=17,h=new Float32Array(n*n),s=new Uint8Array(n*n).fill(5),q=pairedMeshLevels(h,s,n,()=>true,(x,y)=>x>=8,null,{},triangleIndices);
  assert.notEqual(q.indices,q.refinedIndices);assert.equal(area(q.refinedIndices,n),128);assert.equal(area(q.levels[4],n),256);
 });
+test('coarser grid levels are built only when asked for',async()=>{
+ const {meshLevels,pairedMeshLevels}=await import('../public/terrain-lab-lod.mjs');
+ const {triangleIndices}=await import('../public/terrain-lab-mesh.mjs');
+ const n=33,h=Float32Array.from({length:n*n},(_,i)=>(i%n)+Math.floor(i/n)),s=new Uint8Array(n*n).fill(1);
+ assert.deepEqual(Object.keys(meshLevels(h,s,n)),['4','16']);
+ assert.deepEqual(Object.keys(meshLevels(h,s,n,undefined,undefined,null,{steps:[]})),[]);
+ assert.deepEqual(Object.keys(meshLevels(h,s,n,undefined,undefined,null,{steps:[16]})),['16']);
+ const p=pairedMeshLevels(h,s,n,()=>true,(x,y)=>x>4,null,{steps:[]},triangleIndices);
+ assert.deepEqual(Object.keys(p.levels),[]);assert.deepEqual(Object.keys(p.refinedLevels),[]);assert.ok(p.indices.length>p.refinedIndices.length);
+});

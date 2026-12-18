@@ -17,7 +17,7 @@ self.onmessage=async({data})=>{
   const phases=[],phaseStart={t:performance.now(),hits:tileStats.cacheHits,net:tileStats.network},phase=name=>{const now=performance.now();phases.push({name,ms:Math.round(now-phaseStart.t),cacheHits:tileStats.cacheHits-phaseStart.hits,network:tileStats.network-phaseStart.net});phaseStart.t=now;phaseStart.hits=tileStats.cacheHits;phaseStart.net=tileStats.network};
   const getTile=async key=>{const tile=await cachedTile(key,{onFailure:({message})=>failedTiles.set(key,message)});if(tile)failedTiles.delete(key);return tile};
   const observer=data.observer??OBSERVER,subject=data.subject===undefined?SUBJECT:data.subject,bearing=data.bearing??null;
-  const mappedWaterEnabled=bearing!==null||!!data.allAround,lodOptions={preserveRelief:!!data.preserveRelief};
+  const mappedWaterEnabled=bearing!==null||!!data.allAround,lodOptions={preserveRelief:!!data.preserveRelief,...(Array.isArray(data.lodSteps)?{steps:data.lodSteps}:{})};
   const t=performance.now(),r=region(data.fixture?257:1025,data.fixture,observer,subject);
   const g=data.fixture?fixtureGrid(r,observer):await loadGrid(r,getTile,(source,done,total)=>postMessage({type:'progress',source,done,total}));
   g.flags??=new Uint8Array(g.sources.length);
