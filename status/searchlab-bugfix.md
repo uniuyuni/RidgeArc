@@ -55,3 +55,7 @@
 - 証拠: ~/Prototype/RidgeArc/searchv1-bugfix-check/shots-cliff/（B-*.png、compare-*.png、*-probes.json）。
 - 修正（2026-12-18、うにさん「両方入れる」）: terrain-lab-gl.mjs surfaceWater で、z14 未満の層（z11 広域・z12 中間）は地図マスクを使わず頂点の水判定。z14 以上でも、面の高さが近くの水面から 2 m（WATER_SURFACE_TOLERANCE）を超える所には地図マスクを当てない。水面は 2 格子以内で一番高い水の頂点の高さ、無ければ 0 m（terrain-lab-water.mjs waterGaps、頂点属性 waterGap、0.1 m 単位）。
 - 前後比較（GPU、searchv1-bugfix-check/shots-water/cmp-*.png）: 雨晴の再現地点で崖の青い台形が消え、海岸線の海は残る（画素差 0.52%）。雨晴の初期・高尾山は差 0%。河口湖畔（35.5228, 138.7462、南向き）は湖面そのまま、対岸の水平線上の小さな青い欠片が少し減る（差 0.48%）。
+
+## 3D描画のデバッグ設定（2026-12-18、うにさん依頼）
+- 設定 > 一般「描画のデバッグ設定を表示」（localStorage ridgearc.uiLab.showMeshDebug、既定 OFF）。OFF でも選んだ値は描画に効いたまま。Alt＋クリックの「面を調べる」は表示中だけ。validation/field-browser.mjs は表示を ON にしてから操作、terrain-lab-live-parity.mjs は scene=amaharashi で開く。
+- 「探索のウィンドウの中身が表示されない」はヘッドレス Chrome では再現せず（デスクトップ・スマホ幅、高尾山・雨晴、日時・撮影地点、90464b1 と同じ中身）。候補: スマホ幅でデバッグ設定が探索パネルに重なる（今回の既定 OFF で解消）、3D で高尾山を開いた直後は遠景（富士山）の z11 が届くまで風景が空（B8）。うにさんにスクリーンショットを依頼中。

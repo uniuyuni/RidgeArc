@@ -35,6 +35,7 @@ try{
  if(!live){
   const meshPage=await context.newPage(),meshErrors=[];meshPage.on('pageerror',e=>meshErrors.push(e.message));
   await meshPage.addInitScript(()=>{
+   localStorage.setItem('ridgearc.uiLab.showMeshDebug','true');
    const Original=window.Worker;
    window.Worker=class extends Original{
     constructor(url,...args){super(url,...args);this.meshFixture=String(url).includes('terrain-lab-worker.mjs')}
