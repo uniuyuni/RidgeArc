@@ -1,5 +1,5 @@
 import {DEG} from './core.mjs';
-import {materialWaterAt} from './terrain-lab-water.mjs';
+import {materialWaterAt,WATER_SURFACE_TOLERANCE,WATER_GAP_SCALE} from './terrain-lab-water.mjs';
 import {OBSERVER} from './terrain-lab-mesh.mjs';
 import {cameraPlanes,outsideFrustum,rotateCameraVector} from './terrain-lab-camera.mjs';
 import {selectMesh,viewRay,rayBox,intersectMesh,geographic,edgeIndices,uniqueIndex,referencedBounds} from './terrain-lab-diagnostics.mjs';
@@ -10,7 +10,8 @@ precision highp float;
 layout(location=0) in vec3 position;
 layout(location=1) in float material;
 layout(location=2) in float provenance;
-out vec3 sourceColor,flagColor;out float seamWeight;
+layout(location=3) in float waterGap;
+out vec3 sourceColor,flagColor;out float seamWeight;out float surfaceGap;
 uniform vec3 eye,right,up,forward;
 uniform vec2 scale;
 out vec3 world;out float water;out float depthZ;
@@ -19,7 +20,7 @@ void main(){
  float z=dot(p,forward);
  float near=.25,far=120000.;
  gl_Position=vec4(dot(p,right)*scale.x,dot(p,up)*scale.y,((far+near)*z-2.*far*near)/(far-near),z);
- world=position;water=material;depthZ=z;
+ world=position;water=material;depthZ=z;surfaceGap=waterGap/${WATER_GAP_SCALE.toFixed(1)};
  int code=int(provenance+.5),src=code&7;
  sourceColor=src==1?vec3(.25,.85,.36):src>=2&&src<=4?vec3(1.,.65,.15):src==5?vec3(.7,.48,1.):src==6?vec3(.13,.65,.95):vec3(.55);
  seamWeight=(code&32)!=0?1.:0.;
@@ -28,8 +29,8 @@ void main(){
 const fs=`#version 300 es
 precision highp float;
 in vec3 world;in float water;in float depthZ;
-in vec3 sourceColor,flagColor;in float seamWeight;
-uniform int inspectStyle,previewObject;uniform bool wirePass,hideWater;
+in vec3 sourceColor,flagColor;in float seamWeight;in float surfaceGap;
+uniform int inspectStyle,previewObject;uniform bool maskLayer;uniform bool wirePass,hideWater;
 uniform vec3 eye;
 uniform bool diagnostic,landscape;
 uniform float shadeStrength;
@@ -93,8 +94,11 @@ vec2 materialDelta(){
  float merc=dp/cs+.5*sn/(cs*cs)*dp*dp;
  return vec2(dl,-merc);
 }
+// The map water texture is finer than coarse (far) layers, whose faces span
+// cliffs and sea; those use the per-vertex water. On fine layers the texture
+// paints only faces within the tolerance of the nearby water surface.
 float surfaceWater(){
- if(!useMaterialWater||previewObject!=0)return step(.5,water);
+ if(!useMaterialWater||previewObject!=0||!maskLayer||surfaceGap>${WATER_SURFACE_TOLERANCE.toFixed(1)})return step(.5,water);
  vec2 uv=(materialWaterRect.xy+materialWaterFactor*materialDelta())/materialWaterRect.zw;
  if(any(lessThan(uv,vec2(0.)))||any(greaterThanEqual(uv,vec2(1.))))return step(.5,water);
  float m=texture(materialWaterMask,uv).r;
@@ -419,6 +423,9 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   if(layer!=='preview')revision++;dispose(meshes.get(key));
   const vao=gl.createVertexArray();gl.bindVertexArray(vao);
   const vertex=gl.createBuffer(),material=gl.createBuffer(),provenance=gl.createBuffer(),buffers=[vertex,material,provenance],topologies=[];
+  // Without a per-vertex water gap (bridges, buildings, far patches) the
+  // generic attribute value 0 applies: no height limit, as before.
+  if(mesh.waterGap){const b=gl.createBuffer();buffers.push(b);gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,mesh.waterGap,gl.STATIC_DRAW);gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,1,gl.UNSIGNED_BYTE,false,0,0)}else{gl.disableVertexAttribArray(3)}
   gl.bindBuffer(gl.ARRAY_BUFFER,vertex);gl.bufferData(gl.ARRAY_BUFFER,mesh.positions,gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
   gl.bindBuffer(gl.ARRAY_BUFFER,material);gl.bufferData(gl.ARRAY_BUFFER,mesh.materials,gl.STATIC_DRAW);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,1,gl.UNSIGNED_BYTE,false,0,0);
   gl.bindBuffer(gl.ARRAY_BUFFER,provenance);gl.bufferData(gl.ARRAY_BUFFER,mesh.provenance??Uint8Array.from(mesh.materials,m=>m?6:0),gl.STATIC_DRAW);gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.UNSIGNED_BYTE,false,0,0);
@@ -435,7 +442,9 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   const gpuBytes=mesh.positions.byteLength+mesh.materials.byteLength+(mesh.provenance?.byteLength??mesh.materials.length)+topologies.reduce((n,q)=>n+q.array.byteLength,0);
   meshes.set(key,{vao,buffers,index,count:mesh.indices.length,refined,refinedCount:mesh.refinedIndices?.length??0,layer,previewKind:key.startsWith('building-')?2:1,levels,refinedLevels,bounds,vertex,provenance,gpuBytes,vertexCount:mesh.positions.length/3,sampleInfo:mesh.sampleInfo??null,region:mesh.region});return gpuBytes;
  }
- const locations=Object.fromEntries(['eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor','useMaterialWater','materialWaterMask','materialWaterRect','materialWaterFactor','materialObserverLat','useCover','coverMask','coverRect','coverFactor'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ // Layers coarser than this (z11 base, z12 medium) do not use the map water texture.
+ const MASK_MIN_Z=14;
+ const locations=Object.fromEntries(['maskLayer','eye','right','up','forward','scale','diagnostic','landscape','inspectStyle','wirePass','hideWater','previewObject','shadeStrength','solar','shadows','reliefLighting','coolPalette','shadowStrength','sunDir','lightRight','lightUp','nearShadow','farShadow','nearRect','farRect','filterShadow','edgeFog','coverageDirection','fogColor','useMaterialWater','materialWaterMask','materialWaterRect','materialWaterFactor','materialObserverLat','useCover','coverMask','coverRect','coverFactor'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const targets=new Map();
  function depthTarget(w,h,key='diagnostic'){
   const target=targets.get(key);
@@ -478,7 +487,7 @@ export function createMeshRenderer(canvas,observer=OBSERVER,{transparentSky=fals
   for(const m of meshes.values()){
    const q=m.layer==='preview'?(!diagnostic&&inspectStyle==='normal'&&inspectLayer==='all'&&(m.previewKind===2?showBuildings:showBridges)&&mode!=='near'?{index:m.index,count:m.count}:null):selectMesh(m,{mode,meshStep:m.layer==='near'?nearMeshStep:meshStep,inspectLayer});if(!q?.count)continue;
    if(planes&&outsideFrustum(m.bounds,planes)){culled+=q.count/3;continue}
-   gl.uniform1i(locations.previewObject,m.layer==='preview'?m.previewKind:0);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
+   gl.uniform1i(locations.previewObject,m.layer==='preview'?m.previewKind:0);gl.uniform1i(locations.maskLayer,(m.region?.z??0)>=MASK_MIN_Z?1:0);gl.vertexAttrib1f(3,0);gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,q.index);gl.drawElements(gl.TRIANGLES,q.count,gl.UNSIGNED_INT,0);triangles+=q.count/3;visible.push([m,q]);
   }
   gl.uniform1i(locations.previewObject,0);
   if(!diagnostic&&inspectStyle==='wire'){

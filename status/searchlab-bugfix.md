@@ -53,3 +53,5 @@
 - いつから: FIELD では #64〜#69 の head で同じ。main の FIELD（旧描画）には出ない。main の Terrain Lab でも同じ条件で小さく出る（もともとの描画の性質を、#64 で FIELD が使い始めた）。
 - 直し方の案（未実装）: 粗い層（z11/z12）では地図マスクを使わず頂点の水判定にする／マスクの水を面の高さが海面付近（またはその場所の細かい DEM の水面高）のときだけにする／傾きの大きい面には当てない。
 - 証拠: ~/Prototype/RidgeArc/searchv1-bugfix-check/shots-cliff/（B-*.png、compare-*.png、*-probes.json）。
+- 修正（2026-12-18、うにさん「両方入れる」）: terrain-lab-gl.mjs surfaceWater で、z14 未満の層（z11 広域・z12 中間）は地図マスクを使わず頂点の水判定。z14 以上でも、面の高さが近くの水面から 2 m（WATER_SURFACE_TOLERANCE）を超える所には地図マスクを当てない。水面は 2 格子以内で一番高い水の頂点の高さ、無ければ 0 m（terrain-lab-water.mjs waterGaps、頂点属性 waterGap、0.1 m 単位）。
+- 前後比較（GPU、searchv1-bugfix-check/shots-water/cmp-*.png）: 雨晴の再現地点で崖の青い台形が消え、海岸線の海は残る（画素差 0.52%）。雨晴の初期・高尾山は差 0%。河口湖畔（35.5228, 138.7462、南向き）は湖面そのまま、対岸の水平線上の小さな青い欠片が少し減る（差 0.48%）。
