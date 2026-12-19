@@ -1,11 +1,12 @@
 import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers} from './profile-flat.mjs';
+import {faceSlopes} from './surface-normals.mjs';
 import {refineRidges,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
-const step=.25,N=1440;
+const step=.25,N=1440,SLOPE_SPAN=6;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
 let generation=0;
 // Stage timings for the load measurement (design 4.6); sent with the profile.
@@ -242,7 +243,7 @@ async function refineTerrain(data,eyeHeight,isCurrent){
 let retainedBase=null,retained=null,lightRetained=null;
 // Stored rays (design 4.1). The model fingerprint covers what the result depends on;
 // tile decoding itself is covered by the map-tile cache's own lifetime.
-const RAY_MODEL=rayModel([bands,sourcePlan,step,N,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+const RAY_MODEL=rayModel([bands,sourcePlan,step,N,SLOPE_SPAN,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
 // Opened on first use: the part workers import this module but never store.
 let store=null;const rays=()=>store??=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
 // Tests inject a memory backend.
@@ -292,6 +293,8 @@ async function project(data,height,id,stage='final'){
  const surfaces=[];
  for(let i=0;i<data.heights.length;i++){
   const ray=mergeRaySamples(data.distances,data.heights[i],data.refined[i]);const s=projectTerrainRay(ray.distances,ray.heights,data.ground,height,true);
+  const n=data.heights.length;// Lateral slope over ±1.5° so single-ray DEM noise does not stripe the shading.
+  faceSlopes(s.segments,ray,data.distances,data.heights[(i-SLOPE_SPAN+n)%n],data.heights[(i+SLOPE_SPAN)%n],step*SLOPE_SPAN);
   const peak=s.segments.at(-1);
   s.water=data.water?.[i]??[];
   s.peak=peak?{distance:peak.d,altitude:s.angle,elevation:ray.heights[ray.distances.indexOf(peak.d)]}:null;

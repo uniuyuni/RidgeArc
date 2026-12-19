@@ -2,20 +2,22 @@ import {R,DEG,panoramaY} from './core.mjs';
 import {surfaceColor,duplicateWaterSlopes} from './coast-surface.mjs';
 import {shadeColor} from './scene-light-engine.mjs';
 import {textureSize} from './terrain-render-policy.mjs';
-import {drawMist,drawGlitter,drawGrain} from './painterly.mjs';
+import {drawMist,drawGlitter} from './painterly.mjs';
 
 // Geometry is reconstructed only for display. No new terrain elevations or
 // visibility claims are returned to the analytical engine.
 const angle=s=>Math.atan(s)/DEG;
 const bucket=d=>Math.floor(Math.log(Math.max(2,d)/2)/Math.log(1.65));
 const representative=k=>2*1.65**(k+.5);
+function mergeSlope(a,b,w){const t=a.w+w,f=w/t,e=Number.isFinite(a.elev)&&Number.isFinite(b.elev)?a.elev+(b.elev-a.elev)*f:Number.isFinite(a.elev)?a.elev:b.elev;return {gx:a.gx+(b.gx-a.gx)*f,gy:a.gy+(b.gy-a.gy)*f,elev:e,w:t}}
 const slopeAt=(d,m,b)=>d>0?m+b/d:b<0?-Infinity:Infinity;
-function addInterval(out,kind,d,lo,hi){
+// slope: optional face slope {gx,gy,elev}; merged intervals keep its extent-weighted mean.
+function addInterval(out,kind,d,lo,hi,slope=null){
  if(!(hi>lo)||!Number.isFinite(d)||d<=0)return;
  const key=kind+':'+bucket(d),row=out.get(key)??[];
- const last=row.at(-1);
- if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance)}
- else row.push({kind,distance:d,lo,hi});
+ const last=row.at(-1),w=hi-lo;
+ if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance);if(slope&&last.slope)last.slope=mergeSlope(last.slope,slope,w)}
+ else row.push({kind,distance:d,lo,hi,slope:slope&&{...slope,w}});
  out.set(key,row);
 }
 export function rayBands(surface,eye){
@@ -34,7 +36,10 @@ export function rayBands(surface,eye){
     for(const [u,v] of water){
      remaining=remaining.flatMap(([l,r])=>v<=l||u>=r?[[l,r]]:[[l,Math.min(r,u)],[Math.max(l,v),r]].filter(([a,b])=>b>a));
     }
-    for(const [l,r] of remaining)addInterval(out,'land',Math.sqrt(a*b),l,r);
+    // Radial slope and elevation at this band from the segment's own line (h = m d + b
+    // relative to the eye, curvature removed); lateral slope from the worker.
+    const rd=Math.sqrt(a*b);
+    for(const [l,r] of remaining)addInterval(out,'land',rd,l,r,p.gx===undefined?null:{gx:p.gx,gy:p.m+rd/R,elev:p.m*rd+p.b+eye+rd*rd/(2*R)});
    }
   }
   previous=Math.max(previous,p.hi);
@@ -70,7 +75,8 @@ export function connectBands(a,b,x0,x1){
   const points=l&&r?[[x0,l.hi],[x1,r.hi],[x1,r.lo],[x0,l.lo]]:
    q.kind==='water'?(l?[[x0,l.hi],[mid,l.hi],[mid,l.lo],[x0,l.lo]]:[[mid,r.hi],[x1,r.hi],[x1,r.lo],[mid,r.lo]]):
    l?[[x0,l.hi],[mid,l.lo],[x0,l.lo]]:[[mid,r.lo],[x1,r.hi],[x1,r.lo]];
-  result.push({key,kind:q.kind,distance:d,points});
+  const slope=l?.slope&&r?.slope?mergeSlope({...l.slope,w:1},r.slope,1):(l??r).slope??null;
+  result.push({key,kind:q.kind,distance:d,points,slope,slopeL:l?.slope??null,slopeR:r?.slope??null});
  };
  // Match water only within the same physical depth band; allow land across
  // an adjacent bin if the measured angular extents actually overlap and
@@ -119,10 +125,12 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    const cx=pts.reduce((sum,p)=>sum+p[0],0)/pts.length,cy=pts.reduce((sum,p)=>sum+p[1],0)/pts.length;
    let color;
    if(paint){
-    // Lateral gradient from the top edge (both axes are angles at the same range).
-    const az=view.az+(cx-w/2)/scale,top=pts.length===4?-(pts[1][1]-pts[0][1])/(pts[1][0]-pts[0][0]||1):0;
-    // The layer's depth (not each face's own) keeps one colour per layer: no stripes.
-    color=(poly.kind==='water'?paint.water(d,az):paint.land(d,az,top)).map(v=>Math.round(v/3)*3);
+    // Colour each face's two ray edges from their own slopes and blend across the strip,
+    // so shading changes smoothly between directions. Depth colour uses the layer's band.
+    const x0=x(i*step),x1=x((i+1)*step),at=(px,sl)=>{const az=view.az+(px-w/2)/scale;return (poly.kind==='water'?paint.water(d,az):paint.land(d,az,sl)).map(Math.round)};
+    const a=at(x0,poly.slopeL??poly.slopeR),b=at(x1,poly.slopeR??poly.slopeL);
+    const group=groups.get(poly.key)??{depth:d,kind:poly.kind,faces:new Map(),painted:[]};
+    group.painted.push({pts,a,b,x0,x1});groups.set(poly.key,group);continue;
    }else{
     const rgb=surfaceColor({kind:poly.kind,distance:poly.kind==='water'?600:d},distanceColor);
     // One illumination sample per displayed face. Use actual face depth for
@@ -142,19 +150,23 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  if(m){mask.width=rw;mask.height=rh;m.setTransform(rw/w,0,0,rh/h,0,0)}
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
   while(mists.length&&group.depth<mists[0]){mists.shift();drawMist(c,w,h,horizonY,degree,paint.haze(view.az))}
-  if(style?.soften&&group.depth>20000)c.filter=`blur(${style.soften}px)`;
+  for(const f of group.painted??[]){
+   const same=f.a.every((v,k)=>Math.abs(v-f.b[k])<2);let fill;
+   if(same)fill='rgb('+f.a.join(',')+')';else{fill=c.createLinearGradient(f.x0,0,f.x1,0);fill.addColorStop(0,'rgb('+f.a.join(',')+')');fill.addColorStop(1,'rgb('+f.b.join(',')+')')}
+   c.fillStyle=fill;c.beginPath();c.moveTo(...f.pts[0]);for(let i=1;i<f.pts.length;i++)c.lineTo(...f.pts[i]);c.closePath();c.fill();
+   // A hairline in the face's own colour closes antialiased seams between strips.
+   c.strokeStyle=fill;c.lineWidth=.6;c.stroke();
+   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(new Path2D('M'+f.pts.map(q=>q.join(' ')).join('L')+'Z'))}
+  }
   for(const [fill,faces] of group.faces){
    c.fillStyle=fill;c.beginPath();
    for(const p of faces){c.moveTo(...p[0]);for(let i=1;i<p.length;i++)c.lineTo(...p[i]);c.closePath()}
    c.fill();
-   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(new Path2D(faces.map(p=>'M'+p.map(q=>q.join(' ')).join('L')+'Z').join('')))}
   }
-  c.filter='none';
  }
  if(paint){
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
-  drawGrain(c,w,h,style.grain);
  }
  return canvas;
 }
