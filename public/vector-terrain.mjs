@@ -2,6 +2,7 @@ import {R,DEG,panoramaY} from './core.mjs';
 import {surfaceColor,duplicateWaterSlopes} from './coast-surface.mjs';
 import {shadeColor} from './scene-light-engine.mjs';
 import {textureSize} from './terrain-render-policy.mjs';
+import {drawMist,drawGlitter,drawGrain} from './painterly.mjs';
 
 // Geometry is reconstructed only for display. No new terrain elevations or
 // visibility claims are returned to the analytical engine.
@@ -92,7 +93,8 @@ export function connectBands(a,b,x0,x1){
  right.forEach((r,i)=>{if(!used.has(i))emit(null,r)});
  return result;
 }
-export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1,step=.25){
+// paint: a painterly.mjs paintContext, or null for the standard colours.
+export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1,step=.25,paint=null){
  const {width:rw,height:rh}=textureSize(w,h,pixelRatio),canvas=document.createElement('canvas');canvas.width=rw;canvas.height=rh;
  const c=canvas.getContext('2d'),scale=w/view.fov,eye=profile.ground+profile.height;
  c.setTransform(rw/w,0,0,rh/h,0,0);
@@ -101,7 +103,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.
- const neutral=shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
+ const neutral=paint?paint.land(20000,view.az,0):shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
  function flush(){if(run.length>=2){c.beginPath();c.moveTo(run[0][0],h);for(const p of run)c.lineTo(...p);c.lineTo(run.at(-1)[0],h);c.closePath();c.fill()}run=[]}
  for(let i=start;i<=end;i++){const a=profile.total[idx(i)];if(a==null){flush();continue}run.push([x(i*step),h/2+(panoramaY(view.pitch)-panoramaY(a))*scale])}flush();
  // Build only visible angular strips. All polygons at a given depth/material
@@ -114,23 +116,45 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    const pts=poly.points.map(([px,s])=>[px,y(s)]);
    if(pts.every(p=>p[1]<0)||pts.every(p=>p[1]>h))continue;
    const k=Number(poly.key.split(':')[1]),d=representative(k);
-   const rgb=surfaceColor({kind:poly.kind,distance:poly.kind==='water'?600:d},distanceColor);
-   // One illumination sample per displayed face. Use actual face depth for
-   // receiver compatibility, rather than its logarithmic palette band.
    const cx=pts.reduce((sum,p)=>sum+p[0],0)/pts.length,cy=pts.reduce((sum,p)=>sum+p[1],0)/pts.length;
-   const color=shadeColor(rgb,shade,cx,cy,w,h,{kind:poly.kind,distance:poly.distance});
-   const key=poly.key,group=groups.get(key)??{depth:d,faces:new Map()};
+   let color;
+   if(paint){
+    // Lateral gradient from the top edge (both axes are angles at the same range).
+    const az=view.az+(cx-w/2)/scale,top=pts.length===4?-(pts[1][1]-pts[0][1])/(pts[1][0]-pts[0][0]||1):0;
+    // The layer's depth (not each face's own) keeps one colour per layer: no stripes.
+    color=(poly.kind==='water'?paint.water(d,az):paint.land(d,az,top)).map(v=>Math.round(v/3)*3);
+   }else{
+    const rgb=surfaceColor({kind:poly.kind,distance:poly.kind==='water'?600:d},distanceColor);
+    // One illumination sample per displayed face. Use actual face depth for
+    // receiver compatibility, rather than its logarithmic palette band.
+    color=shadeColor(rgb,shade,cx,cy,w,h,{kind:poly.kind,distance:poly.distance});
+   }
+   const key=poly.key,group=groups.get(key)??{depth:d,kind:poly.kind,faces:new Map()};
    const fill='rgb('+color.join(',')+')',faces=group.faces.get(fill)??[];
    faces.push(pts);group.faces.set(fill,faces);groups.set(key,group);
   }
   left=right;
  }
+ const style=paint?.style,degree=scale,horizonY=h/2+(panoramaY(view.pitch)-panoramaY(0))*scale;
+ const mists=[...(style?.mist??[])];
+ // Water mask for the sun glitter: water faces add, nearer land faces remove.
+ const mask=paint?document.createElement('canvas'):null,m=mask?.getContext('2d');
+ if(m){mask.width=rw;mask.height=rh;m.setTransform(rw/w,0,0,rh/h,0,0)}
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
+  while(mists.length&&group.depth<mists[0]){mists.shift();drawMist(c,w,h,horizonY,degree,paint.haze(view.az))}
+  if(style?.soften&&group.depth>20000)c.filter=`blur(${style.soften}px)`;
   for(const [fill,faces] of group.faces){
    c.fillStyle=fill;c.beginPath();
    for(const p of faces){c.moveTo(...p[0]);for(let i=1;i<p.length;i++)c.lineTo(...p[i]);c.closePath()}
    c.fill();
+   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(new Path2D(faces.map(p=>'M'+p.map(q=>q.join(' ')).join('L')+'Z').join('')))}
   }
+  c.filter='none';
+ }
+ if(paint){
+  const delta=((paint.sun.az-view.az)%360+540)%360-180;
+  if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
+  drawGrain(c,w,h,style.grain);
  }
  return canvas;
 }
