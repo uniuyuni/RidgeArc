@@ -64,3 +64,22 @@ test('the store keeps its size limit, oldest first, with a base record taking it
  const old=createRayStore(backend,{model:'m',ttl:10,now:()=>clock+100});
  assert.equal(await old.get('b5'),null);
 });
+
+test('the coarse silhouette comes first; the final profile from direction parts equals the single-worker one',async t=>{
+ const env=fakeTerrain(t);
+ setRayStore(createRayStore(null));
+ await handleTerrainRequest({data:{id:++nextId,lat:36.71,lon:137.19,height:1.6,coarse:false,parts:false}},8);
+ const plain=strip(env.messages.filter(m=>m.type==='profile').at(-1));
+ env.messages.length=0;const backend=memoryBackend();
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ await handleTerrainRequest({data:{id:++nextId,lat:36.71,lon:137.19,height:1.6}},8);
+ const profiles=env.messages.filter(m=>m.type==='profile');
+ assert.deepEqual(profiles.map(m=>m.stage),['coarse','final']);
+ assert.equal(profiles[0].ground,plain.ground);
+ assert.deepEqual(strip(profiles[1]),plain);
+ // Only the final result is stored.
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ env.messages.length=0;
+ await handleTerrainRequest({data:{id:++nextId,lat:36.71,lon:137.19,height:1.6}},8);
+ assert.deepEqual(env.messages.filter(m=>m.type==='profile').map(m=>[m.stage,m.stored]),[['final',true]]);
+});

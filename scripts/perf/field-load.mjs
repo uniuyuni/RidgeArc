@@ -33,13 +33,13 @@ async function measure(page,place,clearRays=false){
  if(clearRays)await page.evaluate(()=>new Promise(r=>{const q=indexedDB.deleteDatabase('ridgearc-rays-v1');q.onsuccess=q.onerror=q.onblocked=()=>r()}));
  await page.goto(base+'/field/?'+p.query+'renderer='+renderer,{waitUntil:'domcontentloaded'});
  await page.waitForFunction(()=>!!window.__fieldTiming,null,{timeout:timeoutMs});
- const t=await page.evaluate(()=>window.__fieldTiming);
+ const t=await page.evaluate(()=>({...window.__fieldTiming,coarseAt:window.__fieldCoarse?.drawnAt??null}));
  // The worker stores the finished profile just after sending it; stay long enough to keep it.
  await new Promise(r=>setTimeout(r,1500));
  return t;
 }
 function row(t){const w=t.worker??{},s=w.sources??{};const sum=k=>Object.entries(s).filter(([n])=>n.endsWith(k)).reduce((a,[,v])=>a+v,0);
- return {stored:t.worker?.store!=null&&t.worker?.samples==null?1:0,drawnS:t.drawnAt/1000,profileS:t.profileAt/1000,workerS:(w.totalMs??NaN)/1000,samplesMs:w.samples,tilesMs:sum(' tiles'),sampleMs:sum(' sample'),waterMs:w.water,refineMs:w.refine,projectMs:w.project,receiveMs:t.receiveMs,drawMs:t.drawMs,decodeMs:w.tiles?.decodeMs,decoded:w.tiles?.decoded,cacheMs:w.tiles?.cacheMs,network:w.tiles?.network}}
+ return {coarseS:t.coarseAt==null?NaN:t.coarseAt/1000,stored:t.stored?1:0,drawnS:t.drawnAt/1000,profileS:t.profileAt/1000,workerS:(w.totalMs??NaN)/1000,samplesMs:w.samples,tilesMs:sum(' tiles'),sampleMs:sum(' sample'),waterMs:w.water,refineMs:w.refine,projectMs:w.project,coarseMs:w.coarse,coarseProjectMs:w.coarseProject,receiveMs:t.receiveMs,drawMs:t.drawMs,decodeMs:w.tiles?.decodeMs,decoded:w.tiles?.decoded,cacheMs:w.tiles?.cacheMs,network:w.tiles?.network}}
 
 const results={};
 for(const place of places){
