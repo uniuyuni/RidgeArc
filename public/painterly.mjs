@@ -5,9 +5,9 @@ import {skyRGB} from './clear-sky.mjs';
 const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
 // The owner chose the layered evening style (2026-12-19).
 export const PAINT_STYLES={
- // Layered evening: layers by depth, mist at the foot of each range, slopes shaded
- // by their measured orientation, snow above the season's snow line.
- layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,maxHaze:.42,ambient:.5,direct:.9,haze:30000,mist:[40000,15000,5000,1500],rock:[104,88,104],snow:[228,222,240]}
+ // Layered evening: colour layers by depth, slopes shaded by their measured orientation,
+ // snow above the season's snow line. No haze in the first version (owner, 2026-12-19).
+ layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,ambient:.42,direct:1,rock:[104,88,104],snow:[228,222,240]}
 };
 const RADIAL=.35; // visible faces mostly face the observer; their outward tilt
 
@@ -21,6 +21,8 @@ export function paintContext(name,view,sun,eye,date=null){
  const hazes=new Map(),light=sunlight(sun.alt);
  // Low sun: the evening veil is strongest; by day distance fades toward the plain sky.
  const low=clamp(1-(sun.alt-2)/18,0,1);
+ // Sky light fades through twilight: with no light at all the land is nearly black.
+ const dusk=.06+.94*clamp((sun.alt+8)/10,0,1);
  // Sky colour just above the horizon toward an azimuth (interpolated between whole
  // degrees, so it never steps), veiled toward a cool tint: what distance fades into.
  const skyAt=k=>{let c=hazes.get(k);if(!c){c=mix(skyRGB({az:k,alt:1,sunAz:sun.az,sunAlt:sun.alt,height:Math.max(0,eye)}),style.veil,style.veilMix*(.35+.65*low));hazes.set(k,c)}return c};
@@ -37,21 +39,15 @@ export function paintContext(name,view,sun,eye,date=null){
   base=mix(base,style.rock,steep*.5);
   if(Number.isFinite(elev)&&elev>snowLine-300)base=mix(base,style.snow,clamp((elev-snowLine+300)/600,0,1)*(.4+.6*(1-steep*.6)));
   // Sky light falls more on faces that look up; sunlight by the face's own normal.
-  const sky=haze(az),lit=base.map((v,i)=>v*style.ambient*(.55+.45*nz)+sky[i]*.12*nz+light[i]*lambert*style.direct*(v/255+.2));
-  return mix(lit,sky,style.maxHaze*(1-Math.exp(-distance/style.haze))).map(v=>Math.round(clamp(v,0,255)));
+  const sky=haze(az),lit=base.map((v,i)=>(v*style.ambient*(.55+.45*nz)+sky[i]*.1*nz)*dusk+light[i]*lambert*style.direct*(v/255+.2));
+  return lit.map(v=>Math.round(clamp(v,0,255)));
  }
  function water(distance,az){
   // Water mirrors the sky above it, a little darker and bluer nearby.
   const sky=haze(az),deep=[38,58,78];
-  return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v));
+  return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v*dusk));
  }
  return {style,haze,land,water,light,sun};
-}
-// Mist at the foot of a range: drawn after all faces beyond `distance`.
-export function drawMist(c,w,h,horizonY,degree,color,strength=.32){
- const g=c.createLinearGradient(0,horizonY-.6*degree,0,horizonY+2.5*degree);
- g.addColorStop(0,`rgba(${color.join(',')},0)`);g.addColorStop(.55,`rgba(${color.join(',')},${strength})`);g.addColorStop(1,`rgba(${color.join(',')},${strength*.6})`);
- c.save();c.globalCompositeOperation='source-atop';c.fillStyle=g;c.fillRect(0,horizonY-.6*degree,w,3.1*degree+h);c.restore();
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
