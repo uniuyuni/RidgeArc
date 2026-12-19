@@ -5,9 +5,9 @@ import {skyRGB} from './clear-sky.mjs';
 const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
 // The owner chose the layered evening style (2026-12-19).
 export const PAINT_STYLES={
- // Layered evening (owner's sample image): one colour ramp per depth layer, a lit rim
- // along each ridge toward the sun, a snow cap above the season's snow line.
- layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,rim:.85,snow:[236,230,246]}
+ // Layered evening (owner's sample image): one colour ramp per depth layer, split into
+ // sunlit and shaded sides by the ridges running down, a snow cap above the snow line.
+ layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,snow:[236,230,246]}
 };
 
 // Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
@@ -34,10 +34,12 @@ export function paintContext(name,view,sun,eye,date=null){
  function layer(distance){
   const t=clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
   const body=mix(style.land,mix(style.far,horizon,.45),t);
-  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>v*dusk),bottom=body.map(v=>v*.72*dusk);
+  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*dusk)),bottom=body.map(v=>v*.72*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
   const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(style.snow,body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
-  return {top:top.map(Math.round),bottom:bottom.map(Math.round),snow:snow.map(Math.round),rim:style.rim*up*(.25+.75*low)};
+  // Brightness of the sunlit and shaded sides: stronger when the sun is to the side.
+  const side=(.35+.65*Math.abs(Math.sin((sun.az-view.az)*DEG)))*up*Math.min(1,dusk*1.5);
+  return {top,bottom,snow,tones:[1+.16*side,1-.2*side]};
  }
  const snowy=elev=>Number.isFinite(elev)&&elev>snowLine;
  function water(distance,az){
