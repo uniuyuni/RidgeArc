@@ -33,8 +33,9 @@ export function paintContext(name,view,sun,eye,date=null){
  const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
  const depthT=distance=>clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
  function tone(t){
-  const body=mix(style.land,mix(style.far,horizon,.45),t);
-  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*dusk)),bottom=body.map(v=>v*.72*dusk);
+  // Far ranges clearly lighter than near ones, so neighbouring ridges separate.
+  const body=mix(style.land,mix(style.far,horizon,.55),Math.pow(t,1.6));
+  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*1.12*dusk)),bottom=body.map(v=>v*.5*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
   const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(style.snow,body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
   return {top,bottom,snow};

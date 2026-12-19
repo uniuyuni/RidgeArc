@@ -18,30 +18,54 @@ function sliceSlope(parts,lo,hi){
  }
  return w>0?{gx:gx/w,gy:gy/w,elev:ew>0?e/ew:NaN,dist:dist/w}:best;
 }
-// Colour the painted land from the surface map. Colour by depth; within the view, high
-// ground towards the light top colour and low ground towards the dark bottom one. The
-// sunlit/shaded side comes from the map blurred over a few pixels, so the divides are
-// smooth shapes rather than the blocks of the depth bands; its strength is unblurred.
+// Colour the painted land from the surface map. Colour by depth; among ground at about
+// the same depth, high ground towards the light top colour and low ground towards the
+// dark bottom one, so each ridge stands out against the foot of the range behind it.
+// The sunlit/shaded side keeps the faces' own straight divides (a light blur only).
+// Box average of the elevation (G) and depth (B) channels along each row, over opaque
+// pixels whose depth is close to this one's: a different surface breaks the run.
+// Returns [G, B, side strength |R-128|] per pixel, -1 where transparent.
+function rowAverage(px,rw,rh,radius){
+ const out=new Float32Array(rw*rh*3).fill(-1);
+ for(let y=0;y<rh;y++){
+  const base=y*rw;
+  for(let x=0;x<rw;x++){
+   const i=(base+x)*4;if(px[i+3]<128)continue;
+   let g=0,b=0,s=0,n=0;const d=px[i+2];
+   for(let k=Math.max(0,x-radius);k<=Math.min(rw-1,x+radius);k++){const q=(base+k)*4;if(px[q+3]<128||Math.abs(px[q+2]-d)>16)continue;g+=px[q+1];b+=px[q+2];s+=Math.abs(px[q]-128);n++}
+   const o=(base+x)*3;out[o]=g/n;out[o+1]=b/n;out[o+2]=s/n;
+  }
+ }
+ return out;
+}
 function shadeLand(c,map,snowMap,coverMap,rw,rh,paint){
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
- b.filter=`blur(${Math.max(2,Math.round(rw/220))}px)`;b.drawImage(map,0,0);b.filter='none';
- const soft=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
- b.filter='blur(1.5px)';b.drawImage(map,0,0);b.filter='none';
- const fine=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);b.filter='blur(1px)';b.drawImage(snowMap,0,0);b.filter='none';
+ b.filter='blur(2px)';b.drawImage(map,0,0);b.filter='none';
+ const fine=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);
+ b.filter='blur(1px)';b.drawImage(snowMap,0,0);b.filter='none';
  const snow=b.getImageData(0,0,rw,rh).data,raw=map.getContext('2d').getImageData(0,0,rw,rh).data,cover=coverMap.getContext('2d').getImageData(0,0,rw,rh).data
- let lo=255,hi=0;for(let i=0;i<raw.length;i+=4)if(raw[i+3]>200){lo=Math.min(lo,raw[i+1]);hi=Math.max(hi,raw[i+1])}
- const span=Math.max(4,hi-lo),lut=Array.from({length:256},(_,k)=>paint.tone(k/255));
+ // Elevation range by depth: 32 bins of the depth channel, widened over neighbouring bins
+ // and interpolated between bin centres, so it changes smoothly with depth (no speckle).
+ const lo0=new Float64Array(32).fill(255),hi0=new Float64Array(32).fill(0);
+ for(let i=0;i<raw.length;i+=4)if(raw[i+3]>200){const q=raw[i+2]>>3;lo0[q]=Math.min(lo0[q],raw[i+1]);hi0[q]=Math.max(hi0[q],raw[i+1])}
+ const lo=new Float64Array(32),hi=new Float64Array(32);
+ for(let q=0;q<32;q++){let a=255,z=0;for(let j=Math.max(0,q-2);j<=Math.min(31,q+2);j++){a=Math.min(a,lo0[j]);z=Math.max(z,hi0[j])}lo[q]=a;hi[q]=Math.max(z,a+4)}
+ const range=(D,arr)=>{const x=Math.max(0,Math.min(30.999,D/8-.5)),q=Math.floor(x),f=x-q;return arr[q]+(arr[q+1]-arr[q])*f};
+ // Depth and elevation step from strip to strip (vertical streaks): average them along
+ // each row only, within one surface, so the ridge lines between layers stay sharp.
+ const across=rowAverage(raw,rw,rh,Math.max(4,Math.round(rw/160)));
+ const lut=Array.from({length:256},(_,k)=>paint.tone(k/255));
  const lit=paint.light.map(v=>Math.max(v,120)),dark=[28,22,46],out=b.createImageData(rw,rh),o=out.data;
  for(let i=0;i<raw.length;i+=4){
   const a=cover[i+3];if(!a||!(raw[i+3]||fine[i+3]))continue;
-  // Colour from the blurred depth and elevation (no banding between slices); the side
-  // also from the blurred map; strength, snow and coverage unblurred.
-  const T=lut[fine[i+3]?fine[i+2]:raw[i+2]],k=Math.max(0,Math.min(1,((fine[i+3]?fine[i+1]:raw[i+1])-lo)/span));let r,g,bl;
+  // Colour from the lightly blurred map (no banding between slices); strength, snow and
+  // coverage unblurred.
+  const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],G=ok?across[j]:src[i+1],L0=range(D,lo),H0=range(D,hi),T=lut[D],k=Math.max(0,Math.min(1,(G-L0)/Math.max(4,H0-L0)));let r,g,bl;
   if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
   else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
-  const strength=Math.abs(raw[i]-128)/127;
-  if(strength>.01){const up=(soft[i+3]?soft[i]:raw[i])>=128,col=up?lit:dark,w=strength*(up?.2:.26);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  const strength=(ok?across[j+2]:Math.abs(raw[i]-128))/127;
+  if(strength>.01){const up=src[i]>=128,col=up?lit:dark,w=strength*(up?.2:.26);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
   o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
  }
  b.putImageData(out,0,0);
