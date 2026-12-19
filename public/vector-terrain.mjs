@@ -74,7 +74,11 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
     miss=0;x=best;pts.push([x,y]);
    }
    if(pts.length>1&&pts.at(-1)[1]<depth){const k=Math.max(0,pts.length-12),[ax,ay]=pts[k],[bx,by]=pts.at(-1),slope=by>ay?(bx-ax)/(by-ay):0;for(let y=by+1;y<depth&&y<H;y++)pts.push([bx+slope*(y-by),y])}
-   const out=pts.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-6);j<=Math.min(pts.length-1,k+6);j++){sx+=pts[j][0];n++}return [sx/n,p[1]]});
+   // The ridge comes from faces that are straight between directions 0.25° apart, so
+   // zoomed in it is a chain of straight pieces. Two passes of a moving average about one
+   // direction-spacing wide turn it into a natural curve at any zoom.
+   const R=Math.max(6,Math.round(.25*scale*.75)),avg=list=>list.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-R);j<=Math.min(list.length-1,k+R);j++){sx+=list[j][0];n++}return [sx/n,p[1]]});
+   const out=avg(avg(pts));out[0]=pts[0];
    ridges.set(si,out);return out;
   }
   for(let k=0;k+1<turns.length;k++){
