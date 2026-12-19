@@ -1,4 +1,5 @@
 import {getTile,tileStats} from './terrain-store.mjs';
+import {packSurfaces,packedBuffers} from './profile-flat.mjs';
 import {refineRidges,mergeRaySamples} from './adaptive-terrain.mjs';
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
@@ -164,9 +165,11 @@ async function project(data,height,id){
   if(i%120===119){await pause();if(id!==generation)return;}
  }
  if(id!==generation)return;
+ // Flat typed arrays are transferred rather than cloned (design 4.2).
+ const packed=packSurfaces(surfaces);
  addTime('stage','project',now()-projectStart);
  const t=timing&&{...timing.stage,sources:timing.sources,totalMs:now()-timing.start,tiles:Object.fromEntries(Object.entries(tileStats).map(([k,v])=>[k,+(v-(timing.tiles[k]??0)).toFixed(1)])),sentAt:performance.timeOrigin+now()};
- postMessage({type:'profile',id,timing:t,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,surfaces,total:surfaces.map(s=>s.angle),height});
+ postMessage({type:'profile',id,timing:t,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,packed,total:surfaces.map(s=>s.angle),height},packedBuffers(packed));
 }
 // rayCount is injectable for small offline regression fixtures only.
 export async function handleTerrainRequest(e,rayCount=N){
