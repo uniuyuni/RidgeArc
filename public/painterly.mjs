@@ -43,7 +43,7 @@ export function paintContext(name,view,sun,eye,date=null){
  // Strength of the sunlit and shaded sides: stronger when the sun is to the side. Near
  // ranges (under ~6 km) stay one tone: their slopes vary faster than the picture can show,
  // which reads as mottling. The split fades in out to ~16 km.
- const sideAt=distance=>(.35+.65*Math.abs(Math.sin((sun.az-view.az)*DEG)))*up*Math.min(1,dusk*1.5)*clamp((distance-6000)/10000,0,1);
+ const sideAt=distance=>up*Math.min(1,dusk*1.5)*clamp((distance-6000)/10000,0,1);
  // How much more a face turns to the sun than level ground does (positive: the sunlit
  // side). Changes smoothly with the sun, so the divide moves gradually through the day.
  const sunVec=[Math.cos(sun.alt*DEG),Math.sin(sun.alt*DEG)];

@@ -25,6 +25,45 @@ function sliceSlope(parts,lo,hi){
 // Box average of the elevation (G) and depth (B) channels along each row, over opaque
 // pixels whose depth is close to this one's: a different surface breaks the run.
 // Returns [G, B, side strength |R-128|] per pixel, -1 where transparent.
+// Sunlit and shaded faces from a layer's own skyline, as a painter splits a range: each
+// stretch of skyline between a summit and a col is one face. A stretch rising to the
+// right faces left, so it is sunlit when the sun is to the left; each face is a wedge
+// under its stretch of skyline. Written to the facet map (R about 128).
+function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
+ fm.save();fm.clip(all);fm.fillStyle='rgb(128,128,128)';fm.fillRect(0,0,w,h);
+ if(side>.01){
+  // Top envelope of the layer: the highest face point in each pixel column.
+  let x0=Infinity,x1=-Infinity;for(const f of pieces)for(const q of f.pts){x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0])}
+  x0=Math.max(0,Math.floor(x0));x1=Math.min(Math.ceil(w),Math.ceil(x1));
+  const top=new Float64Array(Math.max(0,x1-x0+1)).fill(Infinity);
+  for(const f of pieces)for(let k=0;k<f.pts.length;k++){
+   const a=f.pts[k],b=f.pts[(k+1)%f.pts.length],lo=Math.max(x0,Math.ceil(Math.min(a[0],b[0]))),hi=Math.min(x1,Math.floor(Math.max(a[0],b[0])));
+   for(let x=lo;x<=hi;x++){const t=b[0]===a[0]?0:(x-a[0])/(b[0]-a[0]),y=a[1]+(b[1]-a[1])*t;if(y<top[x-x0])top[x-x0]=y}
+  }
+  // Summits and cols that stand out by at least 4 px; others are bumps on one face.
+  const P=4,turns=[];let dir=1,cand=-1;
+  for(let i=0;i<top.length;i++){
+   const y=top[i];if(!Number.isFinite(y)){if(turns.length&&turns.at(-1).i!==i-1&&cand>=0)turns.push({i:cand});turns.push({i,gap:true});cand=-1;dir=1;continue}
+   if(cand<0){cand=i;turns.push({i,start:true});continue}
+   if(dir>0){if(y<top[cand])cand=i;else if(y-top[cand]>P){turns.push({i:cand});dir=-1;cand=i}}
+   else{if(y>top[cand])cand=i;else if(top[cand]-y>P){turns.push({i:cand});dir=1;cand=i}}
+  }
+  if(cand>=0)turns.push({i:cand},{i:top.length-1,end:true});
+  for(let k=0;k+1<turns.length;k++){
+   const a=turns[k],b=turns[k+1];if(a.gap||b.i<=a.i)continue;
+   const rising=top[b.i]<top[a.i],xm=x0+(a.i+b.i)/2,az=view.az+(xm-w/2)/scale,sinRel=Math.sin((paint.sun.az-az)*Math.PI/180);
+   const lit=rising?sinRel<0:sinRel>0,v=Math.round(128+(lit?1:-1)*127*side*Math.min(1,.35+.65*Math.abs(sinRel)));
+   // The face: the skyline from col to summit on top, the divide straight down from the
+   // summit to twice the rise below the col, and a foot slanting up to half the rise
+   // below the col. Big mountains get big faces; long ranges no flat-bottomed blocks.
+   const summit=top[a.i]<top[b.i]?a.i:b.i,col=summit===a.i?b.i:a.i,rise=top[col]-top[summit];
+   fm.fillStyle=`rgb(${v},${v},${v})`;fm.beginPath();for(let i=a.i;i<=b.i;i++)fm.lineTo(x0+i,top[i]-1);
+   const end=summit===b.i?[[x0+b.i,top[col]+2*rise],[x0+a.i,top[col]+.5*rise]]:[[x0+b.i,top[col]+.5*rise],[x0+a.i,top[col]+2*rise]];
+   for(const p of end)fm.lineTo(...p);fm.closePath();fm.fill();
+  }
+ }
+ fm.restore();
+}
 function rowAverage(px,rw,rh,radius){
  const out=new Float32Array(rw*rh*3).fill(-1);
  for(let y=0;y<rh;y++){
@@ -38,7 +77,8 @@ function rowAverage(px,rw,rh,radius){
  }
  return out;
 }
-function shadeLand(c,map,snowMap,coverMap,rw,rh,paint){
+function shadeLand(c,map,snowMap,coverMap,facetMap,rw,rh,paint){
+ const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
  b.filter='blur(2px)';b.drawImage(map,0,0);b.filter='none';
@@ -64,8 +104,8 @@ function shadeLand(c,map,snowMap,coverMap,rw,rh,paint){
   const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],G=ok?across[j]:src[i+1],L0=range(D,lo),H0=range(D,hi),T=lut[D],k=Math.max(0,Math.min(1,(G-L0)/Math.max(4,H0-L0)));let r,g,bl;
   if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
   else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
-  const strength=(ok?across[j+2]:Math.abs(raw[i]-128))/127;
-  if(strength>.01){const up=src[i]>=128,col=up?lit:dark,w=strength*(up?.2:.26);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  const strength=facet[i+3]?Math.abs(facet[i]-128)/127:0;
+  if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.2:.26);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
   o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
  }
  b.putImageData(out,0,0);
@@ -256,7 +296,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  // (R: which way and how strongly the face turns to the sun around 128, G: elevation in
  // 16 m steps, B: depth, alpha: land nearest here) and a snow map, then coloured at once.
  const mk=()=>{const cv=document.createElement('canvas');cv.width=rw;cv.height=rh;const g=cv.getContext('2d');g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
- const [surfaceMap,sm]=paint?mk():[],[snowMap,nm]=paint?mk():[],[coverMap,cm]=paint?mk():[];
+ const [surfaceMap,sm]=paint?mk():[],[snowMap,nm]=paint?mk():[],[coverMap,cm]=paint?mk():[],[facetMap,fm]=paint?mk():[];
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
   if(group.painted?.length){
    const all=new Path2D();
@@ -269,6 +309,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    }
    // Coverage from each layer's whole outline in one fill: no seams between its faces.
    cm.save();cm.globalCompositeOperation=group.kind==='land'?'source-over':'destination-out';cm.fillStyle='#fff';cm.fill(all);cm.restore();
+   if(group.kind==='land')drawFacets(fm,all,group.painted,paint,paint.sideAt(group.depth),view,w,h,scale);else{fm.save();fm.globalCompositeOperation='destination-out';fm.fill(all);fm.restore()}
    if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore();nm.fillStyle='#000';nm.fill(all)}
    if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(all)}
   }
@@ -279,7 +320,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   }
  }
  if(paint){
-  shadeLand(c,surfaceMap,snowMap,coverMap,rw,rh,paint);
+  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,rw,rh,paint);
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }
