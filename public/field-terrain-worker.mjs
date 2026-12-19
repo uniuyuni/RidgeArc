@@ -1,11 +1,18 @@
-import {getTile} from './terrain-store.mjs';
-import {refineRidges,mergeRaySamples} from './adaptive-terrain.mjs';
+import {getTile,tileStats} from './terrain-store.mjs';
+import {packSurfaces,packedBuffers} from './profile-flat.mjs';
+import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
+import {refineRidges,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
+import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
 let generation=0;
+// Stage timings for the load measurement (design 4.6); sent with the profile.
+let timing=null;const now=()=>performance.now();
+function resetTiming(){timing={start:now(),sources:{},stage:{},tiles:{...tileStats}}}
+function addTime(group,name,ms){const t=timing?.[group];if(t)t[name]=(t[name]??0)+ms}
 const pause=()=>new Promise(r=>setTimeout(r,0));
 const bands=[
  // Resolve nearby rock stacks and small islands at native DEM scale.
@@ -31,20 +38,22 @@ function lookup(p,loaded,source){const a=loaded.get(source+'/'+p.key);return a?d
 function stencil(sample,source){
  return source.smooth?elevationStencil(sample.lat,sample.lon,source.z):[{...tilePixel(sample.lat,sample.lon,source.z),w:1}];
 }
-async function resolveSamples(samples,ground,source,stats,isCurrent,requests){
- const candidates=samples.filter(p=>p.h==null&&source.groups.includes(p.group)&&p.d>=source.minD);
+// field: 'h' for the result; 'h10' keeps the coarse stage's own 10 m values apart.
+async function resolveSamples(samples,ground,source,stats,isCurrent,requests,field='h'){
+ const candidates=samples.filter(p=>p[field]==null&&source.groups.includes(p.group)&&p.d>=source.minD);
  if(!candidates.length&&ground.h!=null)return;
  if(!candidates.length&&!source.smooth)return;
  const keys=new Set();
  for(const p of candidates)for(const q of stencil(p,source))keys.add(source.id+'/'+q.key);
  if(source.smooth)for(const q of stencil(ground,source))keys.add(source.id+'/'+q.key);
- const loaded=new Map(),queue=[...keys];let done=0;
+ const loaded=new Map(),queue=[...keys];let done=0;const loadStart=now();
  await Promise.all(Array.from({length:6},async()=>{
   while(queue.length&&isCurrent()){const key=queue.pop();loaded.set(key,await getTile(key,requests));done++;
    if(isCurrent())postMessage({type:'progress',id:generation,message:'標高取得 '+source.name+' '+done+'/'+keys.size+' タイル',done,total:keys.size});
   }
  }));
  if(!isCurrent())return;
+ addTime('sources',source.name+' tiles',now()-loadStart);const interpStart=now();
  const read=p=>lookup(p,loaded,source.id);
  const localGround=source.smooth?interpolatedHeight(stencil(ground,source),read):null;
  if(ground.h==null&&localGround!=null){ground.h=localGround;ground.source=source.name}
@@ -54,9 +63,36 @@ async function resolveSamples(samples,ground,source,stats,isCurrent,requests){
   if(h==null)continue;
   // Reduce false nearby walls caused by vertical offsets between DEM sources.
   const correction=ground.h!=null&&localGround!=null?(ground.h-localGround)*clamp(1-p.d/300,0,1):0;
-  p.h=h+correction;p.source=source.name;used++;
+  p[field]=h+correction;if(field==='h')p.source=source.name;used++;
  }
  stats[source.name]=(stats[source.name]||0)+used;
+ addTime('sources',source.name+' sample',now()-interpStart);
+}
+// The observer's ground as resolveSamples would set it: the first smooth source
+// (1 m, then 5 m, then 10 m) with a value at the observer.
+async function resolveGround(ground,isCurrent,requests){
+ for(const source of sourcePlan){
+  if(!source.smooth||ground.h!=null||!isCurrent())continue;
+  const loaded=new Map();
+  for(const q of stencil(ground,source)){const key=source.id+'/'+q.key;if(!loaded.has(key))loaded.set(key,await getTile(key,requests))}
+  const h=interpolatedHeight(stencil(ground,source),p=>lookup(p,loaded,source.id));
+  if(h!=null){ground.h=h;ground.source=source.name}
+ }
+}
+// Coarse stage (design 4.3): the observer's final ground, mid and far DEM (kept for
+// the final result, which would fill them the same way), and 10 m near the observer
+// at 10 m spacing in its own field. Display only; never stored or analysed.
+const COARSE_10M=sourcePlan.find(s=>s.name==='10m'),COARSE_FAR=sourcePlan.filter(s=>!s.smooth);
+async function coarseTerrain(target,rays,samples,distances,ground,stats,isCurrent,requests){
+ await resolveGround(ground,isCurrent,requests);
+ if(ground.h==null||!isCurrent())return null;
+ for(const source of COARSE_FAR){await resolveSamples(samples,ground,source,stats,isCurrent,requests);if(!isCurrent())return null}
+ const near=samples.filter(p=>p.group==='near'||(p.group==='fine'&&p.d%10===0));
+ await resolveSamples(near,ground,COARSE_10M,{},isCurrent,requests,'h10');
+ if(!isCurrent())return null;
+ const keep=Array.from(distances,(d,i)=>rays[0][i].group!=='fine'||d%10===0),index=[...keep.keys()].filter(i=>keep[i]);
+ const heights=rays.map(row=>Float64Array.from(index,i=>row[i].h??row[i].h10??NaN));
+ return {target,distances:Float64Array.from(index,i=>distances[i]),heights,refined:heights.map(()=>[]),complete:heights.map(()=>false),water:null,ground:ground.h,source:ground.source,coverage:0,failedTiles:0,firstTileError:null};
 }
 // Near sea-level observer only; map colour is a display hint, not DEM.
 async function resolveWater(rays,ground,distances,isCurrent,requests){
@@ -78,8 +114,9 @@ async function resolveWater(rays,ground,distances,isCurrent,requests){
  }
  return rays.map(row=>waterRanges(distances,row.map(p=>p.water===true)));
 }
-async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true){
+async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true,onCoarse=null){
  const rays=[],samples=[],ground={lat:target.lat,lon:target.lon,h:null};let failedTiles=0,firstTileError=null;const requests={onFailure:e=>{failedTiles++;if(!firstTileError)firstTileError=(e?.key?e.key+'：':'')+(e?.message??'原因不明')},onRetry:e=>{if(isCurrent())postMessage({type:'progress',id:generation,phase:'retry',message:'通信不安定・再試行 '+e.attempt+'/'+e.max+'：'+(e.key?e.key+'：':'')+e.message,attempt:e.attempt,max:e.max})}};
+ const samplesStart=now();
  const distances=Float64Array.from(bands.flatMap(b=>Array.from({length:Math.floor((b.end-b.start)/b.inc)+1},(_,i)=>b.start+i*b.inc)));
  for(let i=0;i<rayCount;i++){
   const row=[];
@@ -91,11 +128,15 @@ async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true){
   }rays.push(row);
   if(i%120===119){await new Promise(r=>setTimeout(r,0));if(!isCurrent())return null;}
  }
+ addTime('stage','samples',now()-samplesStart);
  const stats={};
+ if(onCoarse){const coarseStart=now(),coarse=await coarseTerrain(target,rays,samples,distances,ground,stats,isCurrent,requests);addTime('stage','coarse',now()-coarseStart);if(!isCurrent())return null;if(coarse)await onCoarse(coarse)}
  for(const source of sourcePlan){if(!isCurrent())return null;await resolveSamples(samples,ground,source,stats,isCurrent,requests);}
  if(!isCurrent())return null;
  if(ground.h==null)throw Error(firstTileError?'観測地点の標高が取得できません：'+firstTileError:'観測地点の標高が取得できません。DEM収録範囲外または欠損です。');
+ const waterStart=now();
  const water=includeWater?await resolveWater(rays,ground,distances,isCurrent,requests):null;
+ addTime('stage','water',now()-waterStart);
  if(!isCurrent())return null;
  const heights=[],complete=[];let valid=0,count=0;
  for(const row of rays){
@@ -105,6 +146,89 @@ async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true){
   complete.push(rc>0&&rv===rc);
  }
  const detail=Object.entries(stats).filter(([k,v])=>v>0&&['1m','5m A','5m B','5m C','10m'].includes(k)).map(([k])=>k).join(' / ');
+ return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError};
+}
+// ---- Rays split by direction over part workers (design 4.3) ----
+// Each part runs the whole source order for its directions with the observer's
+// ground fixed first, so its values equal the single-worker result.
+const PARTS=4,partStates=new Map();
+function partRequests(st,isCurrent){return {onFailure:e=>{st.failedTiles++;st.firstTileError??=(e?.key?e.key+'：':'')+(e?.message??'原因不明')},onRetry:e=>{if(isCurrent())postMessage({type:'progress',id:generation,phase:'retry',message:'通信不安定・再試行 '+e.attempt+'/'+e.max+'：'+(e.key?e.key+'：':'')+e.message,attempt:e.attempt,max:e.max})}}}
+const coarseIndex=distances=>[...distances.keys()].filter(i=>{const d=distances[i];return d>bands[0].end||d%10===0});
+function partRays(target,from,to){
+ const rays=[],samples=[],distances=Float64Array.from(bands.flatMap(b=>Array.from({length:Math.floor((b.end-b.start)/b.inc)+1},(_,i)=>b.start+i*b.inc)));
+ for(let i=from;i<to;i++){const row=[];for(const band of bands)for(let d=band.start;d<=band.end;d+=band.inc){const [lat,lon]=destination(target.lat,target.lon,i*step,d);const p={lat,lon,d,group:band.quality,h:null};samples.push(p);row.push(p)}rays.push(row)}
+ return {rays,samples,distances};
+}
+export async function handlePartRequest(d){
+ const {id,phase,lat,lon,from,to,ground:g,includeWater}=d;
+ generation=id;if(d.cancel)return null;
+ const isCurrent=()=>id===generation,key=[lat,lon,from,to].join('/');
+ let st=partStates.get(from);
+ if(phase==='coarse'||st?.key!==key){st={key,failedTiles:0,firstTileError:null,stats:{},ground:{lat,lon,h:g.h,source:g.source},...partRays({lat,lon},from,to)};partStates.set(from,st)}
+ const requests=partRequests(st,isCurrent),n=st.distances.length;
+ if(phase==='coarse'){
+  for(const source of COARSE_FAR){await resolveSamples(st.samples,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return null}
+  await resolveSamples(st.samples.filter(p=>p.group==='near'||(p.group==='fine'&&p.d%10===0)),st.ground,COARSE_10M,{},isCurrent,requests,'h10');
+  if(!isCurrent())return null;
+  const index=coarseIndex(st.distances),heights=new Float64Array(st.rays.length*index.length);
+  st.rays.forEach((row,r)=>index.forEach((i,k)=>heights[r*index.length+k]=row[i].h??row[i].h10??NaN));
+  return {heights};
+ }
+ for(const source of sourcePlan){await resolveSamples(st.samples,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return null}
+ const water=includeWater?await resolveWater(st.rays,st.ground,st.distances,isCurrent,requests):null;
+ if(!isCurrent())return null;
+ const heights=new Float64Array(st.rays.length*n),complete=new Uint8Array(st.rays.length);let valid=0,count=0;
+ st.rays.forEach((row,r)=>{let rv=0,rc=0;row.forEach((p,i)=>{heights[r*n+i]=p.h??NaN;if(p.d<10&&p.h==null)return;count++;rc++;if(p.h!=null){valid++;rv++}});complete[r]=rc>0&&rv===rc?1:0});
+ partStates.delete(from);
+ return {heights,complete,water,valid,count,stats:st.stats,failedTiles:st.failedTiles,firstTileError:st.firstTileError};
+}
+let pool=null;
+function partPool(){
+ if(typeof Worker==='undefined')return null;
+ return pool??=Array.from({length:PARTS},()=>{
+  const w=new Worker(new URL('./field-terrain-part.mjs',import.meta.url),{type:'module'});w.waiting=new Map();
+  const settle=(k,v)=>{const f=w.waiting.get(k);if(f){w.waiting.delete(k);f(v)}};
+  w.onmessage=e=>{const m=e.data;if(m.type==='part')settle(m.key,m.result)};
+  w.onerror=w.onmessageerror=()=>{for(const k of [...w.waiting.keys()])settle(k,null);pool=null;w.terminate()};
+  return w;
+ });
+}
+function callParts(req){
+ const ws=partPool();
+ return Promise.all(Array.from({length:PARTS},(_,k)=>{
+  const part={...req,from:Math.floor(req.rayCount*k/PARTS),to:Math.floor(req.rayCount*(k+1)/PARTS)};
+  if(!ws)return handlePartRequest(part);
+  const key=req.id+'/'+req.phase+'/'+k;
+  return new Promise(res=>{ws[k].waiting.set(key,res);ws[k].postMessage({...part,key})});
+ }));
+}
+export function cancelParts(id){if(pool)for(const w of pool)w.postMessage({id,cancel:true})}
+async function loadTerrainParts(target,id,rayCount,onCoarse){
+ const isCurrent=()=>id===generation,ground={lat:target.lat,lon:target.lon,h:null},main={failedTiles:0,firstTileError:null};
+ await resolveGround(ground,isCurrent,partRequests(main,isCurrent));
+ if(!isCurrent())return null;
+ if(ground.h==null)return loadTerrain(target,isCurrent,rayCount,true,null);
+ const base={id,lat:target.lat,lon:target.lon,rayCount,ground:{h:ground.h,source:ground.source},includeWater:true};
+ const distances=partRays(target,0,0).distances;
+ if(onCoarse){
+  const coarseStart=now(),parts=await callParts({...base,phase:'coarse'});addTime('stage','coarse',now()-coarseStart);
+  if(!isCurrent())return null;
+  if(parts.every(Boolean)){
+   const index=coarseIndex(distances),m=index.length,heights=[];
+   for(const p of parts)for(let r=0;r*m<p.heights.length;r++)heights.push(p.heights.slice(r*m,(r+1)*m));
+   await onCoarse({target,distances:Float64Array.from(index,i=>distances[i]),heights,refined:heights.map(()=>[]),complete:heights.map(()=>false),water:null,ground:ground.h,source:ground.source,coverage:0,failedTiles:0,firstTileError:null});
+  }
+ }
+ const finalStart=now(),parts=await callParts({...base,phase:'final'});addTime('stage','parts',now()-finalStart);
+ if(!isCurrent())return null;
+ if(!parts.every(Boolean))return loadTerrain(target,isCurrent,rayCount,true,null);
+ const n=distances.length,heights=[],complete=[],water=[];let valid=0,count=0,failedTiles=main.failedTiles,firstTileError=main.firstTileError;
+ for(const p of parts){
+  for(let r=0;r*n<p.heights.length;r++){heights.push(p.heights.slice(r*n,(r+1)*n));complete.push(p.complete[r]===1)}
+  water.push(...p.water);valid+=p.valid;count+=p.count;failedTiles+=p.failedTiles;firstTileError??=p.firstTileError;
+ }
+ const used=name=>parts.reduce((a,p)=>a+(p.stats[name]??0),0);
+ const detail=sourcePlan.map(s=>s.name).filter(k=>['1m','5m A','5m B','5m C','10m'].includes(k)&&used(k)>0).join(' / ');
  return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError};
 }
 async function refineTerrain(data,eyeHeight,isCurrent){
@@ -117,6 +241,24 @@ async function refineTerrain(data,eyeHeight,isCurrent){
 }
 
 let retainedBase=null,retained=null,lightRetained=null;
+// Stored rays (design 4.1). The model fingerprint covers what the result depends on;
+// tile decoding itself is covered by the map-tile cache's own lifetime.
+const RAY_MODEL=rayModel([bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+// Opened on first use: the part workers import this module but never store.
+let store=null;const rays=()=>store??=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
+// Tests inject a memory backend.
+export function setRayStore(s){store=s;retainedBase=retained=lightRetained=null}
+export {RAY_MODEL};
+async function storedBase(key,lat,lon,rayCount,needWater){
+ const r=await rays().get(baseKey(lat,lon,rayCount));
+ return r&&(!needWater||r.water)?unpackBase(r,key):null;
+}
+function withRefined(base,r,eyeHeight){
+ return {...base,complete:Array.from(r.complete,v=>v===1),failedTiles:r.failedTiles,firstTileError:r.firstTileError,refined:unpackRefined(r.refined),refinement:r.refinement,eyeHeight};
+}
+function refinedRecord(data,profile=null){
+ return {complete:Uint8Array.from(data.complete,v=>v?1:0),failedTiles:data.failedTiles,firstTileError:data.firstTileError,refined:packRefined(data.refined),refinement:data.refinement,profile};
+}
 async function makeLightProfile(data,id){
  const total=[];
  for(let i=0;i<data.heights.length;i++){
@@ -131,10 +273,14 @@ async function makeLightProfile(data,id){
 async function handleLight({id,lat,lon,date,force},rayCount){
  const key=pointKey({lat,lon});
  if(force||lightRetained?.key!==key||lightRetained.total.length!==rayCount){
-  const base=await loadTerrain({lat,lon},()=>id===generation,rayCount,false);
-  if(!base||id!==generation)return;
-  const data=await refineTerrain(base,0,()=>id===generation);
-  if(!data||id!==generation)return;
+  const bk=baseKey(lat,lon,rayCount),hk=heightKey(bk,0);
+  let base=force?null:await storedBase(key,lat,lon,rayCount,false);
+  if(id!==generation)return;
+  if(!base){base=await loadTerrain({lat,lon},()=>id===generation,rayCount,false);if(!base||id!==generation)return;if(!base.failedTiles)rays().put(bk,packBase(base))}
+  const stored=force?null:await rays().get(hk);
+  if(id!==generation)return;
+  let data=stored?withRefined(base,stored,0):null;
+  if(!data){data=await refineTerrain(base,0,()=>id===generation);if(!data||id!==generation)return;if(!data.failedTiles)rays().put(hk,refinedRecord(data),bk)}
   const p=await makeLightProfile(data,id);
   if(!p||id!==generation)return;
   lightRetained=p;
@@ -142,10 +288,13 @@ async function handleLight({id,lat,lon,date,force},rayCount){
  const analysis=lightDay(lightRetained,date,lat,lon);
  if(id===generation)postMessage({type:'light',id,profile:lightRetained,analysis,date});
 }
-async function project(data,height,id){
+async function project(data,height,id,stage='final'){
+ const projectStart=now();
  const surfaces=[];
  for(let i=0;i<data.heights.length;i++){
   const ray=mergeRaySamples(data.distances,data.heights[i],data.refined[i]);const s=projectTerrainRay(ray.distances,ray.heights,data.ground,height,true);
+  const n=data.heights.length;// Lateral slope over ±1.5° so single-ray DEM noise does not stripe the shading.
+  faceSlopes(s.segments,ray,data.distances,data.heights,i,step);
   const peak=s.segments.at(-1);
   s.water=data.water?.[i]??[];
   s.peak=peak?{distance:peak.d,altitude:s.angle,elevation:ray.heights[ray.distances.indexOf(peak.d)]}:null;
@@ -153,19 +302,46 @@ async function project(data,height,id){
   if(i%120===119){await pause();if(id!==generation)return;}
  }
  if(id!==generation)return;
- postMessage({type:'profile',id,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,surfaces,total:surfaces.map(s=>s.angle),height});
+ // Flat typed arrays are transferred rather than cloned (design 4.2).
+ const packed=packSurfaces(surfaces);
+ addTime('stage',stage==='final'?'project':'coarseProject',now()-projectStart);
+ const t=timing&&{stage,...timing.stage,sources:timing.sources,totalMs:now()-timing.start,tiles:Object.fromEntries(Object.entries(tileStats).map(([k,v])=>[k,+(v-(timing.tiles[k]??0)).toFixed(1)])),sentAt:performance.timeOrigin+now()};
+ const message={stage,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,packed,total:surfaces.map(s=>s.angle),height};
+ // Copy for the store before the buffers are transferred.
+ const kept={...message,packed:structuredClone(packed)};
+ postMessage({type:'profile',id,timing:t,...message},packedBuffers(packed));
+ return kept;
 }
 // rayCount is injectable for small offline regression fixtures only.
 export async function handleTerrainRequest(e,rayCount=N){
  const {id,lat,lon,height,mode,force,cancel}=e.data;
- generation=id;if(cancel)return;
+ generation=id;if(cancel){cancelParts(id);return}
+ if(mode!=='light')resetTiming();
  try{
   if(mode==='light'){await handleLight(e.data,rayCount);return;}
-  const key=pointKey({lat,lon});
-  if(force||retainedBase?.key!==key||retainedBase.heights.length!==rayCount){const data=await loadTerrain({lat,lon},()=>id===generation,rayCount,true);if(!data||id!==generation)return;retainedBase=data;retained=null;}
-  if(!retained||retained.eyeHeight!==height){const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;}
+  const key=pointKey({lat,lon}),bk=baseKey(lat,lon,rayCount),hk=heightKey(bk,height);
+  const memoryHit=!force&&retainedBase?.key===key&&retainedBase.heights.length===rayCount;
+  // A stored finished profile is sent first; the rays behind it load afterwards.
+  if(!force&&!(memoryHit&&retained?.eyeHeight===height)){
+   const storeStart=now(),stored=await rays().get(hk);addTime('stage','store',now()-storeStart);
+   if(id!==generation)return;
+   if(stored?.profile){
+    const p=stored.profile;
+    postMessage({...p,type:'profile',id,stored:true,timing:{...timing.stage,totalMs:now()-timing.start,sentAt:performance.timeOrigin+now()}},packedBuffers(p.packed));
+    const base=memoryHit?retainedBase:await storedBase(key,lat,lon,rayCount,true);
+    if(base&&id===generation){retainedBase=base;retained=withRefined(base,stored,height)}
+    return;
+   }
+   if(!memoryHit){retainedBase=await storedBase(key,lat,lon,rayCount,true);retained=null;if(id!==generation)return}
+   if(retainedBase&&stored&&retained?.eyeHeight!==height)retained=withRefined(retainedBase,stored,height);
+  }
+  if(force||!(retainedBase?.key===key&&retainedBase.heights.length===rayCount)){const onCoarse=e.data.coarse===false?null:coarse=>project(coarse,height,id,'coarse');
+  // parts:false (tests) runs the single-worker path the parts must match.
+  const data=e.data.parts===false?await loadTerrain({lat,lon},()=>id===generation,rayCount,true,onCoarse):await loadTerrainParts({lat,lon},id,rayCount,onCoarse);if(!data||id!==generation)return;retainedBase=data;retained=null;if(!data.failedTiles)rays().put(bk,packBase(data))}
+  if(!retained||retained.eyeHeight!==height){const refineStart=now();const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;addTime('stage','refine',now()-refineStart);}
   if(id===generation)postMessage({type:'progress',id,message:'稜線を計算中'});
- await project(retained,height,id);
+ const profile=await project(retained,height,id);
+ if(profile&&!profile.failedTiles)await rays().put(hk,refinedRecord(retained,profile),bk);
  }catch(e){if(id===generation)postMessage({type:'error',id,message:String(e.message||e)});}
 }
 if(typeof self!=='undefined')self.onmessage=e=>handleTerrainRequest(e);

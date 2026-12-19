@@ -1,0 +1,79 @@
+// Painterly colouring of the silhouette landscape (design 4.4). Display only:
+// colours and overlays; the measured geometry and every analysis stay as they are.
+import {skyRGB} from './clear-sky.mjs';
+
+const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+// The owner chose the layered evening style (2026-12-19).
+export const PAINT_STYLES={
+ // Layered evening (owner's sample image): one colour ramp per depth layer, split into
+ // sunlit and shaded sides by the ridges running down, a snow cap above the snow line.
+ layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,snow:[236,230,246]}
+};
+
+// Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
+function sunlight(alt){
+ const a=clamp(alt,-1,30)/30;
+ return [255,Math.round(150+100*a),Math.round(80+160*a)].map(v=>v*clamp((alt+1)/3,0,1));
+}
+export function paintContext(name,view,sun,eye,date=null){
+ const style=PAINT_STYLES[name];if(!style)return null;
+ const hazes=new Map(),light=sunlight(sun.alt);
+ // Low sun: the evening veil is strongest; by day distance fades toward the plain sky.
+ const low=clamp(1-(sun.alt-2)/18,0,1);
+ // Sky light fades through twilight: with no light at all the land is nearly black.
+ const dusk=.06+.94*clamp((sun.alt+8)/10,0,1);
+ // Sky colour just above the horizon toward an azimuth (interpolated between whole
+ // degrees, so it never steps), veiled toward a cool tint: what distance fades into.
+ const skyAt=k=>{let c=hazes.get(k);if(!c){c=mix(skyRGB({az:k,alt:1,sunAz:sun.az,sunAlt:sun.alt,height:Math.max(0,eye)}),style.veil,style.veilMix*(.35+.65*low));hazes.set(k,c)}return c};
+ const haze=az=>{const k=Math.floor(az),f=az-k;return mix(skyAt(k),skyAt(k+1),f)};
+ // Snow line by month (display only): winter months from about 2,300 m.
+ const month=+(String(date??'').slice(5,7))||0,snowLine=[0,2300,2300,2400,2800,3300,Infinity,Infinity,Infinity,Infinity,3300,2700,2400][month]??Infinity;
+ // Colours by depth, as in a painting: near ranges dark, far ranges lighter and closer to
+ // the sky; within the view, high ground lighter (top) and low ground darker (bottom).
+ const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
+ const depthT=distance=>clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
+ function tone(t){
+  // Far ranges clearly lighter than near ones, so neighbouring ridges separate.
+  const body=mix(style.land,mix(style.far,horizon,.55),Math.pow(t,1.6));
+  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*1.12*dusk)),bottom=body.map(v=>v*.5*dusk);
+  // Snow is bright when the sun is behind the observer, in shade when it is backlit.
+  const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(style.snow,body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
+  return {top,bottom,snow};
+ }
+ // Strength of the sunlit and shaded sides: stronger when the sun is to the side. Near
+ // ranges (under ~6 km) stay one tone: their slopes vary faster than the picture can show,
+ // which reads as mottling. The split fades in out to ~16 km.
+ const sideAt=distance=>up*Math.min(1,dusk*1.5)*clamp((distance-6000)/10000,0,1);
+ // How much more a face turns to the sun than level ground does (positive: the sunlit
+ // side). Changes smoothly with the sun, so the divide moves gradually through the day.
+ const sunVec=[Math.cos(sun.alt*DEG),Math.sin(sun.alt*DEG)];
+ function facing(q,az){
+  const gx=q?.gx??0,gy=q?.gy??0,rel=(sun.az-az)*DEG,l=Math.hypot(gx,gy,1);
+  return (-gx*Math.sin(rel)*sunVec[0]-gy*Math.cos(rel)*sunVec[0]+sunVec[1])/l-sunVec[1];
+ }
+ function water(distance,az){
+  // Water mirrors the sky above it, a little darker and bluer nearby.
+  const sky=haze(az),deep=[38,58,78];
+  return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v*dusk));
+ }
+ return {style,haze,depthT,tone,sideAt,snowLine,facing,water,light,sun};
+}
+// Sun glitter on water: a vertical streak below the sun, limited to visible water.
+export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
+ if(!(sunX>-w*.2&&sunX<w*1.2)||!light.some(v=>v>20))return;
+ const layer=document.createElement('canvas');layer.width=c.canvas.width;layer.height=c.canvas.height;const g=layer.getContext('2d');
+ g.setTransform(c.getTransform());
+ const grad=g.createLinearGradient(sunX-2.2*degree,0,sunX+2.2*degree,0),rgb=light.map(Math.round).join(',');
+ grad.addColorStop(0,`rgba(${rgb},0)`);grad.addColorStop(.5,`rgba(${rgb},.75)`);grad.addColorStop(1,`rgba(${rgb},0)`);
+ g.fillStyle=grad;g.fillRect(sunX-2.2*degree,horizonY,4.4*degree,h);
+ g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='destination-in';g.drawImage(waterMask,0,0);
+ c.save();c.setTransform(1,0,0,1,0,0);c.globalCompositeOperation='screen';c.drawImage(layer,0,0);c.restore();
+}
+// Painterly sky grade over the physical clear sky: deeper blue-violet above, warm
+// orange and pink toward the horizon when the sun is low. Strength fades by day.
+export function paintSky(c,w,h,horizonY,degree,sun){
+ const low=clamp(1-(sun.alt-2)/18,0,1)*clamp((sun.alt+8)/6,0,1);if(!(low>0))return;
+ const g=c.createLinearGradient(0,horizonY-30*degree,0,horizonY);
+ g.addColorStop(0,`rgba(78,86,158,${.6*low})`);g.addColorStop(.6,`rgba(222,128,148,${.4*low})`);g.addColorStop(1,`rgba(255,152,84,${.4*low})`);
+ c.save();c.fillStyle=g;c.fillRect(0,0,w,h);c.restore();
+}

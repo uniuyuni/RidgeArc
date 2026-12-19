@@ -58,9 +58,9 @@ export function dayAnalysis(profile,date,lat,lon){
  if(begin<1440)runs.push({start:begin/60,end:24,kind:kind(last)});
  return {runs,reappearances:findReappearances(runs),contacts:contacts.map(c=>({t:c.minute/60,name:(c.to===0?'完全遮蔽':c.from===0?'出現開始':c.to===2?'全円盤出現':'部分遮蔽')+(c.uncertain?'（暫定）':'')}))};
 }
-export function makeTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1){
+export function makeTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1,paint=null){
  if(view.renderer==='ray')return rayTerrainTexture(profile,view,w,h,distanceColor,shade,pixelRatio);
- return vectorTerrainTexture(profile,view,w,h,distanceColor,shade,pixelRatio,STEP);
+ return vectorTerrainTexture(profile,view,w,h,distanceColor,shade,pixelRatio,STEP,paint);
 }
 export {diskBoundary,panoramaY,panoramaAltitude,wrap,angleDelta,clamp};
 
