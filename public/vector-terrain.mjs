@@ -11,12 +11,52 @@ const bucket=d=>Math.floor(Math.log(Math.max(2,d)/2)/Math.log(1.65));
 const representative=k=>2*1.65**(k+.5);
 // Mean slope of the parts whose height (s) lies in [lo,hi]; the nearest part if none.
 function sliceSlope(parts,lo,hi){
- let w=0,gx=0,e=0,ew=0,best=null,gap=Infinity;
+ let w=0,gx=0,gy=0,e=0,ew=0,dist=0,best=null,gap=Infinity;
  for(const p of parts){
-  if(p.s>=lo&&p.s<=hi){w+=p.w;gx+=p.gx*p.w;if(Number.isFinite(p.elev)){e+=p.elev*p.w;ew+=p.w}}
+  if(p.s>=lo&&p.s<=hi){w+=p.w;gx+=p.gx*p.w;gy+=p.gy*p.w;dist+=p.dist*p.w;if(Number.isFinite(p.elev)){e+=p.elev*p.w;ew+=p.w}}
   const g=Math.min(Math.abs(p.s-lo),Math.abs(p.s-hi));if(g<gap){gap=g;best=p}
  }
- return w>0?{gx:gx/w,elev:ew>0?e/ew:NaN}:best;
+ return w>0?{gx:gx/w,gy:gy/w,elev:ew>0?e/ew:NaN,dist:dist/w}:best;
+}
+// Colour the painted land from the surface map. Colour by depth; within the view, high
+// ground towards the light top colour and low ground towards the dark bottom one. The
+// sunlit/shaded side comes from the map blurred over a few pixels, so the divides are
+// smooth shapes rather than the blocks of the depth bands; its strength is unblurred.
+function shadeLand(c,map,snowMap,coverMap,rw,rh,paint){
+ const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
+ b.filter=`blur(${Math.max(2,Math.round(rw/220))}px)`;b.drawImage(map,0,0);b.filter='none';
+ const soft=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);
+ // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
+ b.filter='blur(1.5px)';b.drawImage(map,0,0);b.filter='none';
+ const fine=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);b.filter='blur(1px)';b.drawImage(snowMap,0,0);b.filter='none';
+ const snow=b.getImageData(0,0,rw,rh).data,raw=map.getContext('2d').getImageData(0,0,rw,rh).data,cover=coverMap.getContext('2d').getImageData(0,0,rw,rh).data
+ let lo=255,hi=0;for(let i=0;i<raw.length;i+=4)if(raw[i+3]>200){lo=Math.min(lo,raw[i+1]);hi=Math.max(hi,raw[i+1])}
+ const span=Math.max(4,hi-lo),lut=Array.from({length:256},(_,k)=>paint.tone(k/255));
+ const lit=paint.light.map(v=>Math.max(v,120)),dark=[28,22,46],out=b.createImageData(rw,rh),o=out.data;
+ for(let i=0;i<raw.length;i+=4){
+  const a=cover[i+3];if(!a||!(raw[i+3]||fine[i+3]))continue;
+  // Colour from the blurred depth and elevation (no banding between slices); the side
+  // also from the blurred map; strength, snow and coverage unblurred.
+  const T=lut[fine[i+3]?fine[i+2]:raw[i+2]],k=Math.max(0,Math.min(1,((fine[i+3]?fine[i+1]:raw[i+1])-lo)/span));let r,g,bl;
+  if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
+  else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
+  const strength=Math.abs(raw[i]-128)/127;
+  if(strength>.01){const up=(soft[i+3]?soft[i]:raw[i])>=128,col=up?lit:dark,w=strength*(up?.2:.26);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
+ }
+ b.putImageData(out,0,0);
+ c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(blurred,0,0);c.restore();
+}
+// Keep the part of a polygon where value[key]*sign >= 0; vertices carry their values,
+// which are interpolated linearly where an edge crosses zero (Sutherland-Hodgman).
+function clip(poly,key,sign){
+ const out=[];
+ for(let i=0;i<poly.length;i++){
+  const a=poly[i],b=poly[(i+1)%poly.length],va=a[key]*sign,vb=b[key]*sign;
+  if(va>=0)out.push(a);
+  if((va>=0)!==(vb>=0)){const t=va/(va-vb),v={p:[a.p[0]+(b.p[0]-a.p[0])*t,a.p[1]+(b.p[1]-a.p[1])*t]};for(const k of ['f','g','e','dd'])v[k]=a[k]+(b[k]-a[k])*t;out.push(v)}
+ }
+ return out;
 }
 function mergeSlope(a,b,w){const t=a.w+w,f=w/t,e=Number.isFinite(a.elev)&&Number.isFinite(b.elev)?a.elev+(b.elev-a.elev)*f:Number.isFinite(a.elev)?a.elev:b.elev;return {gx:a.gx+(b.gx-a.gx)*f,gy:a.gy+(b.gy-a.gy)*f,elev:e,w:t}}
 const slopeAt=(d,m,b)=>d>0?m+b/d:b<0?-Infinity:Infinity;
@@ -25,8 +65,8 @@ function addInterval(out,kind,d,lo,hi,slope=null){
  if(!(hi>lo)||!Number.isFinite(d)||d<=0)return;
  const key=kind+':'+bucket(d),row=out.get(key)??[];
  const last=row.at(-1),w=hi-lo;
- if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance);if(slope&&last.slope){last.slope=mergeSlope(last.slope,slope,w);last.parts.push({s:(lo+hi)/2,w,...slope})}}
- else row.push({kind,distance:d,lo,hi,slope:slope&&{...slope,w},parts:slope?[{s:(lo+hi)/2,w,...slope}]:null});
+ if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance);if(slope&&last.slope){last.slope=mergeSlope(last.slope,slope,w);last.parts.push({s:(lo+hi)/2,w,dist:d,...slope})}}
+ else row.push({kind,distance:d,lo,hi,slope:slope&&{...slope,w},parts:slope?[{s:(lo+hi)/2,w,dist:d,...slope}]:null});
  out.set(key,row);
 }
 export function rayBands(surface,eye){
@@ -45,10 +85,10 @@ export function rayBands(surface,eye){
     for(const [u,v] of water){
      remaining=remaining.flatMap(([l,r])=>v<=l||u>=r?[[l,r]]:[[l,Math.min(r,u)],[Math.max(l,v),r]].filter(([a,b])=>b>a));
     }
-    // Radial slope and elevation at this band from the segment's own line (h = m d + b
-    // relative to the eye, curvature removed); lateral slope from the worker.
+    // Elevation at this band from the segment's own line (h = m d + b relative to the
+    // eye, curvature removed); smoothed slopes from the worker.
     const rd=Math.sqrt(a*b);
-    for(const [l,r] of remaining)addInterval(out,'land',rd,l,r,p.gx===undefined?null:{gx:p.gx,gy:p.m+rd/R,elev:p.m*rd+p.b+eye+rd*rd/(2*R)});
+    for(const [l,r] of remaining)addInterval(out,'land',rd,l,r,p.gx===undefined?null:{gx:p.gx,gy:p.gy,elev:p.m*rd+p.b+eye+rd*rd/(2*R)});
    }
   }
   previous=Math.max(previous,p.hi);
@@ -118,7 +158,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.
- const neutral=paint?paint.layer(20000).bottom:shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
+ const neutral=paint?paint.tone(paint.depthT(20000)).bottom.map(Math.round):shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
  // Painted: the neutral fill sits 1.5 px below the skyline so its antialiased edge never
  // shows as a dark outline above the painted layers.
  const drop=paint?1.5:0;
@@ -140,30 +180,37 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
     // Painted look (owner's sample): each depth layer is one shape with its own colour
     // ramp, split into sunlit and shaded sides by its ridges running down (lateral slope).
     const group=groups.get(poly.key)??{depth:d,kind:poly.kind,faces:new Map(),painted:[]};groups.set(poly.key,group);
-    // Cut a quad into ~3 px slices up the face; each slice edge takes the lateral slope of
-    // the terrain at that height, and the slice is split where the facing changes sign,
-    // so the boundary between sides runs down the face along the ridge or valley.
+    // Cut a quad into ~3 px slices up the face. Each slice corner carries two values from
+    // the terrain at that height: how much it faces the sun (f) and its height above the
+    // snow line (g). The slice is clipped along f = 0 and g = 0, interpolated along its
+    // edges, so the divides follow ridges, valleys and the snow line as smooth lines.
     const x0=x(i*step),x1=x((i+1)*step),L=poly.left,Rt=poly.right;
-    const facing=(gx,px)=>-gx*Math.sin((paint.sun.az-(view.az+(px-w/2)/scale))*DEG);
+    const piece_=(pc,lit,snow)=>{let e=0,n=0,dd=0;for(const v of pc){dd+=v.dd/pc.length;if(Number.isFinite(v.e)){e+=v.e;n++}}return {pts:pc.map(v=>v.p),lit,snow,elev:n?e/n:NaN,dist:dd}};
+    const facing=(q,px)=>paint.facing(q,view.az+(px-w/2)/scale),snowG=q=>Number.isFinite(q?.elev)&&Number.isFinite(paint.snowLine)?q.elev-paint.snowLine:-1000;
     if(pts.length===4&&L?.parts&&Rt?.parts){
      const n=Math.max(1,Math.min(32,Math.round(Math.max(pts[3][1]-pts[0][1],pts[2][1]-pts[1][1])/3)));
      const lerp=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
-     // Facing and elevation at height fraction t on a ray edge, averaged over ±3 slices.
-     const at=(iv,t,px)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,pad=3*e/n,q=sliceSlope(iv.parts,c-pad,c+pad);return {f:facing(q?.gx??0,px),elev:q?.elev}};
-     // Each slice boundary: where along it the side changes (u) and which side is on the left.
-     const cut=t=>{const l=at(L,t,x0),r=at(Rt,t,x1),lit=l.f>=0;return {u:lit===(r.f>=0)?1:l.f/(l.f-r.f),lit,elev:Math.max(l.elev??-Infinity,r.elev??-Infinity)}};
-     let upper=cut(0);
+     // Values at height fraction t on a ray edge, averaged over ±3 slices.
+     const at=(iv,t,px)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,pad=3*e/n,q=sliceSlope(iv.parts,c-pad,c+pad);return {f:facing(q,px),g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
+     let ua=at(L,0,x0),ub=at(Rt,0,x1);
      for(let j=0;j<n;j++){
-      const t0=j/n,t1=(j+1)/n,lower=cut(t1),a=lerp(pts[0],pts[3],t0),b=lerp(pts[1],pts[2],t0),c2=lerp(pts[1],pts[2],t1),d2=lerp(pts[0],pts[3],t1),elev=Math.max(upper.elev,lower.elev);
-      if(upper.lit===lower.lit){
-       // The dividing line runs from the upper boundary's cut to the lower one's.
-       const tp=lerp(a,b,upper.u),bp=lerp(d2,c2,lower.u);
-       group.painted.push({pts:[a,tp,bp,d2],lit:upper.lit,elev});
-       if(upper.u<1||lower.u<1)group.painted.push({pts:[tp,b,c2,bp],lit:!upper.lit,elev});
-      }else{const mid=cut((t0+t1)/2);group.painted.push({pts:[a,b,c2,d2],lit:mid.u>=.5?mid.lit:!mid.lit,elev})}
-      upper=lower;
+      const t0=j/n,t1=(j+1)/n,la=at(L,t1,x0),lb=at(Rt,t1,x1);
+      const poly4=[{p:lerp(pts[0],pts[3],t0),...ua},{p:lerp(pts[1],pts[2],t0),...ub},{p:lerp(pts[1],pts[2],t1),...lb},{p:lerp(pts[0],pts[3],t1),...la}];
+      for(const [sideOf,lit] of [[clip(poly4,'f',1),true],[clip(poly4,'f',-1),false]])
+       for(const [piece,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
+        if(piece.length>=3)group.painted.push(piece_(piece,lit,snow));
+      ua=la;ub=lb;
      }
-    }else{const sl=poly.slope;group.painted.push({pts,lit:facing(sl?.gx??0,(x0+x1)/2)>=0,elev:sl?.elev})}
+    }else{
+     // Triangles closing an unmatched interval: each vertex takes its values from the
+     // interval on its side at its own height, then the same clipping applies.
+     const vert=([px,py])=>{const iv=(px<=(x0+x1)/2?L:Rt)??L??Rt;if(!iv?.parts){const sl=poly.slope;return {p:[px,py],f:facing(sl,px),g:snowG(sl),e:sl?.elev??NaN,dd:poly.distance}}
+      const top=y(iv.hi),bot=y(iv.lo),t=bot>top?Math.max(0,Math.min(1,(py-top)/(bot-top))):0,c=iv.hi-(iv.hi-iv.lo)*t,pad=(iv.hi-iv.lo)/4,q=sliceSlope(iv.parts,c-pad,c+pad);return {p:[px,py],f:facing(q,px),g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
+     const tri=pts.map(vert);
+     for(const [sideOf,lit] of [[clip(tri,'f',1),true],[clip(tri,'f',-1),false]])
+      for(const [piece,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
+       if(piece.length>=3)group.painted.push(piece_(piece,lit,snow));
+    }
     continue;
    }else{
     const rgb=surfaceColor({kind:poly.kind,distance:poly.kind==='water'?600:d},distanceColor);
@@ -181,25 +228,24 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  // Water mask for the sun glitter: water faces add, nearer land faces remove.
  const mask=paint?document.createElement('canvas'):null,m=mask?.getContext('2d');
  if(m){mask.width=rw;mask.height=rh;m.setTransform(rw/w,0,0,rh/h,0,0)}
+ // Painted land is shaded per pixel (deferred): the faces are drawn into a surface map
+ // (R: which way and how strongly the face turns to the sun around 128, G: elevation in
+ // 16 m steps, B: depth, alpha: land nearest here) and a snow map, then coloured at once.
+ const mk=()=>{const cv=document.createElement('canvas');cv.width=rw;cv.height=rh;const g=cv.getContext('2d');g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
+ const [surfaceMap,sm]=paint?mk():[],[snowMap,nm]=paint?mk():[],[coverMap,cm]=paint?mk():[];
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
   if(group.painted?.length){
-   // Two tones per layer: the side facing the sun and the side away from it.
-   const tones=[new Path2D(),new Path2D()],snows=[new Path2D(),new Path2D()],all=new Path2D();let top=Infinity,bottom=-Infinity;
+   const all=new Path2D();
    for(const f of group.painted){
     const d=new Path2D('M'+f.pts.map(q=>q.join(' ')).join('L')+'Z');all.addPath(d);
-    for(const q of f.pts){top=Math.min(top,q[1]);bottom=Math.max(bottom,q[1])}
-    const k=f.lit?0:1;
-    tones[k].addPath(d);if(group.kind==='land'&&paint.snowy(f.elev))snows[k].addPath(d);
+    if(group.kind!=='land')continue;
+    const v=Math.round(128+(f.lit?1:-1)*127*paint.sideAt(f.dist)),e=Number.isFinite(f.elev)?Math.max(0,Math.min(255,Math.round(f.elev/16))):0;
+    sm.fillStyle=`rgb(${v},${e},${Math.round(255*paint.depthT(f.dist))})`;sm.fill(d);
+    nm.fillStyle=nm.strokeStyle=f.snow?'#fff':'#000';nm.fill(d);nm.stroke(d);
    }
-   bottom=Math.min(bottom,h);if(!(bottom>top))bottom=top+1;
-   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all)}
-   else{
-    const L=paint.layer(group.depth),ramp=(a,b)=>{const g=c.createLinearGradient(0,top,0,bottom);g.addColorStop(0,'rgb('+a.map(Math.round).join(',')+')');g.addColorStop(1,'rgb('+b.map(Math.round).join(',')+')');return g};
-    c.save();
-    // A hairline in the same fill closes the antialiased seams between the two sides.
-    c.lineWidth=.6;L.tones.forEach((f,k)=>{c.fillStyle=c.strokeStyle=ramp(L.top.map(v=>v*f),L.bottom.map(v=>v*f));c.fill(tones[k]);c.stroke(tones[k]);c.fillStyle=ramp(L.snow.map(v=>v*f),L.snow.map(v=>v*f*.82));c.fill(snows[k])});
-    c.restore();
-   }
+   // Coverage from each layer's whole outline in one fill: no seams between its faces.
+   cm.save();cm.globalCompositeOperation=group.kind==='land'?'source-over':'destination-out';cm.fillStyle='#fff';cm.fill(all);cm.restore();
+   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore();nm.fillStyle='#000';nm.fill(all)}
    if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(all)}
   }
   for(const [fill,faces] of group.faces){
@@ -209,6 +255,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   }
  }
  if(paint){
+  shadeLand(c,surfaceMap,snowMap,coverMap,rw,rh,paint);
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }

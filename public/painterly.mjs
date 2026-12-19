@@ -28,26 +28,34 @@ export function paintContext(name,view,sun,eye,date=null){
  const haze=az=>{const k=Math.floor(az),f=az-k;return mix(skyAt(k),skyAt(k+1),f)};
  // Snow line by month (display only): winter months from about 2,300 m.
  const month=+(String(date??'').slice(5,7))||0,snowLine=[0,2300,2300,2400,2800,3300,Infinity,Infinity,Infinity,Infinity,3300,2700,2400][month]??Infinity;
- // One colour ramp per depth layer, as in a painting: near ranges dark, far ranges lighter
- // and closer to the sky; each layer lighter at its ridge and darker at its foot.
+ // Colours by depth, as in a painting: near ranges dark, far ranges lighter and closer to
+ // the sky; within the view, high ground lighter (top) and low ground darker (bottom).
  const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
- function layer(distance){
-  const t=clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
+ const depthT=distance=>clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
+ function tone(t){
   const body=mix(style.land,mix(style.far,horizon,.45),t);
   const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*dusk)),bottom=body.map(v=>v*.72*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
   const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(style.snow,body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
-  // Brightness of the sunlit and shaded sides: stronger when the sun is to the side.
-  const side=(.35+.65*Math.abs(Math.sin((sun.az-view.az)*DEG)))*up*Math.min(1,dusk*1.5);
-  return {top,bottom,snow,tones:[1+.16*side,1-.2*side]};
+  return {top,bottom,snow};
  }
- const snowy=elev=>Number.isFinite(elev)&&elev>snowLine;
+ // Strength of the sunlit and shaded sides: stronger when the sun is to the side. Near
+ // ranges (under ~6 km) stay one tone: their slopes vary faster than the picture can show,
+ // which reads as mottling. The split fades in out to ~16 km.
+ const sideAt=distance=>(.35+.65*Math.abs(Math.sin((sun.az-view.az)*DEG)))*up*Math.min(1,dusk*1.5)*clamp((distance-6000)/10000,0,1);
+ // How much more a face turns to the sun than level ground does (positive: the sunlit
+ // side). Changes smoothly with the sun, so the divide moves gradually through the day.
+ const sunVec=[Math.cos(sun.alt*DEG),Math.sin(sun.alt*DEG)];
+ function facing(q,az){
+  const gx=q?.gx??0,gy=q?.gy??0,rel=(sun.az-az)*DEG,l=Math.hypot(gx,gy,1);
+  return (-gx*Math.sin(rel)*sunVec[0]-gy*Math.cos(rel)*sunVec[0]+sunVec[1])/l-sunVec[1];
+ }
  function water(distance,az){
   // Water mirrors the sky above it, a little darker and bluer nearby.
   const sky=haze(az),deep=[38,58,78];
   return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v*dusk));
  }
- return {style,haze,layer,snowy,water,light,sun};
+ return {style,haze,depthT,tone,sideAt,snowLine,facing,water,light,sun};
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
