@@ -27,8 +27,8 @@ function sliceSlope(parts,lo,hi){
 // Returns [G, B, side strength |R-128|] per pixel, -1 where transparent.
 // Sunlit and shaded faces from a layer's own skyline, as a painter splits a range: each
 // stretch of skyline between a summit and a col is one face. A stretch rising to the
-// right faces left, so it is sunlit when the sun is to the left; each face is a wedge
-// under its stretch of skyline. Written to the facet map (R about 128).
+// right faces left, so it is sunlit when the sun is to the left. A face hangs from its
+// stretch of skyline down to the ridge traced from its summit and a foot up to its col. Written to the facet map (R about 128).
 function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
  fm.save();fm.clip(all);fm.fillStyle='rgb(128,128,128)';fm.fillRect(0,0,w,h);
  if(side>.01){
@@ -49,6 +49,30 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
    else{if(y>top[cand])cand=i;else if(top[cand]-y>P){turns.push({i:cand});dir=1;cand=i}}
   }
   if(cand>=0)turns.push({i:cand},{i:top.length-1,end:true});
+  // Which way the terrain faces, drawn from the pieces: white facing left, black right.
+  const sc=scratch(w,h),g=sc.getContext('2d');g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,w,h);
+  for(const f of pieces){g.fillStyle=f.left?'#fff':'#000';g.beginPath();for(const q of f.pts)g.lineTo(q[0],q[1]);g.closePath();g.fill()}
+  const W=Math.ceil(w),H=Math.ceil(h),px=g.getImageData(0,0,W,H).data,at=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return -1;const i=(y*W+x)*4;return px[i+3]<128?-1:px[i]>127?1:0};
+  // A ridge running down from a summit: left of it the ground faces left, right of it
+  // right. Follow it one pixel row at a time, staying within 2 px of the row above, to
+  // the depth of the faces on either side. Smoothed, it bounds
+  // the two faces that meet at the summit.
+  const ridges=new Map();
+  function ridgeFrom(si){
+   if(ridges.has(si))return ridges.get(si);
+   const ys=top[si];let ci=turns.findIndex(t=>t.i===si),depth=0;
+   for(const n of [turns[ci-1],turns[ci+1]])if(n&&!n.gap&&Number.isFinite(top[n.i]))depth=Math.max(depth,top[n.i]+2*(top[n.i]-ys));
+   const pts=[[x0+si,ys]];let x=x0+si;
+   for(let y=Math.ceil(ys)+1;y<depth&&y<H;y++){
+    let best=null;
+    for(let d=0;d<=3&&best===null;d++)for(const xx of d?[x-d,x+d]:[x])if(at(xx-1,y)===1&&at(xx,y)===0){best=xx;break}
+    if(best===null)break;x=best;pts.push([x,y]);
+   }
+   // Where the ridge fades out, carry on in its last direction to the depth of the faces.
+   if(pts.length>1&&pts.at(-1)[1]<depth){const k=Math.max(0,pts.length-8),[ax,ay]=pts[k],[bx,by]=pts.at(-1),slope=by>ay?(bx-ax)/(by-ay):0;for(let y=by+1;y<depth&&y<H;y++)pts.push([bx+slope*(y-by),y])}
+   const out=pts.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-4);j<=Math.min(pts.length-1,k+4);j++){sx+=pts[j][0];n++}return [sx/n,p[1]]});
+   ridges.set(si,out);return out;
+  }
   for(let k=0;k+1<turns.length;k++){
    const a=turns[k],b=turns[k+1];if(a.gap||b.i<=a.i)continue;
    const rising=top[b.i]<top[a.i],xm=x0+(a.i+b.i)/2,az=view.az+(xm-w/2)/scale,sinRel=Math.sin((paint.sun.az-az)*Math.PI/180);
@@ -57,13 +81,16 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
    // summit to twice the rise below the col, and a foot slanting up to half the rise
    // below the col. Big mountains get big faces; long ranges no flat-bottomed blocks.
    const summit=top[a.i]<top[b.i]?a.i:b.i,col=summit===a.i?b.i:a.i,rise=top[col]-top[summit];
+   const path=ridgeFrom(summit),foot=[x0+col,top[col]+.5*rise];
    fm.fillStyle=`rgb(${v},${v},${v})`;fm.beginPath();for(let i=a.i;i<=b.i;i++)fm.lineTo(x0+i,top[i]-1);
-   const end=summit===b.i?[[x0+b.i,top[col]+2*rise],[x0+a.i,top[col]+.5*rise]]:[[x0+b.i,top[col]+.5*rise],[x0+a.i,top[col]+2*rise]];
+   const end=summit===b.i?[...path,foot]:[foot,...[...path].reverse()];
    for(const p of end)fm.lineTo(...p);fm.closePath();fm.fill();
   }
  }
  fm.restore();
 }
+let scratchCanvas=null;
+function scratch(w,h){scratchCanvas??=document.createElement('canvas');const W=Math.ceil(w),H=Math.ceil(h);if(scratchCanvas.width!==W||scratchCanvas.height!==H){scratchCanvas.width=W;scratchCanvas.height=H}return scratchCanvas}
 function rowAverage(px,rw,rh,radius){
  const out=new Float32Array(rw*rh*3).fill(-1);
  for(let y=0;y<rh;y++){
@@ -249,31 +276,33 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
     // snow line (g). The slice is clipped along f = 0 and g = 0, interpolated along its
     // edges, so the divides follow ridges, valleys and the snow line as smooth lines.
     const x0=x(i*step),x1=x((i+1)*step),L=poly.left,Rt=poly.right;
-    const piece_=(pc,lit,snow)=>{let e=0,n=0,dd=0;for(const v of pc){dd+=v.dd/pc.length;if(Number.isFinite(v.e)){e+=v.e;n++}}return {pts:pc.map(v=>v.p),lit,snow,elev:n?e/n:NaN,dist:dd}};
-    const facing=(q,px)=>paint.facing(q,view.az+(px-w/2)/scale),snowG=q=>Number.isFinite(q?.elev)&&Number.isFinite(paint.snowLine)?q.elev-paint.snowLine:-1000;
+    const piece_=(pc,left,snow)=>{let e=0,n=0,dd=0;for(const v of pc){dd+=v.dd/pc.length;if(Number.isFinite(v.e)){e+=v.e;n++}}return {pts:pc.map(v=>v.p),left,snow,elev:n?e/n:NaN,dist:dd}};
+    // Pieces are split where the terrain turns from facing left (lateral slope rising to
+    // the right, f > 0) to facing right: the ridges and valleys that the facets follow.
+    const snowG=q=>Number.isFinite(q?.elev)&&Number.isFinite(paint.snowLine)?q.elev-paint.snowLine:-1000;
     if(pts.length===4&&L?.parts&&Rt?.parts){
      const n=Math.max(1,Math.min(32,Math.round(Math.max(pts[3][1]-pts[0][1],pts[2][1]-pts[1][1])/3)));
      const lerp=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
      // Values at height fraction t on a ray edge, averaged over ±3 slices.
-     const at=(iv,t,px)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,pad=3*e/n,q=sliceSlope(iv.parts,c-pad,c+pad);return {f:facing(q,px),g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
+     const at=(iv,t,px)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,pad=3*e/n,q=sliceSlope(iv.parts,c-pad,c+pad);return {f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
      let ua=at(L,0,x0),ub=at(Rt,0,x1);
      for(let j=0;j<n;j++){
       const t0=j/n,t1=(j+1)/n,la=at(L,t1,x0),lb=at(Rt,t1,x1);
       const poly4=[{p:lerp(pts[0],pts[3],t0),...ua},{p:lerp(pts[1],pts[2],t0),...ub},{p:lerp(pts[1],pts[2],t1),...lb},{p:lerp(pts[0],pts[3],t1),...la}];
-      for(const [sideOf,lit] of [[clip(poly4,'f',1),true],[clip(poly4,'f',-1),false]])
+      for(const [sideOf,left] of [[clip(poly4,'f',1),true],[clip(poly4,'f',-1),false]])
        for(const [piece,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
-        if(piece.length>=3)group.painted.push(piece_(piece,lit,snow));
+        if(piece.length>=3)group.painted.push(piece_(piece,left,snow));
       ua=la;ub=lb;
      }
     }else{
      // Triangles closing an unmatched interval: each vertex takes its values from the
      // interval on its side at its own height, then the same clipping applies.
-     const vert=([px,py])=>{const iv=(px<=(x0+x1)/2?L:Rt)??L??Rt;if(!iv?.parts){const sl=poly.slope;return {p:[px,py],f:facing(sl,px),g:snowG(sl),e:sl?.elev??NaN,dd:poly.distance}}
-      const top=y(iv.hi),bot=y(iv.lo),t=bot>top?Math.max(0,Math.min(1,(py-top)/(bot-top))):0,c=iv.hi-(iv.hi-iv.lo)*t,pad=(iv.hi-iv.lo)/4,q=sliceSlope(iv.parts,c-pad,c+pad);return {p:[px,py],f:facing(q,px),g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
+     const vert=([px,py])=>{const iv=(px<=(x0+x1)/2?L:Rt)??L??Rt;if(!iv?.parts){const sl=poly.slope;return {p:[px,py],f:sl?.gx??0,g:snowG(sl),e:sl?.elev??NaN,dd:poly.distance}}
+      const top=y(iv.hi),bot=y(iv.lo),t=bot>top?Math.max(0,Math.min(1,(py-top)/(bot-top))):0,c=iv.hi-(iv.hi-iv.lo)*t,pad=(iv.hi-iv.lo)/4,q=sliceSlope(iv.parts,c-pad,c+pad);return {p:[px,py],f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
      const tri=pts.map(vert);
-     for(const [sideOf,lit] of [[clip(tri,'f',1),true],[clip(tri,'f',-1),false]])
+     for(const [sideOf,left] of [[clip(tri,'f',1),true],[clip(tri,'f',-1),false]])
       for(const [piece,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
-       if(piece.length>=3)group.painted.push(piece_(piece,lit,snow));
+       if(piece.length>=3)group.painted.push(piece_(piece,left,snow));
     }
     continue;
    }else{
@@ -303,7 +332,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    for(const f of group.painted){
     const d=new Path2D('M'+f.pts.map(q=>q.join(' ')).join('L')+'Z');all.addPath(d);
     if(group.kind!=='land')continue;
-    const v=Math.round(128+(f.lit?1:-1)*127*paint.sideAt(f.dist)),e=Number.isFinite(f.elev)?Math.max(0,Math.min(255,Math.round(f.elev/16))):0;
+    const v=128,e=Number.isFinite(f.elev)?Math.max(0,Math.min(255,Math.round(f.elev/16))):0;
     sm.fillStyle=`rgb(${v},${e},${Math.round(255*paint.depthT(f.dist))})`;sm.fill(d);
     nm.fillStyle=nm.strokeStyle=f.snow?'#fff':'#000';nm.fill(d);nm.stroke(d);
    }
