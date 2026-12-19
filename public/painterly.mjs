@@ -5,11 +5,10 @@ import {skyRGB} from './clear-sky.mjs';
 const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
 // The owner chose the layered evening style (2026-12-19).
 export const PAINT_STYLES={
- // Layered evening: colour layers by depth, slopes shaded by their measured orientation,
- // snow above the season's snow line. No haze in the first version (owner, 2026-12-19).
- layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,ambient:.42,direct:1,rock:[104,88,104],snow:[228,222,240]}
+ // Layered evening (owner's sample image): one colour ramp per depth layer, a lit rim
+ // along each ridge toward the sun, a snow cap above the season's snow line.
+ layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,rim:.85,snow:[236,230,246]}
 };
-const RADIAL=.35; // visible faces mostly face the observer; their outward tilt
 
 // Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
 function sunlight(alt){
@@ -29,25 +28,24 @@ export function paintContext(name,view,sun,eye,date=null){
  const haze=az=>{const k=Math.floor(az),f=az-k;return mix(skyAt(k),skyAt(k+1),f)};
  // Snow line by month (display only): winter months from about 2,300 m.
  const month=+(String(date??'').slice(5,7))||0,snowLine=[0,2300,2300,2400,2800,3300,Infinity,Infinity,Infinity,Infinity,3300,2700,2400][month]??Infinity;
- // slope: {gx: rise to the right, gy: rise away from the observer, elev} of the face.
- function land(distance,az,slope){
-  const gx=slope?.gx??0,gy=slope?.gy??RADIAL,n=[-gx,-gy,1],l=Math.hypot(...n),rel=(sun.az-az)*DEG,ca=Math.cos(sun.alt*DEG);
-  const nz=1/l,lambert=Math.max(0,(n[0]*Math.sin(rel)*ca+n[1]*Math.cos(rel)*ca+n[2]*Math.sin(sun.alt*DEG))/l);
-  const steep=clamp(Math.hypot(gx,gy)/1.2,0,1),elev=slope?.elev;
-  let base=mix(style.land,style.far,clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1));
-  // Steep faces turn rocky; high faces in season carry snow, fading in over 300 m.
-  base=mix(base,style.rock,steep*.5);
-  if(Number.isFinite(elev)&&elev>snowLine-300)base=mix(base,style.snow,clamp((elev-snowLine+300)/600,0,1)*(.4+.6*(1-steep*.6)));
-  // Sky light falls more on faces that look up; sunlight by the face's own normal.
-  const sky=haze(az),lit=base.map((v,i)=>(v*style.ambient*(.55+.45*nz)+sky[i]*.1*nz)*dusk+light[i]*lambert*style.direct*(v/255+.2));
-  return lit.map(v=>Math.round(clamp(v,0,255)));
+ // One colour ramp per depth layer, as in a painting: near ranges dark, far ranges lighter
+ // and closer to the sky; each layer lighter at its ridge and darker at its foot.
+ const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
+ function layer(distance){
+  const t=clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
+  const body=mix(style.land,mix(style.far,horizon,.45),t);
+  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>v*dusk),bottom=body.map(v=>v*.72*dusk);
+  // Snow is bright when the sun is behind the observer, in shade when it is backlit.
+  const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(style.snow,body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
+  return {top:top.map(Math.round),bottom:bottom.map(Math.round),snow:snow.map(Math.round),rim:style.rim*up*(.25+.75*low)};
  }
+ const snowy=elev=>Number.isFinite(elev)&&elev>snowLine;
  function water(distance,az){
   // Water mirrors the sky above it, a little darker and bluer nearby.
   const sky=haze(az),deep=[38,58,78];
   return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v*dusk));
  }
- return {style,haze,land,water,light,sun};
+ return {style,haze,layer,snowy,water,light,sun};
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){

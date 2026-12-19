@@ -9,25 +9,15 @@ import {drawGlitter} from './painterly.mjs';
 const angle=s=>Math.atan(s)/DEG;
 const bucket=d=>Math.floor(Math.log(Math.max(2,d)/2)/Math.log(1.65));
 const representative=k=>2*1.65**(k+.5);
-// Mean slope of the parts whose height lies in [lo,hi]; the nearest part if none.
-function sliceSlope(parts,lo,hi){
- let w=0,gx=0,gy=0,e=0,ew=0,best=null,gap=Infinity;
- for(const p of parts){
-  if(p.s>=lo&&p.s<=hi){w+=p.w;gx+=p.gx*p.w;gy+=p.gy*p.w;if(Number.isFinite(p.elev)){e+=p.elev*p.w;ew+=p.w}}
-  const g=Math.min(Math.abs(p.s-lo),Math.abs(p.s-hi));if(g<gap){gap=g;best=p}
- }
- return w>0?{gx:gx/w,gy:gy/w,elev:ew>0?e/ew:NaN}:best;
-}
 function mergeSlope(a,b,w){const t=a.w+w,f=w/t,e=Number.isFinite(a.elev)&&Number.isFinite(b.elev)?a.elev+(b.elev-a.elev)*f:Number.isFinite(a.elev)?a.elev:b.elev;return {gx:a.gx+(b.gx-a.gx)*f,gy:a.gy+(b.gy-a.gy)*f,elev:e,w:t}}
 const slopeAt=(d,m,b)=>d>0?m+b/d:b<0?-Infinity:Infinity;
-// slope: optional face slope {gx,gy,elev}; merged intervals keep its extent-weighted mean
-// and the slopes of their parts by height (s), so shading can vary up the face.
+// slope: optional face slope {gx,gy,elev}; merged intervals keep its extent-weighted mean.
 function addInterval(out,kind,d,lo,hi,slope=null){
  if(!(hi>lo)||!Number.isFinite(d)||d<=0)return;
  const key=kind+':'+bucket(d),row=out.get(key)??[];
  const last=row.at(-1),w=hi-lo;
- if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance);if(slope&&last.slope){last.slope=mergeSlope(last.slope,slope,w);last.parts.push({s:(lo+hi)/2,w,...slope})}}
- else row.push({kind,distance:d,lo,hi,slope:slope&&{...slope,w},parts:slope?[{s:(lo+hi)/2,w,...slope}]:null});
+ if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance);if(slope&&last.slope)last.slope=mergeSlope(last.slope,slope,w)}
+ else row.push({kind,distance:d,lo,hi,slope:slope&&{...slope,w}});
  out.set(key,row);
 }
 export function rayBands(surface,eye){
@@ -119,7 +109,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.
- const neutral=paint?paint.land(20000,view.az,0):shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
+ const neutral=paint?paint.layer(20000).bottom:shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
  function flush(){if(run.length>=2){c.beginPath();c.moveTo(run[0][0],h);for(const p of run)c.lineTo(...p);c.lineTo(run.at(-1)[0],h);c.closePath();c.fill()}run=[]}
  for(let i=start;i<=end;i++){const a=profile.total[idx(i)];if(a==null){flush();continue}run.push([x(i*step),h/2+(panoramaY(view.pitch)-panoramaY(a))*scale])}flush();
  // Build only visible angular strips. All polygons at a given depth/material
@@ -135,26 +125,10 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    const cx=pts.reduce((sum,p)=>sum+p[0],0)/pts.length,cy=pts.reduce((sum,p)=>sum+p[1],0)/pts.length;
    let color;
    if(paint){
-    // Colour each face's two ray edges from their own slopes and blend across the strip,
-    // so shading changes smoothly between directions. Depth colour uses the layer's band.
-    // Colour both ray edges from their own slopes and blend across the strip. A quad is
-    // also cut into horizontal slices, each coloured from the parts of the face at that
-    // height, so shading follows the terrain up the slope as well as across it.
-    const x0=x(i*step),x1=x((i+1)*step),at=(px,sl)=>{const az=view.az+(px-w/2)/scale;return (poly.kind==='water'?paint.water(d,az):paint.land(d,az,sl)).map(Math.round)};
+    // Painted look (owner's sample): each depth layer is one shape with its own colour
+    // ramp; faces only carry their elevation for the snow cap.
     const group=groups.get(poly.key)??{depth:d,kind:poly.kind,faces:new Map(),painted:[]};groups.set(poly.key,group);
-    const L=poly.left,Rt=poly.right;
-    if(pts.length===4&&L?.parts&&Rt?.parts){
-     const n=Math.max(1,Math.min(24,Math.round(Math.max(pts[3][1]-pts[0][1],pts[2][1]-pts[1][1])/3)));
-     for(let j=0;j<n;j++){
-      const t0=j/n,t1=(j+1)/n,lerp=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
-      const slice=[lerp(pts[0],pts[3],t0),lerp(pts[1],pts[2],t0),lerp(pts[1],pts[2],t1),lerp(pts[0],pts[3],t1)];
-      // Edge slope range of this slice (top of the face is t=0, at the interval's hi).
-      // Averaged over twice the slice's own height each way: DEM noise in single samples
-      // would otherwise show as terraces.
-      const part=(iv,ta,tb)=>{const e=iv.hi-iv.lo,pad=2*(tb-ta)*e;return sliceSlope(iv.parts,iv.hi-e*tb-pad,iv.hi-e*ta+pad)};
-      group.painted.push({pts:slice,a:at(x0,part(L,t0,t1)),b:at(x1,part(Rt,t0,t1)),x0,x1});
-     }
-    }else group.painted.push({pts,a:at(x0,poly.left?.slope??poly.right?.slope),b:at(x1,poly.right?.slope??poly.left?.slope),x0,x1});
+    group.painted.push({pts,elev:poly.slope?.elev});
     continue;
    }else{
     const rgb=surfaceColor({kind:poly.kind,distance:poly.kind==='water'?600:d},distanceColor);
@@ -173,13 +147,28 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const mask=paint?document.createElement('canvas'):null,m=mask?.getContext('2d');
  if(m){mask.width=rw;mask.height=rh;m.setTransform(rw/w,0,0,rh/h,0,0)}
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
-  for(const f of group.painted??[]){
-   const same=f.a.every((v,k)=>Math.abs(v-f.b[k])<2);let fill;
-   if(same)fill='rgb('+f.a.join(',')+')';else{fill=c.createLinearGradient(f.x0,0,f.x1,0);fill.addColorStop(0,'rgb('+f.a.join(',')+')');fill.addColorStop(1,'rgb('+f.b.join(',')+')')}
-   c.fillStyle=fill;c.beginPath();c.moveTo(...f.pts[0]);for(let i=1;i<f.pts.length;i++)c.lineTo(...f.pts[i]);c.closePath();c.fill();
-   // A hairline in the face's own colour closes antialiased seams between strips.
-   c.strokeStyle=fill;c.lineWidth=.6;c.stroke();
-   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(new Path2D('M'+f.pts.map(q=>q.join(' ')).join('L')+'Z'))}
+  if(group.painted?.length){
+   const path=new Path2D(),snow=new Path2D();let top=Infinity,bottom=-Infinity,snowy=false;
+   for(const f of group.painted){
+    const d='M'+f.pts.map(q=>q.join(' ')).join('L')+'Z';path.addPath(new Path2D(d));
+    for(const q of f.pts){top=Math.min(top,q[1]);bottom=Math.max(bottom,q[1])}
+    if(group.kind==='land'&&paint.snowy(f.elev)){snow.addPath(new Path2D(d));snowy=true}
+   }
+   bottom=Math.min(bottom,h);if(!(bottom>top))bottom=top+1;
+   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(path)}
+   else{
+    const L=paint.layer(group.depth),ramp=c.createLinearGradient(0,top,0,bottom);
+    ramp.addColorStop(0,'rgb('+L.top.join(',')+')');ramp.addColorStop(1,'rgb('+L.bottom.join(',')+')');
+    // Rim light: the layer drawn in the light colour, then its body one rim lower,
+    // leaving a lit edge along its skyline, brightest toward the sun.
+    const rim=L.rim>0?c.createLinearGradient(0,0,w,0):null;
+    if(rim){const sx=w/2+(((paint.sun.az-view.az)%360+540)%360-180)*scale;for(const t of [0,.25,.5,.75,1]){const px=t*w,g=Math.exp(-((((px-sx)/scale)/14)**2));rim.addColorStop(t,'rgba('+paint.light.map(Math.round).join(',')+','+(L.rim*(.25+.75*g)).toFixed(3)+')')}
+     c.fillStyle=rim;c.fill(path)}
+    c.save();if(rim)c.translate(0,Math.max(1,scale*.012));c.fillStyle=ramp;c.fill(path);
+    if(snowy){const g=c.createLinearGradient(0,top,0,bottom);g.addColorStop(0,'rgba('+L.snow.join(',')+',.92)');g.addColorStop(1,'rgba('+L.snow.map(v=>Math.round(v*.82)).join(',')+',.92)');c.fillStyle=g;c.fill(snow)}
+    c.restore();
+   }
+   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(path)}
   }
   for(const [fill,faces] of group.faces){
    c.fillStyle=fill;c.beginPath();
