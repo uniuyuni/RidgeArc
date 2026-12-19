@@ -30,18 +30,21 @@ function sliceSlope(parts,lo,hi){
 // right faces left, so it is sunlit when the sun is to the left. A face hangs from its
 // stretch of skyline down to the ridge traced from its summit and a foot up to its col. Written to the facet map (R about 128).
 function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
- fm.save();fm.clip(all);fm.fillStyle='rgb(128,128,128)';fm.fillRect(0,0,w,h);
+ fm.save();fm.clip(all);fm.fillStyle='rgb(128,128,128)';fm.fillRect(-w,0,3*w,h);
  if(side>.01){
-  // Top envelope of the layer: the highest face point in each pixel column.
+  // Top envelope of the layer: the highest face point in each pixel column. The faces
+  // reach past both screen edges (see the margin in vectorTerrainTexture), so summits
+  // and cols are found the same way wherever the view is turned.
   let x0=Infinity,x1=-Infinity;for(const f of pieces)for(const q of f.pts){x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0])}
-  x0=Math.max(0,Math.floor(x0));x1=Math.min(Math.ceil(w),Math.ceil(x1));
-  const top=new Float64Array(Math.max(0,x1-x0+1)).fill(Infinity);
+  x0=Math.floor(x0);x1=Math.ceil(x1);if(!(x1>x0)){fm.restore();return}
+  const top=new Float64Array(x1-x0+1).fill(Infinity);
   for(const f of pieces)for(let k=0;k<f.pts.length;k++){
    const a=f.pts[k],b=f.pts[(k+1)%f.pts.length],lo=Math.max(x0,Math.ceil(Math.min(a[0],b[0]))),hi=Math.min(x1,Math.floor(Math.max(a[0],b[0])));
    for(let x=lo;x<=hi;x++){const t=b[0]===a[0]?0:(x-a[0])/(b[0]-a[0]),y=a[1]+(b[1]-a[1])*t;if(y<top[x-x0])top[x-x0]=y}
   }
-  // Summits and cols that stand out by at least 4 px; others are bumps on one face.
-  const P=4,turns=[];let dir=1,cand=-1;
+  // Summits and cols that stand out by at least 0.05° (whatever the zoom); smaller
+  // rises are bumps on one face.
+  const P=Math.max(2,.05*scale),turns=[];let dir=1,cand=-1;
   for(let i=0;i<top.length;i++){
    const y=top[i];if(!Number.isFinite(y)){if(turns.length&&turns.at(-1).i!==i-1&&cand>=0)turns.push({i:cand});turns.push({i,gap:true});cand=-1;dir=1;continue}
    if(cand<0){cand=i;turns.push({i,start:true});continue}
@@ -50,36 +53,38 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
   }
   if(cand>=0)turns.push({i:cand},{i:top.length-1,end:true});
   // Which way the terrain faces, drawn from the pieces: white facing left, black right.
-  const sc=scratch(w,h),g=sc.getContext('2d');g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,w,h);
+  const W=x1-x0+1,H=Math.ceil(h),sc=scratch(W,H),g=sc.getContext('2d');g.setTransform(1,0,0,1,-x0,0);g.clearRect(x0,0,W,H);
   for(const f of pieces){g.fillStyle=f.left?'#fff':'#000';g.beginPath();for(const q of f.pts)g.lineTo(q[0],q[1]);g.closePath();g.fill()}
-  const W=Math.ceil(w),H=Math.ceil(h),px=g.getImageData(0,0,W,H).data,at=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return -1;const i=(y*W+x)*4;return px[i+3]<128?-1:px[i]>127?1:0};
+  const px=g.getImageData(0,0,W,H).data,at=(x,y)=>{x-=x0;if(x<0||y<0||x>=W||y>=H)return -1;const i=(y*W+x)*4;return px[i+3]<128?-1:px[i]>127?1:0};
   // A ridge running down from a summit: left of it the ground faces left, right of it
-  // right. Follow it one pixel row at a time, staying within 2 px of the row above, to
-  // the depth of the faces on either side. Smoothed, it bounds
-  // the two faces that meet at the summit.
+  // right. Follow it one pixel row at a time, staying within 3 px of the last point and
+  // bridging up to 6 rows where it is not seen, to the depth of the faces on either
+  // side; past its end it carries on in its last direction. Smoothed, it bounds the two
+  // faces that meet at the summit.
   const ridges=new Map();
   function ridgeFrom(si){
    if(ridges.has(si))return ridges.get(si);
    const ys=top[si];let ci=turns.findIndex(t=>t.i===si),depth=0;
    for(const n of [turns[ci-1],turns[ci+1]])if(n&&!n.gap&&Number.isFinite(top[n.i]))depth=Math.max(depth,top[n.i]+2*(top[n.i]-ys));
-   const pts=[[x0+si,ys]];let x=x0+si;
+   const pts=[[x0+si,ys]];let x=x0+si,miss=0;
    for(let y=Math.ceil(ys)+1;y<depth&&y<H;y++){
     let best=null;
-    for(let d=0;d<=3&&best===null;d++)for(const xx of d?[x-d,x+d]:[x])if(at(xx-1,y)===1&&at(xx,y)===0){best=xx;break}
-    if(best===null)break;x=best;pts.push([x,y]);
+    for(let d=0;d<=3+miss&&best===null;d++)for(const xx of d?[x-d,x+d]:[x])if(at(xx-1,y)===1&&at(xx,y)===0){best=xx;break}
+    if(best===null){if(++miss>6)break;continue}
+    miss=0;x=best;pts.push([x,y]);
    }
-   // Where the ridge fades out, carry on in its last direction to the depth of the faces.
-   if(pts.length>1&&pts.at(-1)[1]<depth){const k=Math.max(0,pts.length-8),[ax,ay]=pts[k],[bx,by]=pts.at(-1),slope=by>ay?(bx-ax)/(by-ay):0;for(let y=by+1;y<depth&&y<H;y++)pts.push([bx+slope*(y-by),y])}
-   const out=pts.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-4);j<=Math.min(pts.length-1,k+4);j++){sx+=pts[j][0];n++}return [sx/n,p[1]]});
+   if(pts.length>1&&pts.at(-1)[1]<depth){const k=Math.max(0,pts.length-12),[ax,ay]=pts[k],[bx,by]=pts.at(-1),slope=by>ay?(bx-ax)/(by-ay):0;for(let y=by+1;y<depth&&y<H;y++)pts.push([bx+slope*(y-by),y])}
+   const out=pts.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-6);j<=Math.min(pts.length-1,k+6);j++){sx+=pts[j][0];n++}return [sx/n,p[1]]});
    ridges.set(si,out);return out;
   }
   for(let k=0;k+1<turns.length;k++){
    const a=turns[k],b=turns[k+1];if(a.gap||b.i<=a.i)continue;
    const rising=top[b.i]<top[a.i],xm=x0+(a.i+b.i)/2,az=view.az+(xm-w/2)/scale,sinRel=Math.sin((paint.sun.az-az)*Math.PI/180);
-   const lit=rising?sinRel<0:sinRel>0,v=Math.round(128+(lit?1:-1)*127*side*Math.min(1,.35+.65*Math.abs(sinRel)));
-   // The face: the skyline from col to summit on top, the divide straight down from the
-   // summit to twice the rise below the col, and a foot slanting up to half the rise
-   // below the col. Big mountains get big faces; long ranges no flat-bottomed blocks.
+   // How much the face turns to the sun, continuous in the sun's direction: it fades
+   // through even light as the sun passes, rather than flipping at once.
+   const toward=rising?-sinRel:sinRel,v=Math.round(128+127*side*Math.max(-1,Math.min(1,toward)));
+   // The face: the skyline from col to summit on top, the ridge traced down from the
+   // summit, and a foot slanting up to half the rise below the col.
    const summit=top[a.i]<top[b.i]?a.i:b.i,col=summit===a.i?b.i:a.i,rise=top[col]-top[summit];
    const path=ridgeFrom(summit),foot=[x0+col,top[col]+.5*rise];
    fm.fillStyle=`rgb(${v},${v},${v})`;fm.beginPath();for(let i=a.i;i<=b.i;i++)fm.lineTo(x0+i,top[i]-1);
@@ -132,7 +137,7 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,rw,rh,paint){
   if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
   else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
   const strength=facet[i+3]?Math.abs(facet[i]-128)/127:0;
-  if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.2:.26);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.12:.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
   o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
  }
  b.putImageData(out,0,0);
@@ -245,7 +250,9 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const c=canvas.getContext('2d'),scale=w/view.fov,eye=profile.ground+profile.height;
  c.setTransform(rw/w,0,0,rh/h,0,0);
  const x=a=>w/2+(a-view.az)*scale,y=s=>h/2+(panoramaY(view.pitch)-panoramaY(angle(s)))*scale;
- const start=Math.floor((view.az-view.fov/2)/step),end=Math.ceil((view.az+view.fov/2)/step),N=profile.surfaces.length;
+ // Painted: faces are built half a view past each edge, so a layer's summits and cols
+ // do not depend on where the view's edges fall.
+ const margin=paint?view.fov/2:0,start=Math.floor((view.az-view.fov/2-margin)/step),end=Math.ceil((view.az+view.fov/2+margin)/step),N=profile.surfaces.length;
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.
