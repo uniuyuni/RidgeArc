@@ -109,7 +109,7 @@ function rowAverage(px,rw,rh,radius){
  }
  return out;
 }
-function shadeLand(c,map,snowMap,coverMap,facetMap,rw,rh,paint){
+function shadeLand(c,map,snowMap,coverMap,facetMap,waterMask,belowSky,rw,rh,paint){
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
@@ -117,13 +117,10 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,rw,rh,paint){
  const fine=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);
  b.filter='blur(1px)';b.drawImage(snowMap,0,0);b.filter='none';
  const snow=b.getImageData(0,0,rw,rh).data,raw=map.getContext('2d').getImageData(0,0,rw,rh).data,cover=coverMap.getContext('2d').getImageData(0,0,rw,rh).data
- // Elevation range by depth: 32 bins of the depth channel, widened over neighbouring bins
- // and interpolated between bin centres, so it changes smoothly with depth (no speckle).
- const lo0=new Float64Array(32).fill(255),hi0=new Float64Array(32).fill(0);
- for(let i=0;i<raw.length;i+=4)if(raw[i+3]>200){const q=raw[i+2]>>3;lo0[q]=Math.min(lo0[q],raw[i+1]);hi0[q]=Math.max(hi0[q],raw[i+1])}
- const lo=new Float64Array(32),hi=new Float64Array(32);
- for(let q=0;q<32;q++){let a=255,z=0;for(let j=Math.max(0,q-2);j<=Math.min(31,q+2);j++){a=Math.min(a,lo0[j]);z=Math.max(z,hi0[j])}lo[q]=a;hi[q]=Math.max(z,a+4)}
- const range=(D,arr)=>{const x=Math.max(0,Math.min(30.999,D/8-.5)),q=Math.floor(x),f=x-q;return arr[q]+(arr[q+1]-arr[q])*f};
+ // The light-to-dark ramp runs simply from the top of the land to the bottom of the view,
+ // the same everywhere, whatever the shading (the owner's direction, 2026-12-19).
+ let yTop=rh;for(let i=0;i<cover.length;i+=4)if(cover[i+3]){yTop=Math.floor((i>>2)/rw);break}
+ const span=Math.max(1,rh-yTop);
  // Depth and elevation step from strip to strip (vertical streaks): average them along
  // each row only, within one surface, so the ridge lines between layers stay sharp.
  const across=rowAverage(raw,rw,rh,Math.max(4,Math.round(rw/160)));
@@ -133,12 +130,23 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,rw,rh,paint){
   const a=cover[i+3];if(!a||!(raw[i+3]||fine[i+3]))continue;
   // Colour from the lightly blurred map (no banding between slices); strength, snow and
   // coverage unblurred.
-  const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],G=ok?across[j]:src[i+1],L0=range(D,lo),H0=range(D,hi),T=lut[D],k=Math.max(0,Math.min(1,(G-L0)/Math.max(4,H0-L0)));let r,g,bl;
+  const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],T=lut[D],k=Math.max(0,Math.min(1,1-(((i>>2)/rw|0)-yTop)/span));let r,g,bl;
   if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
   else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
   const strength=facet[i+3]?Math.abs(facet[i]-128)/127:0;
   if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.12:.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
   o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
+ }
+ // Gaps with no face (an interval seen on one ray only, a notch in a skyline) would show
+ // the dark background as black wedges: below the measured skyline or the first land in a
+ // column, a pixel with no land and no water takes the colour on its left (or above).
+ const water=waterMask?waterMask.getContext('2d').getImageData(0,0,rw,rh).data:null,sky=belowSky.getContext('2d').getImageData(0,0,rw,rh).data,seen=new Uint8Array(rw);
+ for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+  const i=(y*rw+x)*4;
+  if(o[i+3]>=250){seen[x]=1;continue}
+  if(!(seen[x]||sky[i+3]>128)||(water&&water[i+3]>0))continue;
+  const from=x>0&&o[i-1]>=0&&o[i+3-4]>=250?i-4:y>0&&o[i-rw*4+3]>=250?i-rw*4:-1;
+  if(from<0)continue;o[i]=o[from];o[i+1]=o[from+1];o[i+2]=o[from+2];o[i+3]=255;
  }
  b.putImageData(out,0,0);
  c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(blurred,0,0);c.restore();
@@ -260,7 +268,10 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  // Painted: the neutral fill sits 1.5 px below the skyline so its antialiased edge never
  // shows as a dark outline above the painted layers.
  const drop=paint?1.5:0;
- function flush(){if(run.length>=2){c.beginPath();c.moveTo(run[0][0],h);for(const p of run)c.lineTo(p[0],p[1]+drop);c.lineTo(run.at(-1)[0],h);c.closePath();c.fill()}run=[]}
+ // Painted: the same area (below the measured skyline) is also kept as a mask, so gaps
+ // in it with no face can be filled with the colour beside them (shadeLand).
+ const below=paint?document.createElement('canvas'):null,bm=below?.getContext('2d');if(bm){below.width=rw;below.height=rh;bm.setTransform(rw/w,0,0,rh/h,0,0);bm.fillStyle='#fff'}
+ function flush(){if(run.length>=2){const p=new Path2D();p.moveTo(run[0][0],h);for(const q of run)p.lineTo(q[0],q[1]+drop);p.lineTo(run.at(-1)[0],h);p.closePath();c.fill(p);bm?.fill(p)}run=[]}
  for(let i=start;i<=end;i++){const a=profile.total[idx(i)];if(a==null){flush();continue}run.push([x(i*step),h/2+(panoramaY(view.pitch)-panoramaY(a))*scale])}flush();
  // Build only visible angular strips. All polygons at a given depth/material
  // are batched; far surfaces are painted before near surfaces. No cross-depth
@@ -287,7 +298,11 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
     // Pieces are split where the terrain turns from facing left (lateral slope rising to
     // the right, f > 0) to facing right: the ridges and valleys that the facets follow.
     const snowG=q=>Number.isFinite(q?.elev)&&Number.isFinite(paint.snowLine)?q.elev-paint.snowLine:-1000;
-    if(pts.length===4&&L?.parts&&Rt?.parts){
+    // A quad whose top edge rises more than 4 px per px across one strip is a spike: an
+    // interval on one ray paired with a much lower one on the next (the dark wedges).
+    // Painted, it is left out and the gap takes the colour beside it (shadeLand).
+    if(pts.length===4&&Math.abs(pts[1][1]-pts[0][1])>4*Math.max(1,Math.abs(pts[1][0]-pts[0][0]))){}
+    else if(pts.length===4&&L?.parts&&Rt?.parts){
      const n=Math.max(1,Math.min(32,Math.round(Math.max(pts[3][1]-pts[0][1],pts[2][1]-pts[1][1])/3)));
      const lerp=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
      // Values at height fraction t on a ray edge, averaged over ±3 slices.
@@ -301,8 +316,12 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
         if(piece.length>=3)group.painted.push(piece_(piece,left,snow));
       ua=la;ub=lb;
      }
+    }else if(!L||!Rt){
+     // An interval seen on one ray only closes as a triangle; on its own it shows as a
+     // spike (the dark wedges). Painted, it is left out and the gap takes the colour
+     // beside it (shadeLand).
     }else{
-     // Triangles closing an unmatched interval: each vertex takes its values from the
+     // Other faces without slope parts: each vertex takes its values from the
      // interval on its side at its own height, then the same clipping applies.
      const vert=([px,py])=>{const iv=(px<=(x0+x1)/2?L:Rt)??L??Rt;if(!iv?.parts){const sl=poly.slope;return {p:[px,py],f:sl?.gx??0,g:snowG(sl),e:sl?.elev??NaN,dd:poly.distance}}
       const top=y(iv.hi),bot=y(iv.lo),t=bot>top?Math.max(0,Math.min(1,(py-top)/(bot-top))):0,c=iv.hi-(iv.hi-iv.lo)*t,pad=(iv.hi-iv.lo)/4,q=sliceSlope(iv.parts,c-pad,c+pad);return {p:[px,py],f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
@@ -356,7 +375,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   }
  }
  if(paint){
-  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,rw,rh,paint);
+  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,mask,below,rw,rh,paint);
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }
