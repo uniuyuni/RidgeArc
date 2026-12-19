@@ -73,7 +73,9 @@ export function mountSubjectLight(root,{onPick,onTarget,onTime,onTimeline=()=>{}
  $('current').onclick=()=>{const p=getObserver();select(p.lat,p.lon)};
  $('preset').onclick=()=>select(36.5725646,137.6175013);
  $('retry').onclick=()=>request(true);
- return {select,retry(){request(true)},acquisition(){return {pending,failed,message:$('status').textContent}},invalidate(){failed=false;requestId++;worker?.terminate();worker=null;target=null;pending=false;clear();status('被写体位置更新中…')},track(date){return {target,analysis:resultDate===date?analysis:null,pending:pending||!!target&&resultDate!==date&&!$('status').textContent.startsWith('日照計算失敗'),error:$('status').textContent.startsWith('日照計算失敗')}} ,sync(date,m){
+ return {select,retry(){request(true)},acquisition(){return {pending,failed,message:$('status').textContent}},invalidate(){failed=false;requestId++;
+  // Cancel rather than terminate: the worker keeps its decoded tiles and stored rays.
+  try{worker?.postMessage({id:requestId,cancel:true})}catch{worker?.terminate();worker=null}target=null;pending=false;clear();status('被写体位置更新中…')},track(date){return {target,analysis:resultDate===date?analysis:null,pending:pending||!!target&&resultDate!==date&&!$('status').textContent.startsWith('日照計算失敗'),error:$('status').textContent.startsWith('日照計算失敗')}} ,sync(date,m){
   const changed=date!==desiredDate;desiredDate=date;minute=m;
   if(changed&&target&&!pending)request();
   else if(changed&&pending){$('result').hidden=true;onTimeline()}

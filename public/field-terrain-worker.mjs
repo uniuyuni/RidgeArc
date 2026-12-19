@@ -1,6 +1,7 @@
 import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers} from './profile-flat.mjs';
-import {refineRidges,mergeRaySamples} from './adaptive-terrain.mjs';
+import {refineRidges,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
+import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
@@ -128,6 +129,23 @@ async function refineTerrain(data,eyeHeight,isCurrent){
 }
 
 let retainedBase=null,retained=null,lightRetained=null;
+// Stored rays (design 4.1). The model fingerprint covers what the result depends on;
+// tile decoding itself is covered by the map-tile cache's own lifetime.
+const RAY_MODEL=rayModel([bands,sourcePlan,step,N,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+let store=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
+// Tests inject a memory backend.
+export function setRayStore(s){store=s;retainedBase=retained=lightRetained=null}
+export {RAY_MODEL};
+async function storedBase(key,lat,lon,rayCount,needWater){
+ const r=await store.get(baseKey(lat,lon,rayCount));
+ return r&&(!needWater||r.water)?unpackBase(r,key):null;
+}
+function withRefined(base,r,eyeHeight){
+ return {...base,complete:Array.from(r.complete,v=>v===1),failedTiles:r.failedTiles,firstTileError:r.firstTileError,refined:unpackRefined(r.refined),refinement:r.refinement,eyeHeight};
+}
+function refinedRecord(data,profile=null){
+ return {complete:Uint8Array.from(data.complete,v=>v?1:0),failedTiles:data.failedTiles,firstTileError:data.firstTileError,refined:packRefined(data.refined),refinement:data.refinement,profile};
+}
 async function makeLightProfile(data,id){
  const total=[];
  for(let i=0;i<data.heights.length;i++){
@@ -142,10 +160,14 @@ async function makeLightProfile(data,id){
 async function handleLight({id,lat,lon,date,force},rayCount){
  const key=pointKey({lat,lon});
  if(force||lightRetained?.key!==key||lightRetained.total.length!==rayCount){
-  const base=await loadTerrain({lat,lon},()=>id===generation,rayCount,false);
-  if(!base||id!==generation)return;
-  const data=await refineTerrain(base,0,()=>id===generation);
-  if(!data||id!==generation)return;
+  const bk=baseKey(lat,lon,rayCount),hk=heightKey(bk,0);
+  let base=force?null:await storedBase(key,lat,lon,rayCount,false);
+  if(id!==generation)return;
+  if(!base){base=await loadTerrain({lat,lon},()=>id===generation,rayCount,false);if(!base||id!==generation)return;if(!base.failedTiles)store.put(bk,packBase(base))}
+  const stored=force?null:await store.get(hk);
+  if(id!==generation)return;
+  let data=stored?withRefined(base,stored,0):null;
+  if(!data){data=await refineTerrain(base,0,()=>id===generation);if(!data||id!==generation)return;if(!data.failedTiles)store.put(hk,refinedRecord(data),bk)}
   const p=await makeLightProfile(data,id);
   if(!p||id!==generation)return;
   lightRetained=p;
@@ -169,7 +191,11 @@ async function project(data,height,id){
  const packed=packSurfaces(surfaces);
  addTime('stage','project',now()-projectStart);
  const t=timing&&{...timing.stage,sources:timing.sources,totalMs:now()-timing.start,tiles:Object.fromEntries(Object.entries(tileStats).map(([k,v])=>[k,+(v-(timing.tiles[k]??0)).toFixed(1)])),sentAt:performance.timeOrigin+now()};
- postMessage({type:'profile',id,timing:t,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,packed,total:surfaces.map(s=>s.angle),height},packedBuffers(packed));
+ const message={ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,packed,total:surfaces.map(s=>s.angle),height};
+ // Copy for the store before the buffers are transferred.
+ const kept={...message,packed:structuredClone(packed)};
+ postMessage({type:'profile',id,timing:t,...message},packedBuffers(packed));
+ return kept;
 }
 // rayCount is injectable for small offline regression fixtures only.
 export async function handleTerrainRequest(e,rayCount=N){
@@ -178,11 +204,27 @@ export async function handleTerrainRequest(e,rayCount=N){
  if(mode!=='light')resetTiming();
  try{
   if(mode==='light'){await handleLight(e.data,rayCount);return;}
-  const key=pointKey({lat,lon});
-  if(force||retainedBase?.key!==key||retainedBase.heights.length!==rayCount){const data=await loadTerrain({lat,lon},()=>id===generation,rayCount,true);if(!data||id!==generation)return;retainedBase=data;retained=null;}
+  const key=pointKey({lat,lon}),bk=baseKey(lat,lon,rayCount),hk=heightKey(bk,height);
+  const memoryHit=!force&&retainedBase?.key===key&&retainedBase.heights.length===rayCount;
+  // A stored finished profile is sent first; the rays behind it load afterwards.
+  if(!force&&!(memoryHit&&retained?.eyeHeight===height)){
+   const storeStart=now(),stored=await store.get(hk);addTime('stage','store',now()-storeStart);
+   if(id!==generation)return;
+   if(stored?.profile){
+    const p=stored.profile;
+    postMessage({...p,type:'profile',id,stored:true,timing:{...timing.stage,totalMs:now()-timing.start,sentAt:performance.timeOrigin+now()}},packedBuffers(p.packed));
+    const base=memoryHit?retainedBase:await storedBase(key,lat,lon,rayCount,true);
+    if(base&&id===generation){retainedBase=base;retained=withRefined(base,stored,height)}
+    return;
+   }
+   if(!memoryHit){retainedBase=await storedBase(key,lat,lon,rayCount,true);retained=null;if(id!==generation)return}
+   if(retainedBase&&stored&&retained?.eyeHeight!==height)retained=withRefined(retainedBase,stored,height);
+  }
+  if(force||!(retainedBase?.key===key&&retainedBase.heights.length===rayCount)){const data=await loadTerrain({lat,lon},()=>id===generation,rayCount,true);if(!data||id!==generation)return;retainedBase=data;retained=null;if(!data.failedTiles)store.put(bk,packBase(data))}
   if(!retained||retained.eyeHeight!==height){const refineStart=now();const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;addTime('stage','refine',now()-refineStart);}
   if(id===generation)postMessage({type:'progress',id,message:'稜線を計算中'});
- await project(retained,height,id);
+ const profile=await project(retained,height,id);
+ if(profile&&!profile.failedTiles)await store.put(hk,refinedRecord(retained,profile),bk);
  }catch(e){if(id===generation)postMessage({type:'error',id,message:String(e.message||e)});}
 }
 if(typeof self!=='undefined')self.onmessage=e=>handleTerrainRequest(e);

@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {handleTerrainRequest,setRayStore,RAY_MODEL} from '../public/field-terrain-worker.mjs';
+import {createRayStore,memoryBackend,rayModel} from '../public/ray-store.mjs';
+
+function fakeTerrain(t){
+ const original=Object.fromEntries(['fetch','createImageBitmap','OffscreenCanvas','postMessage'].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]));
+ t.after(()=>{for(const [k,d] of Object.entries(original)){if(d)Object.defineProperty(globalThis,k,d);else delete globalThis[k]}setRayStore(createRayStore(null))});
+ const env={messages:[],requests:0};
+ // Relief that varies across the tile so ridges, refinement and segments are non-trivial.
+ const pixels=new Uint8ClampedArray(256*256*4);
+ for(let i=0;i<pixels.length;i+=4){const x=(i/4)%256,y=Math.floor(i/1024);pixels[i+1]=(x*7+y*3)%200;pixels[i+2]=(x*y)%256;pixels[i+3]=255}
+ globalThis.fetch=async()=>{env.requests++;return {ok:true,status:200,blob:async()=>({})}};
+ globalThis.createImageBitmap=async()=>({width:256,height:256,close(){}});
+ globalThis.OffscreenCanvas=class{getContext(){return {drawImage(){},getImageData(){return {data:pixels}}}}};
+ globalThis.postMessage=m=>env.messages.push(m);
+ return env;
+}
+const strip=({id,timing,stored,...m})=>m;
+let nextId=100;
+const request=(env,lat,lon,height)=>handleTerrainRequest({data:{id:++nextId,lat,lon,height}},8).then(()=>env.messages.filter(m=>m.type==='profile').at(-1));
+
+test('stored rays give the same profile as computing, at the same and another eye height',async t=>{
+ const env=fakeTerrain(t);
+ setRayStore(createRayStore(null));
+ const plain16=strip(await request(env,36.7,137.18,1.6)),plain3=strip(await request(env,36.7,137.18,3));
+ const backend=memoryBackend();
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ assert.deepEqual(strip(await request(env,36.7,137.18,1.6)),plain16);
+ assert.equal(backend.stores.rays.size,2);
+ // A fresh worker (no rays in memory) answers from the store without any tile request.
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ const before=env.requests,hit=await request(env,36.7,137.18,1.6);
+ assert.equal(hit.stored,true);assert.equal(env.requests,before);assert.deepEqual(strip(hit),plain16);
+ // Another eye height reuses the stored heights and only refines again.
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ const other=await request(env,36.7,137.18,3);
+ assert.equal(other.stored,undefined);assert.deepEqual(strip(other),plain3);
+});
+
+test('a broken store falls back to computing; a changed model discards old records',async t=>{
+ const env=fakeTerrain(t);
+ setRayStore(createRayStore(null));
+ const plain=strip(await request(env,36.7,137.18,1.6));
+ const fail=async()=>{throw Error('quota')};
+ setRayStore(createRayStore({get:fail,put:fail,delete:fail,all:fail},{model:RAY_MODEL}));
+ assert.deepEqual(strip(await request(env,36.7,137.18,1.6)),plain);
+ const backend=memoryBackend();
+ await createRayStore(backend,{model:'old'}).put('x',{a:new Float64Array(4)});
+ const current=createRayStore(backend,{model:RAY_MODEL});
+ assert.equal(await current.get('x'),null);assert.equal(backend.stores.rays.size,0);
+ assert.notEqual(rayModel([1]),rayModel([2]));assert.notEqual(rayModel([()=>1]),rayModel([()=>2]));
+});
+
+test('the store keeps its size limit, oldest first, with a base record taking its heights along',async()=>{
+ let clock=0;const backend=memoryBackend(),mb=new Float64Array(131072);
+ const s=createRayStore(backend,{model:'m',limit:3.5*1048576,now:()=>++clock});
+ await s.put('b1',{h:mb});await s.put('b1/h/1.6',{h:mb},'b1');await s.put('b2',{h:mb});
+ await s.get('b1');await s.get('b1/h/1.6');
+ await s.put('b3',{h:mb});
+ assert.deepEqual([...backend.stores.rays.keys()].sort(),['b1','b1/h/1.6','b3']);
+ await s.put('b4',{h:mb});await s.put('b5',{h:mb});
+ assert.ok(!backend.stores.rays.has('b1')&&!backend.stores.rays.has('b1/h/1.6'));
+ const old=createRayStore(backend,{model:'m',ttl:10,now:()=>clock+100});
+ assert.equal(await old.get('b5'),null);
+});

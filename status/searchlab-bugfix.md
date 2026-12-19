@@ -77,3 +77,4 @@
 
 - 設計メモ: docs/painterly-silhouette-design-2026-12-19.md（第 2 版、レビュー 2 件を反映。うにさんの承認待ち。未決: 3D を残すか、保存の上限 300 MB、筆致、計測道具をリポジトリに入れるか）。
 - 段階 1（平らな受け渡し）: profile-flat.mjs（packSurfaces / unpackSurfaces、Proxy で profile.surfaces[i] を必要なときだけ組み立てる）。本体への受け渡し 0.08〜0.33 s → 約 1 ms。稜線・3D・探索の画面は 0 px 差（高尾山 vector の差は背景地図のタイル読み込み中の違いのみ）、イベント一覧は同じ。テスト 211。
+- 段階 2（保存、ray-store.mjs、IndexedDB ridgearc-rays-v1、上限 300 MB・30 日・計算方式の指紋）: 開き直し 高尾山 6.1→0.56 s、雨晴 9.8→0.51 s。視点の高さ変更 0.77 s。被写体の日照も同じ保存を使い、被写体を動かすと Worker を止めずに cancel。画面 0 px 差・イベント同じ。テスト 214。次は段階 3（初めての地点の粗い表示と並列化）。
