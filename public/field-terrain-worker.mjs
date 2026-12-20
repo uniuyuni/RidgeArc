@@ -6,6 +6,7 @@ import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpa
 import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
+import {shadowMargins} from './terrain-shadow.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
 let generation=0;
@@ -313,7 +314,16 @@ async function project(data,height,id,stage='final'){
  return kept;
 }
 // rayCount is injectable for small offline regression fixtures only.
+// Cast-shadow request from the painted landscape: answered from the rays already in
+// memory, without touching the terrain request in progress (its own id space).
+function handleShadow(d){
+ const base=retainedBase;
+ if(!base||base.key!==pointKey(d)){postMessage({type:'shadow',sid:d.sid,missing:true});return}
+ const margins=shadowMargins(base,d.sunAz,d.sunAlt,d.i0,d.count);
+ postMessage({type:'shadow',sid:d.sid,i0:d.i0,count:d.count,rays:base.heights.length,distances:base.distances.slice(),margins,sunAz:d.sunAz,sunAlt:d.sunAlt},[margins.buffer]);
+}
 export async function handleTerrainRequest(e,rayCount=N){
+ if(e.data.mode==='shadow'){handleShadow(e.data);return}
  const {id,lat,lon,height,mode,force,cancel}=e.data;
  generation=id;if(cancel){cancelParts(id);return}
  if(mode!=='light')resetTiming();

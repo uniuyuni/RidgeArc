@@ -29,7 +29,9 @@ function sliceSlope(parts,lo,hi){
 // stretch of skyline between a summit and a col is one face. A stretch rising to the
 // right faces left, so it is sunlit when the sun is to the left. A face hangs from its
 // stretch of skyline down to the ridge traced from its summit and a foot up to its col. Written to the facet map (R about 128).
-function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
+// um: where a dividing line was only carried on, not traced, a widening cone is painted
+// white; there the faces are blended softly (shadeLand) instead of a hard straight edge.
+function drawFacets(fm,um,all,pieces,paint,side,view,w,h,scale){
  fm.save();fm.clip(all);fm.fillStyle='rgb(128,128,128)';fm.fillRect(-w,0,3*w,h);
  if(side>.01){
   // Top envelope of the layer: the highest face point in each pixel column. The faces
@@ -58,7 +60,13 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
   // Which way the terrain faces, drawn from the pieces: white facing left, black right.
   const W=x1-x0+1,H=Math.ceil(h),sc=scratch(W,H),g=sc.getContext('2d');g.setTransform(1,0,0,1,-x0,0);g.clearRect(x0,0,W,H);
   for(const f of pieces){g.fillStyle=f.left?'#fff':'#000';g.beginPath();for(const q of f.pts)g.lineTo(q[0],q[1]);g.closePath();g.fill()}
-  const px=g.getImageData(0,0,W,H).data,at=(x,y)=>{x=Math.round(x)-x0;if(x<0||y<0||x>=W||y>=H)return -1;const i=(y*W+x)*4;return px[i+3]<128?-1:px[i]>127?1:0};
+  const px=g.getImageData(0,0,W,H).data;
+  // Facing, summed over a few px on each side of a point (left-facing +1, right -1), per
+  // row from prefix sums: a ridge is where the left side faces left and the right side
+  // faces right, even through small patches that face the other way.
+  const WW=Math.max(3,Math.round(.06*scale)),rowSum=new Map();
+  const sums=y=>{let a=rowSum.get(y);if(!a){a=new Int32Array(W+1);for(let x=0;x<W;x++){const i=(y*W+x)*4;a[x+1]=a[x]+(px[i+3]<128?0:px[i]>127?1:-1)}rowSum.set(y,a)}return a};
+  const facingAt=(x,y,from,to)=>{const a=sums(y),lo=Math.max(0,Math.min(W,Math.round(x)-x0+from)),hi=Math.max(0,Math.min(W,Math.round(x)-x0+to));return hi>lo?(a[hi]-a[lo])/(hi-lo):0};
   // The faces are divided only by lines running down from each summit (a ridge: ground
   // facing left on its left, right on its right) and each col (a valley: the reverse),
   // traced one pixel row at a time within a few px of the last point, bridging short
@@ -69,18 +77,31 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
    const want=turn.summit?[1,0]:[0,1],ys=Math.ceil(top[turn.i]),pts=[];let x=x0+turn.i,miss=0;
    for(let y=ys;y<H;y++){
     let best=null;
-    for(let d=0;d<=3+miss&&best===null;d++)for(const xx of d?[x-d,x+d]:[x])if(at(xx-1,y)===want[0]&&at(xx,y)===want[1]){best=xx;break}
-    if(best===null){if(++miss>6)break;continue}
+    for(let d=0;d<=5+miss&&best===null;d++)for(const xx of d?[x-d,x+d]:[x]){const l=facingAt(xx,y,-WW,0),rr=facingAt(xx,y,0,WW);if((want[0]?l>.2:l<-.2)&&(want[1]?rr>.2:rr<-.2)){best=xx;break}}
+    if(best===null){if(++miss>14)break;continue}
     miss=0;x=best;pts.push([x,y]);
    }
    if(!pts.length)pts.push([x0+turn.i,ys]);
+   const traced=pts.at(-1)[1],tx=pts.at(-1)[0];
+   // Every summit and col gets a line at least as deep as its stretch rises: where the
+   // ridge or valley fades early it carries on in its last direction (gently) that far.
+   const need=Math.min(H-1,ys+Math.max(...[turn.prev,turn.next].filter(v=>v!=null).map(j=>1.5*Math.abs(top[j]-top[turn.i])),0));
+   if(pts.at(-1)[1]<need){const k=Math.max(0,pts.length-12),[ax,ay]=pts[k],[bx,by]=pts.at(-1),slope=by>ay?Math.max(-.6,Math.min(.6,(bx-ax)/(by-ay))):0;for(let y=by+1;y<=need;y++)pts.push([bx+slope*(y-by),y])}
    const avg=list=>list.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-R);j<=Math.min(list.length-1,k+R);j++){sx+=list[j][0];n++}return [sx/n,p[1]]});
    const xs=new Float64Array(H).fill(NaN),sm=avg(avg(pts));sm[0]=[x0+turn.i,ys];
    for(const [xx,yy] of sm)xs[yy]=xx;
-   return {ys,xs,end:pts.at(-1)[1]};
+   if(pts.at(-1)[1]>traced+1){
+    const yr=pts.at(-1)[1],spread=.7*(yr-traced);
+    um.beginPath();um.moveTo(tx,traced);um.lineTo(tx+spread,yr);um.lineTo(tx+spread,H);um.lineTo(tx-spread,H);um.lineTo(tx-spread,yr);um.closePath();um.fill();
+   }
+   return {ys,xs,end:traced,reach:pts.at(-1)[1]};
   }
   for(const r of runs){
-   const lines=[{ys:-1,end:H,xs:new Float64Array(H).fill(x0+r.from)},...r.turns.map(trace),{ys:-1,end:H,xs:new Float64Array(H).fill(x0+r.to)}];
+   r.turns.forEach((t,k)=>{t.prev=r.turns[k-1]?.i??r.from;t.next=r.turns[k+1]?.i??r.to});
+   // A run of skyline ends where the faces stop (a gap between them), not at a real
+   // edge of the land: its end lines are blended softly too.
+   const bw=Math.max(4,.08*scale);for(const e of [r.from,r.to])um.fillRect(x0+e-bw,Math.min(top[r.from],top[r.to])-2,2*bw,H);
+   const lines=[{ys:-1,end:H,reach:H,xs:new Float64Array(H).fill(x0+r.from)},...r.turns.map(trace),{ys:-1,end:H,reach:H,xs:new Float64Array(H).fill(x0+r.to)}];
    const at0=[r.from,...r.turns.map(t=>t.i),r.to];
    // Lines stay in order left to right, so faces never cross.
    for(let y=0;y<H;y++)for(let k=1;k<lines.length;k++){const a=lines[k-1].xs[y],b=lines[k].xs[y];if(Number.isFinite(a)&&Number.isFinite(b)&&b<a)lines[k].xs[y]=a}
@@ -93,9 +114,11 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
     // A face reaches only as far down as both its dividing lines were traced, and fades
     // to even light over its lowest quarter: where a ridge or valley cannot be followed
     // there is no straight edge invented for it.
-    const A=lines[k],B=lines[k+1],yEnd=Math.min(A.end,B.end),yTop=Math.min(top[ia],top[ib]);
+    // Past where a line was really traced (its carried-on part) the face fades out, so
+    // no hard straight edge is drawn there.
+    const A=lines[k],B=lines[k+1],yEnd=Math.min(A.reach,B.reach),yTraced=Math.min(A.end,B.end,yEnd),yTop=Math.min(top[ia],top[ib]);
     if(!(yEnd>yTop+2))continue;
-    const fade=fm.createLinearGradient(0,yTop,0,yEnd);fade.addColorStop(0,`rgb(${v},${v},${v})`);fade.addColorStop(.75,`rgb(${v},${v},${v})`);fade.addColorStop(1,'rgb(128,128,128)');
+    const fade=fm.createLinearGradient(0,yTop,0,yEnd);fade.addColorStop(0,`rgb(${v},${v},${v})`);fade.addColorStop(Math.max(0,Math.min(.75,(yTraced-yTop)/(yEnd-yTop)*.75)),`rgb(${v},${v},${v})`);fade.addColorStop(1,'rgb(128,128,128)');
     fm.fillStyle=fade;fm.beginPath();
     for(let i=ia;i<=ib;i++)fm.lineTo(x0+i,top[i]-1);
     for(let y=Math.max(0,Math.ceil(top[ib]));y<=yEnd;y++)if(Number.isFinite(B.xs[y]))fm.lineTo(B.xs[y],y);
@@ -108,34 +131,6 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
 }
 let scratchCanvas=null;
 function scratch(w,h){scratchCanvas??=document.createElement('canvas');const W=Math.ceil(w),H=Math.ceil(h);if(scratchCanvas.width!==W||scratchCanvas.height!==H){scratchCanvas.width=W;scratchCanvas.height=H}return scratchCanvas}
-// Cast shadows from the scene-light receiver grid (how much of the sun the terrain toward
-// it hides, per cell, whichever way the ground faces; design: painted 'shadows between mountains'). Per pixel: a distance-weighted
-// bilinear blend of the neighbouring cells whose receiver depth matches this pixel's
-// depth, then a smooth step, so the edge is a soft curve rather than the cell blocks.
-// Unknown cells count as no shadow. Returns null without a computed grid.
-function castShadows(grid,rw,rh,paint){
- if(!grid?.values||!grid.cols||!grid.rows)return null;
- const {cols,rows}=grid,cell=new Float32Array(cols*rows).fill(NaN);
- for(let k=0;k<cols*rows;k++){const v=grid.values[grid.index[k]];if(v&&v.hidden!=null)cell[k]=v.hidden}
- // A cell keeps its shadow only where most of its neighbours at a similar depth agree:
- // single cells (a gully, a bump) would read as scattered spots, not mountain shadows.
- const raw=cell.slice();
- for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){const k=y*cols+x;if(!Number.isFinite(raw[k]))continue;let s=0,n=0;
-  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=cols||yy>=rows)continue;const q=yy*cols+xx,v=raw[q];if(!Number.isFinite(v))continue;const a=grid.depth[k],b=grid.depth[q];if(!a||!b||Math.max(a,b)/Math.min(a,b)>1.85)continue;s+=v;n++}
-  cell[k]=n?s/n:raw[k]}
- const L=Math.log1p(60000/500),dist=D=>500*Math.expm1(D/255*L);
- return (j,x,y,D)=>{
-  const fx=x/rw*cols-.5,fy=y/rh*rows-.5,cx=Math.floor(fx),cy=Math.floor(fy),d=dist(D);let s=0,wsum=0;
-  for(const [ix,iy,w] of [[cx,cy,(1-(fx-cx))*(1-(fy-cy))],[cx+1,cy,(fx-cx)*(1-(fy-cy))],[cx,cy+1,(1-(fx-cx))*(fy-cy)],[cx+1,cy+1,(fx-cx)*(fy-cy)]]){
-   if(ix<0||iy<0||ix>=cols||iy>=rows)continue;const k=iy*cols+ix,v=cell[k],rd=grid.depth[k];
-   if(!Number.isFinite(v)||!rd)continue;
-   const ratio=Math.max(rd,d)/Math.min(rd,d),m=w*Math.max(0,Math.min(1,(1.85-ratio)/.6));
-   s+=v*m;wsum+=m;
-  }
-  if(!(wsum>.05))return 0;
-  const t=Math.max(0,Math.min(1,(s/wsum-.35)/.3));return t*t*(3-2*t);
- };
-}
 function rowAverage(px,rw,rh,radius){
  const out=new Float32Array(rw*rh*3).fill(-1);
  for(let y=0;y<rh;y++){
@@ -149,9 +144,22 @@ function rowAverage(px,rw,rh,radius){
  }
  return out;
 }
-function shadeLand(c,map,snowMap,coverMap,facetMap,waterMask,belowSky,rw,rh,paint,shade=null){
- const cast=castShadows(shade,rw,rh,paint);
+function shadeLand(c,map,snowMap,coverMap,facetMap,softMap,waterMask,belowSky,shadowMap,rw,rh,paint){
+ // Cast shadows: spots smaller than a few pixels (a gully, a knoll) would read as
+ // mottling, so the mask is opened: blurred, then cut back at half. Edges stay crisp.
+ // The wide blurs (shadow opening, soft facet edges) work at half size: they only shape
+ // edges a few px wide, and a full-size blur is several times slower.
+ const w2=Math.ceil(rw/2),h2=Math.ceil(rh/2),half=document.createElement('canvas');half.width=w2;half.height=h2;const hg=half.getContext('2d',{willReadFrequently:true});
+ const blurOf=(src,px)=>{hg.clearRect(0,0,w2,h2);hg.filter=`blur(${Math.max(1,px/2)}px)`;hg.drawImage(src,0,0,w2,h2);hg.filter='none';return hg.getImageData(0,0,w2,h2).data};
+ const cast=blurOf(shadowMap,Math.max(2,Math.round(rw/220)));
+ // Bilinear read of a half-size map at a full-size pixel: value (premultiplied → 0..1
+ // of white) and coverage, so edges stay smooth rather than stepping every 2 px.
+ const bil=(d,x,y,out)=>{const fx=Math.max(0,Math.min(w2-1.001,x/2-.25)),fy=Math.max(0,Math.min(h2-1.001,y/2-.25)),x0=fx|0,y0=fy|0,u=fx-x0,v=fy-y0;
+  let c=0,a=0;for(const [xx,yy,w] of [[x0,y0,(1-u)*(1-v)],[x0+1,y0,u*(1-v)],[x0,y0+1,(1-u)*v],[x0+1,y0+1,u*v]]){const q=(yy*w2+xx)*4;c+=d[q]*w;a+=d[q+3]*w}
+  out[0]=c;out[1]=a;return out};
+ const tmp=[0,0];
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
+ const facetSoft=blurOf(facetMap,Math.max(4,Math.round(rw/90))),soft=blurOf(softMap,Math.max(3,Math.round(rw/150)));
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
  b.filter='blur(2px)';b.drawImage(map,0,0);b.filter='none';
@@ -174,11 +182,14 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,waterMask,belowSky,rw,rh,pain
   const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],T=lut[D],k=Math.max(0,Math.min(1,1-(((i>>2)/rw|0)-yTop)/span));let r,g,bl;
   if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
   else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
-  // Shadow cast by other mountains (no direct sun): a constant darkening, cool, and the
-  // sunlit side of a face loses its light inside it.
-  const sh=cast?cast(i>>2,(i>>2)%rw,((i>>2)/rw)|0,D):0;
-  const strength=facet[i+3]?Math.abs(facet[i]-128)/127:0;
-  if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.12*(1-sh):.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  // Shadow cast by other mountains: the occluding ridge projected along the sun's rays
+  // (crisp edge, terrain-shadow.mjs), a constant darkening, cool; the sunlit side of a
+  // face loses its light inside it.
+  const pix=i>>2,px_=pix%rw,py_=pix/rw|0;
+  bil(cast,px_,py_,tmp);const sv=tmp[1]?tmp[0]/tmp[1]:0,sh=Math.max(0,Math.min(1,(sv-.45)/.1));
+  bil(soft,px_,py_,tmp);const u=tmp[1]/255;bil(facetSoft,px_,py_,tmp);const fv=facet[i+3]?facet[i]*(1-u)+(tmp[1]?tmp[0]/tmp[1]*255:128)*u:128;
+  const strength=facet[i+3]?Math.abs(fv-128)/127:0;
+  if(strength>.01){const up=fv>=128,col=up?lit:dark,w=strength*(up?.12*(1-sh):.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
   if(sh>0){const f=1-.32*sh;r=(r*f)*(1-.1*sh)+dark[0]*.1*sh;g=(g*f)*(1-.1*sh)+dark[1]*.1*sh;bl=(bl*f)*(1-.1*sh)+dark[2]*.1*sh}
   o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
  }
@@ -203,7 +214,7 @@ function clip(poly,key,sign){
  for(let i=0;i<poly.length;i++){
   const a=poly[i],b=poly[(i+1)%poly.length],va=a[key]*sign,vb=b[key]*sign;
   if(va>=0)out.push(a);
-  if((va>=0)!==(vb>=0)){const t=va/(va-vb),v={p:[a.p[0]+(b.p[0]-a.p[0])*t,a.p[1]+(b.p[1]-a.p[1])*t]};for(const k of ['f','g','e','dd'])v[k]=a[k]+(b[k]-a[k])*t;out.push(v)}
+  if((va>=0)!==(vb>=0)){const t=va/(va-vb),v={p:[a.p[0]+(b.p[0]-a.p[0])*t,a.p[1]+(b.p[1]-a.p[1])*t]};for(const k of ['f','g','e','dd','sh'])v[k]=a[k]+(b[k]-a[k])*t;out.push(v)}
  }
  return out;
 }
@@ -339,7 +350,8 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
     // snow line (g). The slice is clipped along f = 0 and g = 0, interpolated along its
     // edges, so the divides follow ridges, valleys and the snow line as smooth lines.
     const x0=x(i*step),x1=x((i+1)*step),L=poly.left,Rt=poly.right;
-    const piece_=(pc,left,snow)=>{let e=0,n=0,dd=0;for(const v of pc){dd+=v.dd/pc.length;if(Number.isFinite(v.e)){e+=v.e;n++}}return {pts:pc.map(v=>v.p),left,snow,elev:n?e/n:NaN,dist:dd}};
+    const shadowAt=(ray,d)=>{const v=paint.shadowMargin&&Number.isFinite(d)?paint.shadowMargin(((ray%N)+N)%N,d):NaN;return Number.isFinite(v)?v:-1};
+    const piece_=(pc,left,snow,shaded=false)=>{let e=0,n=0,dd=0;for(const v of pc){dd+=v.dd/pc.length;if(Number.isFinite(v.e)){e+=v.e;n++}}return {pts:pc.map(v=>v.p),left,snow,shaded,elev:n?e/n:NaN,dist:dd}};
     // Pieces are split where the terrain turns from facing left (lateral slope rising to
     // the right, f > 0) to facing right: the ridges and valleys that the facets follow.
     const snowG=q=>Number.isFinite(q?.elev)&&Number.isFinite(paint.snowLine)?q.elev-paint.snowLine:-1000;
@@ -351,14 +363,16 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
      const n=Math.max(1,Math.min(32,Math.round(Math.max(pts[3][1]-pts[0][1],pts[2][1]-pts[1][1])/3)));
      const lerp=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
      // Values at height fraction t on a ray edge, averaged over ±3 slices.
-     const at=(iv,t,px)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,pad=3*e/n,q=sliceSlope(iv.parts,c-pad,c+pad);return {f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
-     let ua=at(L,0,x0),ub=at(Rt,0,x1);
+     // Shadow margin at the slice's own height (no widening: the edge is the projected ridge).
+     const at=(iv,t,px,ray)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,pad=3*e/n,q=sliceSlope(iv.parts,c-pad,c+pad),q0=sliceSlope(iv.parts,c-e/(2*n),c+e/(2*n));return {f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance,sh:shadowAt(ray,q0?.dist)}};
+     let ua=at(L,0,x0,i),ub=at(Rt,0,x1,i+1);
      for(let j=0;j<n;j++){
-      const t0=j/n,t1=(j+1)/n,la=at(L,t1,x0),lb=at(Rt,t1,x1);
+      const t0=j/n,t1=(j+1)/n,la=at(L,t1,x0,i),lb=at(Rt,t1,x1,i+1);
       const poly4=[{p:lerp(pts[0],pts[3],t0),...ua},{p:lerp(pts[1],pts[2],t0),...ub},{p:lerp(pts[1],pts[2],t1),...lb},{p:lerp(pts[0],pts[3],t1),...la}];
       for(const [sideOf,left] of [[clip(poly4,'f',1),true],[clip(poly4,'f',-1),false]])
-       for(const [piece,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
-        if(piece.length>=3)group.painted.push(piece_(piece,left,snow));
+       for(const [piece0,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
+        for(const [piece,shaded] of [[clip(piece0,'sh',1),true],[clip(piece0,'sh',-1),false]])
+         if(piece.length>=3)group.painted.push(piece_(piece,left,snow,shaded));
       ua=la;ub=lb;
      }
     }else if(!L||!Rt){
@@ -368,8 +382,8 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
     }else{
      // Other faces without slope parts: each vertex takes its values from the
      // interval on its side at its own height, then the same clipping applies.
-     const vert=([px,py])=>{const iv=(px<=(x0+x1)/2?L:Rt)??L??Rt;if(!iv?.parts){const sl=poly.slope;return {p:[px,py],f:sl?.gx??0,g:snowG(sl),e:sl?.elev??NaN,dd:poly.distance}}
-      const top=y(iv.hi),bot=y(iv.lo),t=bot>top?Math.max(0,Math.min(1,(py-top)/(bot-top))):0,c=iv.hi-(iv.hi-iv.lo)*t,pad=(iv.hi-iv.lo)/4,q=sliceSlope(iv.parts,c-pad,c+pad);return {p:[px,py],f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance}};
+     const vert=([px,py])=>{const iv=(px<=(x0+x1)/2?L:Rt)??L??Rt;if(!iv?.parts){const sl=poly.slope;return {p:[px,py],f:sl?.gx??0,g:snowG(sl),e:sl?.elev??NaN,dd:poly.distance,sh:-1}}
+      const top=y(iv.hi),bot=y(iv.lo),t=bot>top?Math.max(0,Math.min(1,(py-top)/(bot-top))):0,c=iv.hi-(iv.hi-iv.lo)*t,pad=(iv.hi-iv.lo)/4,q=sliceSlope(iv.parts,c-pad,c+pad);return {p:[px,py],f:q?.gx??0,g:snowG(q),e:q?.elev??NaN,dd:q?.dist??poly.distance,sh:-1}};
      const tri=pts.map(vert);
      for(const [sideOf,left] of [[clip(tri,'f',1),true],[clip(tri,'f',-1),false]])
       for(const [piece,snow] of [[clip(sideOf,'g',1),true],[clip(sideOf,'g',-1),false]])
@@ -396,7 +410,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  // (R: which way and how strongly the face turns to the sun around 128, G: elevation in
  // 16 m steps, B: depth, alpha: land nearest here) and a snow map, then coloured at once.
  const mk=()=>{const cv=document.createElement('canvas');cv.width=rw;cv.height=rh;const g=cv.getContext('2d');g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
- const [surfaceMap,sm]=paint?mk():[],[snowMap,nm]=paint?mk():[],[coverMap,cm]=paint?mk():[],[facetMap,fm]=paint?mk():[];
+ const [surfaceMap,sm]=paint?mk():[],[snowMap,nm]=paint?mk():[],[coverMap,cm]=paint?mk():[],[facetMap,fm]=paint?mk():[],[shadowMap,hm]=paint?mk():[],[softMap,um]=paint?mk():[];
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
   if(group.painted?.length){
    const all=new Path2D();
@@ -406,11 +420,12 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
     const v=128,e=Number.isFinite(f.elev)?Math.max(0,Math.min(255,Math.round(f.elev/16))):0;
     sm.fillStyle=`rgb(${v},${e},${Math.round(255*paint.depthT(f.dist))})`;sm.fill(d);
     nm.fillStyle=nm.strokeStyle=f.snow?'#fff':'#000';nm.fill(d);nm.stroke(d);
+    hm.fillStyle=hm.strokeStyle=f.shaded?'#fff':'#000';hm.fill(d);hm.stroke(d);
    }
    // Coverage from each layer's whole outline in one fill: no seams between its faces.
    cm.save();cm.globalCompositeOperation=group.kind==='land'?'source-over':'destination-out';cm.fillStyle='#fff';cm.fill(all);cm.restore();
-   if(group.kind==='land')drawFacets(fm,all,group.painted,paint,paint.sideAt(group.depth),view,w,h,scale);else{fm.save();fm.globalCompositeOperation='destination-out';fm.fill(all);fm.restore()}
-   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore();nm.fillStyle='#000';nm.fill(all)}
+   if(group.kind==='land'){um.save();um.clip(all);um.fillStyle='#fff';drawFacets(fm,um,all,group.painted,paint,paint.sideAt(group.depth),view,w,h,scale);um.restore()}else{fm.save();fm.globalCompositeOperation='destination-out';fm.fill(all);fm.restore()}
+   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore();nm.fillStyle='#000';nm.fill(all);hm.fillStyle='#000';hm.fill(all)}
    if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(all)}
   }
   for(const [fill,faces] of group.faces){
@@ -420,7 +435,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   }
  }
  if(paint){
-  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,mask,below,rw,rh,paint,paint.shading?shade:null);
+  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,softMap,mask,below,shadowMap,rw,rh,paint);
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }

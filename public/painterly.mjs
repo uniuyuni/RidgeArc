@@ -17,7 +17,8 @@ function sunlight(alt){
 }
 // shading: the 日照・陰影 layer; off, the faces' sunlit/shaded sides and cast shadows are
 // left out and only the layer colours remain.
-export function paintContext(name,view,sun,eye,date=null,shading=true){
+// shadow: a terrain-shadow answer {i0,count,rays,distances,margins}, or null.
+export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=null){
  const style=PAINT_STYLES[name];if(!style)return null;
  const hazes=new Map(),light=sunlight(sun.alt);
  // Low sun: the evening veil is strongest; by day distance fades toward the plain sky.
@@ -43,9 +44,9 @@ export function paintContext(name,view,sun,eye,date=null,shading=true){
   return {top,bottom,snow};
  }
  // Strength of the sunlit and shaded sides: stronger when the sun is to the side. Near
- // ranges (under ~6 km) stay one tone: their slopes vary faster than the picture can show,
- // which reads as mottling. The split fades in out to ~16 km.
- const sideAt=distance=>up*Math.min(1,dusk*1.5)*clamp((distance-6000)/10000,0,1);
+ // ranges (under ~2.5 km) stay one tone: their slopes vary faster than the picture can
+ // show. The split fades in out to ~7.5 km.
+ const sideAt=distance=>up*Math.min(1,dusk*1.5)*clamp((distance-2500)/5000,0,1);
  // How much more a face turns to the sun than level ground does (positive: the sunlit
  // side). Changes smoothly with the sun, so the divide moves gradually through the day.
  const sunVec=[Math.cos(sun.alt*DEG),Math.sin(sun.alt*DEG)];
@@ -58,7 +59,15 @@ export function paintContext(name,view,sun,eye,date=null,shading=true){
   const sky=haze(az),deep=[38,58,78];
   return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v*dusk));
  }
- return {style,haze,depthT,tone,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading};
+ // Degrees the terrain toward the sun rises above it at (ray, distance); NaN when unknown.
+ const shadowMargin=shadow&&shading?(ray,d)=>{
+  const c=((ray-shadow.i0)%shadow.rays+shadow.rays)%shadow.rays;if(c>=shadow.count)return NaN;
+  const ds=shadow.distances,n=ds.length;if(!(d>=ds[0]&&d<=ds[n-1]))return NaN;
+  let lo=0,hi=n-1;while(hi-lo>1){const m=(lo+hi)>>1;if(ds[m]<=d)lo=m;else hi=m}
+  const a=shadow.margins[c*n+lo],b=shadow.margins[c*n+hi],f=(d-ds[lo])/(ds[hi]-ds[lo]);
+  return Number.isFinite(a)&&Number.isFinite(b)?a+(b-a)*f:Number.isFinite(a)?a:b;
+ }:null;
+ return {style,haze,depthT,tone,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
