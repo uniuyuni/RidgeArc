@@ -15,7 +15,9 @@ function sunlight(alt){
  const a=clamp(alt,-1,30)/30;
  return [255,Math.round(150+100*a),Math.round(80+160*a)].map(v=>v*clamp((alt+1)/3,0,1));
 }
-export function paintContext(name,view,sun,eye,date=null){
+// shading: the 日照・陰影 layer; off, the faces' sunlit/shaded sides and cast shadows are
+// left out and only the layer colours remain.
+export function paintContext(name,view,sun,eye,date=null,shading=true){
  const style=PAINT_STYLES[name];if(!style)return null;
  const hazes=new Map(),light=sunlight(sun.alt);
  // Low sun: the evening veil is strongest; by day distance fades toward the plain sky.
@@ -56,7 +58,7 @@ export function paintContext(name,view,sun,eye,date=null){
   const sky=haze(az),deep=[38,58,78];
   return mix(deep,sky,clamp(.55+.4*(1-Math.exp(-distance/3000)),0,1)).map(v=>Math.round(v*dusk));
  }
- return {style,haze,depthT,tone,sideAt,snowLine,facing,water,light,sun};
+ return {style,haze,depthT,tone,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading};
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){

@@ -76,9 +76,14 @@ export async function shadeReceivers(points,date,minute,options={}){
    horizons.push({angle:receiverHorizon(distances,row,p.z),complete:row.every(Number.isFinite)});
   }
   const v=receiverLight({},s,p.normal,a=>directionalHorizon(s,horizons,a));
+  // Cast shadow only (painted landscape): how much of the sun's disc the terrain toward
+  // it hides, from ground at least 300 m away (mountains, not the receiver's own bumps),
+  // regardless of which way the receiver faces.
+  const far=distances.findIndex(d=>d>=300),row=heights.subarray(start+distances.length+far,start+2*distances.length),hz=receiverHorizon(distances.subarray(far),row,p.z);
+  const hidden=hz==null?null:Math.max(0,Math.min(1,(hz-(s.geo-s.radius))/(2*s.radius)));
   // Even complete sampled profiles are provisional, not real-world bounds.
   const value=v.direct.upper<=.001?0:v.direct.estimate;
-  if(value!==null){const kind=value===0?'shadow':v.uncertain?'provisional':'lit';out[i]={kind,value,illumination:surfaceIrradiance({sunAz:s.az,sunAlt:s.geo,height:p.z,normal:p.normal,direct:value})}}
+  if(value!==null){const kind=value===0?'shadow':v.uncertain?'provisional':'lit';out[i]={kind,value,hidden,illumination:surfaceIrradiance({sunAz:s.az,sunAlt:s.geo,height:p.z,normal:p.normal,direct:value})}}
  }
  return out;
 }

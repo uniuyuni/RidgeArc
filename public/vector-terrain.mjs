@@ -43,63 +43,99 @@ function drawFacets(fm,all,pieces,paint,side,view,w,h,scale){
    for(let x=lo;x<=hi;x++){const t=b[0]===a[0]?0:(x-a[0])/(b[0]-a[0]),y=a[1]+(b[1]-a[1])*t;if(y<top[x-x0])top[x-x0]=y}
   }
   // Summits and cols that stand out by at least 0.05° (whatever the zoom); smaller
-  // rises are bumps on one face.
-  const P=Math.max(2,.05*scale),turns=[];let dir=1,cand=-1;
+  // rises are bumps on one face. Runs of columns with land are handled separately.
+  const P=Math.max(2,.05*scale),runs=[];let run=null;
   for(let i=0;i<top.length;i++){
-   const y=top[i];if(!Number.isFinite(y)){if(turns.length&&turns.at(-1).i!==i-1&&cand>=0)turns.push({i:cand});turns.push({i,gap:true});cand=-1;dir=1;continue}
-   if(cand<0){cand=i;turns.push({i,start:true});continue}
-   if(dir>0){if(y<top[cand])cand=i;else if(y-top[cand]>P){turns.push({i:cand});dir=-1;cand=i}}
-   else{if(y>top[cand])cand=i;else if(top[cand]-y>P){turns.push({i:cand});dir=1;cand=i}}
+   if(!Number.isFinite(top[i])){run=null;continue}
+   if(!run){run={from:i,to:i,turns:[]};runs.push(run)}run.to=i;
   }
-  if(cand>=0)turns.push({i:cand},{i:top.length-1,end:true});
+  for(const r of runs){let dir=1,cand=r.from;
+   for(let i=r.from+1;i<=r.to;i++){const y=top[i];
+    if(dir>0){if(y<top[cand])cand=i;else if(y-top[cand]>P){r.turns.push({i:cand,summit:true});dir=-1;cand=i}}
+    else{if(y>top[cand])cand=i;else if(top[cand]-y>P){r.turns.push({i:cand,summit:false});dir=1;cand=i}}
+   }
+  }
   // Which way the terrain faces, drawn from the pieces: white facing left, black right.
   const W=x1-x0+1,H=Math.ceil(h),sc=scratch(W,H),g=sc.getContext('2d');g.setTransform(1,0,0,1,-x0,0);g.clearRect(x0,0,W,H);
   for(const f of pieces){g.fillStyle=f.left?'#fff':'#000';g.beginPath();for(const q of f.pts)g.lineTo(q[0],q[1]);g.closePath();g.fill()}
-  const px=g.getImageData(0,0,W,H).data,at=(x,y)=>{x-=x0;if(x<0||y<0||x>=W||y>=H)return -1;const i=(y*W+x)*4;return px[i+3]<128?-1:px[i]>127?1:0};
-  // A ridge running down from a summit: left of it the ground faces left, right of it
-  // right. Follow it one pixel row at a time, staying within 3 px of the last point and
-  // bridging up to 6 rows where it is not seen, to the depth of the faces on either
-  // side; past its end it carries on in its last direction. Smoothed, it bounds the two
-  // faces that meet at the summit.
-  const ridges=new Map();
-  function ridgeFrom(si){
-   if(ridges.has(si))return ridges.get(si);
-   const ys=top[si];let ci=turns.findIndex(t=>t.i===si),depth=0;
-   for(const n of [turns[ci-1],turns[ci+1]])if(n&&!n.gap&&Number.isFinite(top[n.i]))depth=Math.max(depth,top[n.i]+2*(top[n.i]-ys));
-   const pts=[[x0+si,ys]];let x=x0+si,miss=0;
-   for(let y=Math.ceil(ys)+1;y<depth&&y<H;y++){
+  const px=g.getImageData(0,0,W,H).data,at=(x,y)=>{x=Math.round(x)-x0;if(x<0||y<0||x>=W||y>=H)return -1;const i=(y*W+x)*4;return px[i+3]<128?-1:px[i]>127?1:0};
+  // The faces are divided only by lines running down from each summit (a ridge: ground
+  // facing left on its left, right on its right) and each col (a valley: the reverse),
+  // traced one pixel row at a time within a few px of the last point, bridging short
+  // gaps, and smoothed over about one direction-spacing into a curve. No other edges
+  // are drawn.
+  const R=Math.max(6,Math.round(.25*scale*.75));
+  function trace(turn){
+   const want=turn.summit?[1,0]:[0,1],ys=Math.ceil(top[turn.i]),pts=[];let x=x0+turn.i,miss=0;
+   for(let y=ys;y<H;y++){
     let best=null;
-    for(let d=0;d<=3+miss&&best===null;d++)for(const xx of d?[x-d,x+d]:[x])if(at(xx-1,y)===1&&at(xx,y)===0){best=xx;break}
+    for(let d=0;d<=3+miss&&best===null;d++)for(const xx of d?[x-d,x+d]:[x])if(at(xx-1,y)===want[0]&&at(xx,y)===want[1]){best=xx;break}
     if(best===null){if(++miss>6)break;continue}
     miss=0;x=best;pts.push([x,y]);
    }
-   if(pts.length>1&&pts.at(-1)[1]<depth){const k=Math.max(0,pts.length-12),[ax,ay]=pts[k],[bx,by]=pts.at(-1),slope=by>ay?(bx-ax)/(by-ay):0;for(let y=by+1;y<depth&&y<H;y++)pts.push([bx+slope*(y-by),y])}
-   // The ridge comes from faces that are straight between directions 0.25° apart, so
-   // zoomed in it is a chain of straight pieces. Two passes of a moving average about one
-   // direction-spacing wide turn it into a natural curve at any zoom.
-   const R=Math.max(6,Math.round(.25*scale*.75)),avg=list=>list.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-R);j<=Math.min(list.length-1,k+R);j++){sx+=list[j][0];n++}return [sx/n,p[1]]});
-   const out=avg(avg(pts));out[0]=pts[0];
-   ridges.set(si,out);return out;
+   if(!pts.length)pts.push([x0+turn.i,ys]);
+   const avg=list=>list.map((p,k)=>{let sx=0,n=0;for(let j=Math.max(0,k-R);j<=Math.min(list.length-1,k+R);j++){sx+=list[j][0];n++}return [sx/n,p[1]]});
+   const xs=new Float64Array(H).fill(NaN),sm=avg(avg(pts));sm[0]=[x0+turn.i,ys];
+   for(const [xx,yy] of sm)xs[yy]=xx;
+   return {ys,xs,end:pts.at(-1)[1]};
   }
-  for(let k=0;k+1<turns.length;k++){
-   const a=turns[k],b=turns[k+1];if(a.gap||b.i<=a.i)continue;
-   const rising=top[b.i]<top[a.i],xm=x0+(a.i+b.i)/2,az=view.az+(xm-w/2)/scale,sinRel=Math.sin((paint.sun.az-az)*Math.PI/180);
-   // How much the face turns to the sun, continuous in the sun's direction: it fades
-   // through even light as the sun passes, rather than flipping at once.
-   const toward=rising?-sinRel:sinRel,v=Math.round(128+127*side*Math.max(-1,Math.min(1,toward)));
-   // The face: the skyline from col to summit on top, the ridge traced down from the
-   // summit, and a foot slanting up to half the rise below the col.
-   const summit=top[a.i]<top[b.i]?a.i:b.i,col=summit===a.i?b.i:a.i,rise=top[col]-top[summit];
-   const path=ridgeFrom(summit),foot=[x0+col,top[col]+.5*rise];
-   fm.fillStyle=`rgb(${v},${v},${v})`;fm.beginPath();for(let i=a.i;i<=b.i;i++)fm.lineTo(x0+i,top[i]-1);
-   const end=summit===b.i?[...path,foot]:[foot,...[...path].reverse()];
-   for(const p of end)fm.lineTo(...p);fm.closePath();fm.fill();
+  for(const r of runs){
+   const lines=[{ys:-1,end:H,xs:new Float64Array(H).fill(x0+r.from)},...r.turns.map(trace),{ys:-1,end:H,xs:new Float64Array(H).fill(x0+r.to)}];
+   const at0=[r.from,...r.turns.map(t=>t.i),r.to];
+   // Lines stay in order left to right, so faces never cross.
+   for(let y=0;y<H;y++)for(let k=1;k<lines.length;k++){const a=lines[k-1].xs[y],b=lines[k].xs[y];if(Number.isFinite(a)&&Number.isFinite(b)&&b<a)lines[k].xs[y]=a}
+   for(let k=0;k+1<lines.length;k++){
+    const ia=at0[k],ib=at0[k+1];if(ib<=ia)continue;
+    const rising=top[ib]<top[ia],xm=x0+(ia+ib)/2,az=view.az+(xm-w/2)/scale,sinRel=Math.sin((paint.sun.az-az)*Math.PI/180);
+    // How much the face turns to the sun, continuous in the sun's direction: it fades
+    // through even light as the sun passes, rather than flipping at once.
+    const toward=rising?-sinRel:sinRel,v=Math.round(128+127*side*Math.max(-1,Math.min(1,toward)));
+    // A face reaches only as far down as both its dividing lines were traced, and fades
+    // to even light over its lowest quarter: where a ridge or valley cannot be followed
+    // there is no straight edge invented for it.
+    const A=lines[k],B=lines[k+1],yEnd=Math.min(A.end,B.end),yTop=Math.min(top[ia],top[ib]);
+    if(!(yEnd>yTop+2))continue;
+    const fade=fm.createLinearGradient(0,yTop,0,yEnd);fade.addColorStop(0,`rgb(${v},${v},${v})`);fade.addColorStop(.75,`rgb(${v},${v},${v})`);fade.addColorStop(1,'rgb(128,128,128)');
+    fm.fillStyle=fade;fm.beginPath();
+    for(let i=ia;i<=ib;i++)fm.lineTo(x0+i,top[i]-1);
+    for(let y=Math.max(0,Math.ceil(top[ib]));y<=yEnd;y++)if(Number.isFinite(B.xs[y]))fm.lineTo(B.xs[y],y);
+    for(let y=yEnd;y>=Math.max(0,Math.ceil(top[ia]));y--)if(Number.isFinite(A.xs[y]))fm.lineTo(A.xs[y],y);
+    fm.closePath();fm.fill();
+   }
   }
  }
  fm.restore();
 }
 let scratchCanvas=null;
 function scratch(w,h){scratchCanvas??=document.createElement('canvas');const W=Math.ceil(w),H=Math.ceil(h);if(scratchCanvas.width!==W||scratchCanvas.height!==H){scratchCanvas.width=W;scratchCanvas.height=H}return scratchCanvas}
+// Cast shadows from the scene-light receiver grid (how much of the sun the terrain toward
+// it hides, per cell, whichever way the ground faces; design: painted 'shadows between mountains'). Per pixel: a distance-weighted
+// bilinear blend of the neighbouring cells whose receiver depth matches this pixel's
+// depth, then a smooth step, so the edge is a soft curve rather than the cell blocks.
+// Unknown cells count as no shadow. Returns null without a computed grid.
+function castShadows(grid,rw,rh,paint){
+ if(!grid?.values||!grid.cols||!grid.rows)return null;
+ const {cols,rows}=grid,cell=new Float32Array(cols*rows).fill(NaN);
+ for(let k=0;k<cols*rows;k++){const v=grid.values[grid.index[k]];if(v&&v.hidden!=null)cell[k]=v.hidden}
+ // A cell keeps its shadow only where most of its neighbours at a similar depth agree:
+ // single cells (a gully, a bump) would read as scattered spots, not mountain shadows.
+ const raw=cell.slice();
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){const k=y*cols+x;if(!Number.isFinite(raw[k]))continue;let s=0,n=0;
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=cols||yy>=rows)continue;const q=yy*cols+xx,v=raw[q];if(!Number.isFinite(v))continue;const a=grid.depth[k],b=grid.depth[q];if(!a||!b||Math.max(a,b)/Math.min(a,b)>1.85)continue;s+=v;n++}
+  cell[k]=n?s/n:raw[k]}
+ const L=Math.log1p(60000/500),dist=D=>500*Math.expm1(D/255*L);
+ return (j,x,y,D)=>{
+  const fx=x/rw*cols-.5,fy=y/rh*rows-.5,cx=Math.floor(fx),cy=Math.floor(fy),d=dist(D);let s=0,wsum=0;
+  for(const [ix,iy,w] of [[cx,cy,(1-(fx-cx))*(1-(fy-cy))],[cx+1,cy,(fx-cx)*(1-(fy-cy))],[cx,cy+1,(1-(fx-cx))*(fy-cy)],[cx+1,cy+1,(fx-cx)*(fy-cy)]]){
+   if(ix<0||iy<0||ix>=cols||iy>=rows)continue;const k=iy*cols+ix,v=cell[k],rd=grid.depth[k];
+   if(!Number.isFinite(v)||!rd)continue;
+   const ratio=Math.max(rd,d)/Math.min(rd,d),m=w*Math.max(0,Math.min(1,(1.85-ratio)/.6));
+   s+=v*m;wsum+=m;
+  }
+  if(!(wsum>.05))return 0;
+  const t=Math.max(0,Math.min(1,(s/wsum-.35)/.3));return t*t*(3-2*t);
+ };
+}
 function rowAverage(px,rw,rh,radius){
  const out=new Float32Array(rw*rh*3).fill(-1);
  for(let y=0;y<rh;y++){
@@ -113,7 +149,8 @@ function rowAverage(px,rw,rh,radius){
  }
  return out;
 }
-function shadeLand(c,map,snowMap,coverMap,facetMap,waterMask,belowSky,rw,rh,paint){
+function shadeLand(c,map,snowMap,coverMap,facetMap,waterMask,belowSky,rw,rh,paint,shade=null){
+ const cast=castShadows(shade,rw,rh,paint);
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
@@ -137,8 +174,12 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,waterMask,belowSky,rw,rh,pain
   const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],T=lut[D],k=Math.max(0,Math.min(1,1-(((i>>2)/rw|0)-yTop)/span));let r,g,bl;
   if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
   else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
+  // Shadow cast by other mountains (no direct sun): a constant darkening, cool, and the
+  // sunlit side of a face loses its light inside it.
+  const sh=cast?cast(i>>2,(i>>2)%rw,((i>>2)/rw)|0,D):0;
   const strength=facet[i+3]?Math.abs(facet[i]-128)/127:0;
-  if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.12:.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  if(strength>.01){const up=facet[i]>=128,col=up?lit:dark,w=strength*(up?.12*(1-sh):.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  if(sh>0){const f=1-.32*sh;r=(r*f)*(1-.1*sh)+dark[0]*.1*sh;g=(g*f)*(1-.1*sh)+dark[1]*.1*sh;bl=(bl*f)*(1-.1*sh)+dark[2]*.1*sh}
   o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
  }
  // Gaps with no face (an interval seen on one ray only, a notch in a skyline) would show
@@ -379,7 +420,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   }
  }
  if(paint){
-  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,mask,below,rw,rh,paint);
+  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,mask,below,rw,rh,paint,paint.shading?shade:null);
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }
