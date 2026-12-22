@@ -18,3 +18,10 @@ test('face slopes are smoothed over the ground: a plane gives its exact gradient
  assert.ok(Math.abs(t.gy-s.gy)<.02&&Math.abs(t.gx-s.gx)<.02);
  assert.ok(Number.isNaN(heightAt(distances,rows[0],100)));
 });
+
+test('water as drawn closes the small gaps the map leaves under labels, not real breaks',async()=>{
+ const {displayWater}=await import('../public/vector-terrain.mjs');
+ assert.deepEqual(displayWater([[12,62],[80,136],[148,150],[156,162],[172,236],[274,282],[292,552],[590,604],[622,1490],[1520,1540],[1600,3385],[3505,7985]]),[[12,7985]]);
+ assert.deepEqual(displayWater([[10,100],[400,500]]),[[10,100],[400,500]]);
+ assert.deepEqual(displayWater(undefined),[]);
+});

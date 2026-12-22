@@ -218,14 +218,19 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
  // Gaps with no face (an interval seen on one ray only, a notch in a skyline) would show
  // the dark background as black wedges: below the measured skyline or the first land in a
  // column, a pixel with no land and no water takes the colour on its left (or above).
- const water=waterMask?waterMask.getContext('2d').getImageData(0,0,rw,rh).data:null,sky=belowSky.getContext('2d').getImageData(0,0,rw,rh).data,seen=new Uint8Array(rw);
+ const base=c.getImageData(0,0,rw,rh).data,water=waterMask?waterMask.getContext('2d').getImageData(0,0,rw,rh).data:null,sky=belowSky.getContext('2d').getImageData(0,0,rw,rh).data,seen=new Uint8Array(rw);
  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
   const i=(y*rw+x)*4;
   if(o[i+3]>=250){seen[x]=1;continue}
   if(y<yTop&&sky[i+3]<=128)continue;
   if(!(seen[x]||sky[i+3]>128)||(water&&water[i+3]>0))continue;
-  const from=x>0&&o[i-1]>=0&&o[i+3-4]>=250?i-4:y>0&&o[i-rw*4+3]>=250?i-rw*4:-1;
-  if(from<0)continue;o[i]=o[from];o[i+1]=o[from+1];o[i+2]=o[from+2];o[i+3]=255;
+  // Take the colour on the left, else above: land already painted here, or water from
+  // the canvas (a gap between water faces would otherwise show the dark background as a
+  // band across the water).
+  const src=j=>o[j+3]>=250?o:water&&water[j+3]>0?base:null;
+  let from=-1,arr=null;
+  if(x>0&&(arr=src(i-4)))from=i-4;else if(y>0&&(arr=src(i-rw*4)))from=i-rw*4;
+  if(from<0)continue;o[i]=arr[from];o[i+1]=arr[from+1];o[i+2]=arr[from+2];o[i+3]=255;
  }
  b.putImageData(out,0,0);
  c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(blurred,0,0);c.restore();
@@ -251,6 +256,15 @@ function addInterval(out,kind,d,lo,hi,slope=null){
  if(last&&lo<=last.hi+1e-9){last.hi=Math.max(hi,last.hi);last.distance=Math.min(d,last.distance);if(slope&&last.slope){last.slope=mergeSlope(last.slope,slope,w);last.parts.push({s:(lo+hi)/2,w,dist:d,...slope})}}
  else row.push({kind,distance:d,lo,hi,slope:slope&&{...slope,w},parts:slope?[{s:(lo+hi)/2,w,dist:d,...slope}]:null});
  out.set(key,row);
+}
+// Water as drawn: the map's water along a ray is broken by labels and lines printed on
+// the sea (gaps of a few to tens of metres), which showed as dark bands across the water.
+// Gaps up to max(40 m, 12% of the distance) are closed for display only; the analysis
+// keeps the measured ranges.
+export function displayWater(ranges){
+ const out=[];
+ for(const [a,b] of ranges??[]){const last=out.at(-1);if(last&&a-last[1]<=Math.max(40,.12*last[1]))last[1]=Math.max(last[1],b);else out.push([a,b])}
+ return out;
 }
 export function rayBands(surface,eye){
  const out=new Map();let previous=-Infinity;
@@ -281,7 +295,7 @@ export function rayBands(surface,eye){
   // Every ray must use the same physical distance bins. Binning an entire
   // water range by its midpoint makes identical water split into unrelated
   // polygons when its far endpoint changes by even one DEM sample.
-  for(const [start,end] of surface.water??[]){
+  for(const [start,end] of displayWater(surface.water)){
    const near=Math.max(2,start),far=Math.min(horizonDistance,end);
    if(!(far>near))continue;
    for(let k=bucket(near);k<=bucket(far);k++){
