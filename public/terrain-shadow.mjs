@@ -5,17 +5,33 @@
 // the sun's rays. Terrain toward the sun is looked up in the same grid (planar local
 // coordinates, fine within its 70 km).
 const DEG=Math.PI/180,R=6371000;
-function rowIndex(distances,x){let lo=0,hi=distances.length-1;if(x<distances[0]||x>distances[hi])return -1;while(hi-lo>1){const m=(lo+hi)>>1;if(distances[m]<=x)lo=m;else hi=m}return lo}
-export function shadowMargins({distances,heights},sunAz,sunAlt,i0,count){
- const n=distances.length,N=heights.length,step=360/N,far=distances[n-1],out=new Float32Array(count*n).fill(NaN);
- let top=-Infinity;for(const row of heights)for(const h of row)if(h>top)top=h;
- const sx=Math.sin(sunAz*DEG),sy=Math.cos(sunAz*DEG),tanSun=Math.tan(sunAlt*DEG);
- const height=(x,y)=>{
+// Height at a point given in metres east (x) and north (y) of the grid's observer:
+// bilinear between the two nearest directions and distances; NaN outside the grid.
+export function gridHeight({distances,heights}){
+ const n=distances.length,N=heights.length,step=360/N;
+ return (x,y)=>{
   const d=Math.hypot(x,y),k=rowIndex(distances,d);if(k<0||k+1>=n)return NaN;
   const f=((Math.atan2(x,y)/DEG+360)%360)/step,a=Math.floor(f)%N,b=(a+1)%N,u=f-Math.floor(f),v=(d-distances[k])/(distances[k+1]-distances[k]);
   const A=heights[a],B=heights[b],h0=A[k]+(A[k+1]-A[k])*v,h1=B[k]+(B[k+1]-B[k])*v;
   return Number.isFinite(h0)&&Number.isFinite(h1)?h0+(h1-h0)*u:Number.isFinite(h0)?h0:h1;
  };
+}
+// The grid seen from an observer moved by (dx east, dy north) metres, at the given
+// distances: a quick preview after a small move (the rays near the new point are only
+// as good as the old grid there; the real rays follow).
+export function shiftedGrid(base,dx,dy,distances){
+ const at=gridHeight(base),N=base.heights.length,step=360/N,heights=[];
+ for(let i=0;i<N;i++){const az=i*step*DEG,ex=Math.sin(az),ey=Math.cos(az),row=new Float64Array(distances.length);
+  for(let k=0;k<distances.length;k++)row[k]=at(dx+ex*distances[k],dy+ey*distances[k]);
+  heights.push(row)}
+ return {heights,ground:at(dx,dy)};
+}
+function rowIndex(distances,x){let lo=0,hi=distances.length-1;if(x<distances[0]||x>distances[hi])return -1;while(hi-lo>1){const m=(lo+hi)>>1;if(distances[m]<=x)lo=m;else hi=m}return lo}
+export function shadowMargins({distances,heights},sunAz,sunAlt,i0,count){
+ const n=distances.length,N=heights.length,step=360/N,far=distances[n-1],out=new Float32Array(count*n).fill(NaN);
+ let top=-Infinity;for(const row of heights)for(const h of row)if(h>top)top=h;
+ const sx=Math.sin(sunAz*DEG),sy=Math.cos(sunAz*DEG),tanSun=Math.tan(sunAlt*DEG);
+ const height=gridHeight({distances,heights});
  for(let c=0;c<count;c++){
   const i=((i0+c)%N+N)%N,az=i*step*DEG,row=heights[i],ex=Math.sin(az),ey=Math.cos(az);
   for(let k=0;k<n;k++){

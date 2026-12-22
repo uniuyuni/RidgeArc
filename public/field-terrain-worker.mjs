@@ -3,12 +3,14 @@ import {packSurfaces,packedBuffers} from './profile-flat.mjs';
 import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
 import {refineRidges,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
-import {clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
+import {DEG,clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
-import {shadowMargins} from './terrain-shadow.mjs';
+import {shadowMargins,shiftedGrid} from './terrain-shadow.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
+// Local east/north offset in metres from a to b (fine for a few km).
+function metresBetween(a,b){const R=6371000,dy=(b.lat-a.lat)*Math.PI/180*R,dx=(b.lon-a.lon)*Math.PI/180*R*Math.cos((a.lat+b.lat)/2*Math.PI/180);return {dx,dy,d:Math.hypot(dx,dy)}}
 let generation=0;
 // Stage timings for the load measurement (design 4.6); sent with the profile.
 let timing=null;const now=()=>performance.now();
@@ -40,17 +42,28 @@ function stencil(sample,source){
  return source.smooth?elevationStencil(sample.lat,sample.lon,source.z):[{...tilePixel(sample.lat,sample.lon,source.z),w:1}];
 }
 // field: 'h' for the result; 'h10' keeps the coarse stage's own 10 m values apart.
+// Per sample, the Web Mercator position (fractions of the world) once, so each source's
+// pixel position is the same arithmetic as tilePixel/elevationStencil without building
+// stencil objects and key strings per sample (the hot path: ~10^6 samples a load).
+function mercator(p){if(p.mx===undefined){p.mx=(p.lon+180)/360;p.my=(1-Math.asinh(Math.tan(p.lat*DEG))/Math.PI)/2}}
+const TILE_SHIFT=2**22,tileId=(tx,ty)=>tx*TILE_SHIFT+ty;
+// field: 'h' for the result; 'h10' keeps the coarse stage's own 10 m values apart.
 async function resolveSamples(samples,ground,source,stats,isCurrent,requests,field='h'){
  const candidates=samples.filter(p=>p[field]==null&&source.groups.includes(p.group)&&p.d>=source.minD);
  if(!candidates.length&&ground.h!=null)return;
  if(!candidates.length&&!source.smooth)return;
- const keys=new Set();
- for(const p of candidates)for(const q of stencil(p,source))keys.add(source.id+'/'+q.key);
- if(source.smooth)for(const q of stencil(ground,source))keys.add(source.id+'/'+q.key);
- const loaded=new Map(),queue=[...keys];let done=0;const loadStart=now();
+ const n=256*2**source.z,off=source.smooth?.5:0,ids=new Set();
+ for(const p of candidates){
+  mercator(p);const x=p.mx*n-off,y=p.my*n-off,ix=Math.floor(x),iy=Math.floor(y);
+  ids.add(tileId(ix>>8,iy>>8));
+  if(source.smooth){ids.add(tileId((ix+1)>>8,iy>>8));ids.add(tileId(ix>>8,(iy+1)>>8));ids.add(tileId((ix+1)>>8,(iy+1)>>8))}
+ }
+ const keys=new Map();for(const id of ids)keys.set(source.id+'/'+source.z+'/'+Math.floor(id/TILE_SHIFT)+'/'+id%TILE_SHIFT,id);
+ if(source.smooth)for(const q of stencil(ground,source))if(!keys.has(source.id+'/'+q.key)){const [,tx,ty]=q.key.split('/').map(Number);keys.set(source.id+'/'+q.key,tileId(tx,ty))}
+ const loaded=new Map(),byId=new Map(),queue=[...keys.keys()];let done=0;const loadStart=now();
  await Promise.all(Array.from({length:6},async()=>{
-  while(queue.length&&isCurrent()){const key=queue.pop();loaded.set(key,await getTile(key,requests));done++;
-   if(isCurrent())postMessage({type:'progress',id:generation,message:'標高取得 '+source.name+' '+done+'/'+keys.size+' タイル',done,total:keys.size});
+  while(queue.length&&isCurrent()){const key=queue.pop(),a=await getTile(key,requests);loaded.set(key,a);byId.set(keys.get(key),a);done++;
+   if(isCurrent()&&(done===keys.size||done%8===0))postMessage({type:'progress',id:generation,message:'標高取得 '+source.name+' '+done+'/'+keys.size+' タイル',done,total:keys.size});
   }
  }));
  if(!isCurrent())return;
@@ -58,9 +71,20 @@ async function resolveSamples(samples,ground,source,stats,isCurrent,requests,fie
  const read=p=>lookup(p,loaded,source.id);
  const localGround=source.smooth?interpolatedHeight(stencil(ground,source),read):null;
  if(ground.h==null&&localGround!=null){ground.h=localGround;ground.source=source.name}
+ // One pixel's height, or null (missing tile or no-data pixel).
+ const px=(gx,gy)=>{const a=byId.get(tileId(gx>>8,gy>>8));if(!a)return null;const i=(((gy&255)*256)+(gx&255))*4;return decodeElevation(a[i],a[i+1],a[i+2])};
  let used=0;
  for(const p of candidates){
-  const h=interpolatedHeight(stencil(p,source),read);
+  let h;
+  const x=p.mx*n-off,y=p.my*n-off,ix=Math.floor(x),iy=Math.floor(y);
+  if(!source.smooth)h=px(ix,iy);
+  else{
+   // Same corners, weights and order as elevationStencil + interpolatedHeight.
+   const fx=x-ix,fy=y-iy,w=[(1-fx)*(1-fy),fx*(1-fy),(1-fx)*fy,fx*fy],cx=[ix,ix+1,ix,ix+1],cy=[iy,iy,iy+1,iy+1];
+   let sum=0,ws=0;h=0;
+   for(let k=0;k<4;k++){if(!(w[k]>1e-12))continue;const v=px(cx[k],cy[k]);if(v==null){h=null;break}sum+=v*w[k];ws+=w[k]}
+   if(h!==null)h=ws>0?sum/ws:null;
+  }
   if(h==null)continue;
   // Reduce false nearby walls caused by vertical offsets between DEM sources.
   const correction=ground.h!=null&&localGround!=null?(ground.h-localGround)*clamp(1-p.d/300,0,1):0;
@@ -175,11 +199,14 @@ export async function handlePartRequest(d){
   st.rays.forEach((row,r)=>index.forEach((i,k)=>heights[r*index.length+k]=row[i].h??row[i].h10??NaN));
   return {heights};
  }
- for(const source of sourcePlan){await resolveSamples(st.samples,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return null}
+ // nearLimit (after a small move): only the rays' near part is sampled; the rest comes
+ // from the previous grid, seen from the new point (main worker).
+ const own=d.nearLimit?st.samples.filter(p=>p.d<=d.nearLimit):st.samples;
+ for(const source of sourcePlan){await resolveSamples(own,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return null}
  const water=includeWater?await resolveWater(st.rays,st.ground,st.distances,isCurrent,requests):null;
  if(!isCurrent())return null;
  const heights=new Float64Array(st.rays.length*n),complete=new Uint8Array(st.rays.length);let valid=0,count=0;
- st.rays.forEach((row,r)=>{let rv=0,rc=0;row.forEach((p,i)=>{heights[r*n+i]=p.h??NaN;if(p.d<10&&p.h==null)return;count++;rc++;if(p.h!=null){valid++;rv++}});complete[r]=rc>0&&rv===rc?1:0});
+ st.rays.forEach((row,r)=>{let rv=0,rc=0;row.forEach((p,i)=>{heights[r*n+i]=p.h??NaN;if(p.d<10&&p.h==null||d.nearLimit&&p.d>d.nearLimit)return;count++;rc++;if(p.h!=null){valid++;rv++}});complete[r]=rc>0&&rv===rc?1:0});
  partStates.delete(from);
  return {heights,complete,water,valid,count,stats:st.stats,failedTiles:st.failedTiles,firstTileError:st.firstTileError};
 }
@@ -204,7 +231,9 @@ function callParts(req){
  }));
 }
 export function cancelParts(id){if(pool)for(const w of pool)w.postMessage({id,cancel:true})}
-async function loadTerrainParts(target,id,rayCount,onCoarse){
+// shift: {base, dx, dy, nearLimit} after a small move from base's point: only the near
+// part of each ray is sampled again.
+async function loadTerrainParts(target,id,rayCount,onCoarse,shift=null){
  const isCurrent=()=>id===generation,ground={lat:target.lat,lon:target.lon,h:null},main={failedTiles:0,firstTileError:null};
  await resolveGround(ground,isCurrent,partRequests(main,isCurrent));
  if(!isCurrent())return null;
@@ -220,17 +249,19 @@ async function loadTerrainParts(target,id,rayCount,onCoarse){
    await onCoarse({target,distances:Float64Array.from(index,i=>distances[i]),heights,refined:heights.map(()=>[]),complete:heights.map(()=>false),water:null,ground:ground.h,source:ground.source,coverage:0,failedTiles:0,firstTileError:null});
   }
  }
- const finalStart=now(),parts=await callParts({...base,phase:'final'});addTime('stage','parts',now()-finalStart);
+ const finalStart=now(),pending=callParts({...base,phase:'final',nearLimit:shift?.nearLimit});
+ let far=null;if(shift){const t=now();far=shiftedGrid(shift.base,shift.dx,shift.dy,distances);addTime('stage','shiftFar',now()-t)}
+ const parts=await pending;addTime('stage','parts',now()-finalStart);
  if(!isCurrent())return null;
  if(!parts.every(Boolean))return loadTerrain(target,isCurrent,rayCount,true,null);
  const n=distances.length,heights=[],complete=[],water=[];let valid=0,count=0,failedTiles=main.failedTiles,firstTileError=main.firstTileError;
  for(const p of parts){
-  for(let r=0;r*n<p.heights.length;r++){heights.push(p.heights.slice(r*n,(r+1)*n));complete.push(p.complete[r]===1)}
+  for(let r=0;r*n<p.heights.length;r++){const row=p.heights.slice(r*n,(r+1)*n);if(far){const f=far.heights[heights.length];for(let k=0;k<n;k++)if(distances[k]>shift.nearLimit)row[k]=f[k]}heights.push(row);complete.push(p.complete[r]===1)}
   water.push(...p.water);valid+=p.valid;count+=p.count;failedTiles+=p.failedTiles;firstTileError??=p.firstTileError;
  }
  const used=name=>parts.reduce((a,p)=>a+(p.stats[name]??0),0);
  const detail=sourcePlan.map(s=>s.name).filter(k=>['1m','5m A','5m B','5m C','10m'].includes(k)&&used(k)>0).join(' / ');
- return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError};
+ return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError,anchor:shift?shift.base:null};
 }
 async function refineTerrain(data,eyeHeight,isCurrent){
  let failedTiles=data.failedTiles,firstTileError=data.firstTileError;
@@ -330,7 +361,7 @@ export async function handleTerrainRequest(e,rayCount=N){
  try{
   if(mode==='light'){await handleLight(e.data,rayCount);return;}
   const key=pointKey({lat,lon}),bk=baseKey(lat,lon,rayCount),hk=heightKey(bk,height);
-  const memoryHit=!force&&retainedBase?.key===key&&retainedBase.heights.length===rayCount;
+  const memoryHit=!force&&retainedBase?.key===key&&retainedBase.heights.length===rayCount,lastBase=retainedBase;
   // A stored finished profile is sent first; the rays behind it load afterwards.
   if(!force&&!(memoryHit&&retained?.eyeHeight===height)){
    const storeStart=now(),stored=await rays().get(hk);addTime('stage','store',now()-storeStart);
@@ -345,9 +376,18 @@ export async function handleTerrainRequest(e,rayCount=N){
    if(!memoryHit){retainedBase=await storedBase(key,lat,lon,rayCount,true);retained=null;if(id!==generation)return}
    if(retainedBase&&stored&&retained?.eyeHeight!==height)retained=withRefined(retainedBase,stored,height);
   }
-  if(force||!(retainedBase?.key===key&&retainedBase.heights.length===rayCount)){const onCoarse=e.data.coarse===false?null:coarse=>project(coarse,height,id,'coarse');
+  if(force||!(retainedBase?.key===key&&retainedBase.heights.length===rayCount)){let onCoarse=e.data.coarse===false?null:coarse=>project(coarse,height,id,'coarse'),shift=null;
+  // A small move (under 3 km) shows the rays already in memory, seen from the new point,
+  // at once instead of waiting for the coarse pass; the real rays follow.
+  const prev=lastBase?.anchor??(lastBase?.target?lastBase:null),moved=prev&&!force&&prev.heights.length===rayCount&&onCoarse?metresBetween(prev.target,{lat,lon}):null;
+  if(moved&&moved.d<3000){
+   const t0=now(),distances=Float64Array.from(coarseIndex(prev.distances),i=>prev.distances[i]),g=shiftedGrid(prev,moved.dx,moved.dy,distances);
+   addTime('stage','shift',now()-t0);
+   await project({target:{lat,lon},distances,heights:g.heights,refined:g.heights.map(()=>[]),complete:g.heights.map(()=>false),water:null,ground:Number.isFinite(g.ground)?g.ground:prev.ground,source:prev.source,coverage:0,failedTiles:0,firstTileError:null},height,id,'coarse');
+   if(id!==generation)return;onCoarse=null;shift={base:prev,dx:moved.dx,dy:moved.dy,nearLimit:Math.max(2000,5*moved.d)};
+  }
   // parts:false (tests) runs the single-worker path the parts must match.
-  const data=e.data.parts===false?await loadTerrain({lat,lon},()=>id===generation,rayCount,true,onCoarse):await loadTerrainParts({lat,lon},id,rayCount,onCoarse);if(!data||id!==generation)return;retainedBase=data;retained=null;if(!data.failedTiles)rays().put(bk,packBase(data))}
+  const data=e.data.parts===false?await loadTerrain({lat,lon},()=>id===generation,rayCount,true,onCoarse):await loadTerrainParts({lat,lon},id,rayCount,onCoarse,shift);if(!data||id!==generation)return;retainedBase=data;retained=null;if(!data.failedTiles)rays().put(bk,packBase(data))}
   if(!retained||retained.eyeHeight!==height){const refineStart=now();const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;addTime('stage','refine',now()-refineStart);}
   if(id===generation)postMessage({type:'progress',id,message:'稜線を計算中'});
  const profile=await project(retained,height,id);
