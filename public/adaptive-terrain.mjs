@@ -24,12 +24,24 @@ export function selectRidgeWindows(distances,heights,eye,policy=RIDGE_POLICY){
 }
 // Retain coarse data when fine tiles are unavailable. New missing samples
 // remain explicit gaps; never bridge them by inventing elevations.
+// The base samples with the extra ones merged in by distance: an extra sample replaces a
+// base one at the same distance when its height is known, and adds one where there is
+// none. (A merge of two sorted lists; the same result as collecting all into one map.)
 export function mergeRaySamples(distances,heights,extra){
  if(!extra?.length)return {distances,heights};
- const values=new Map(Array.from(distances,(d,i)=>[d,heights[i]]));
- for(const p of extra)if(Number.isFinite(p.h)||!values.has(p.d))values.set(p.d,p.h);
- const ds=[...values.keys()].sort((a,b)=>a-b);
- return {distances:Float64Array.from(ds),heights:Float64Array.from(ds,d=>values.get(d))};
+ const inBase=d=>{let lo=0,hi=distances.length-1;while(lo<=hi){const m=(lo+hi)>>1;if(distances[m]===d)return m;if(distances[m]<d)lo=m+1;else hi=m-1}return -1};
+ const add=new Map();
+ for(const p of extra)if(Number.isFinite(p.h)||!(add.has(p.d)||inBase(p.d)>=0))add.set(p.d,p.h);
+ const keys=[...add.keys()].sort((a,b)=>a-b),n=distances.length;
+ let size=n;for(const d of keys)if(inBase(d)<0)size++;
+ const ds=new Float64Array(size),hs=new Float64Array(size);
+ let i=0,j=0,k=0;
+ while(i<n||j<keys.length){
+  if(j>=keys.length||i<n&&distances[i]<keys[j]){ds[k]=distances[i];hs[k++]=heights[i++]}
+  else if(i<n&&distances[i]===keys[j]){ds[k]=keys[j];hs[k++]=add.get(keys[j++]);i++}
+  else{ds[k]=keys[j];hs[k++]=add.get(keys[j++])}
+ }
+ return {distances:ds,heights:hs};
 }
 // Group native DEM requests by tile. Give tiles serving more directions
 // priority, with a stable key tie-break. Bound network and memory use.
