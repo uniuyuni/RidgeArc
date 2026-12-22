@@ -121,9 +121,27 @@ export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
 }
 // Painterly sky grade over the physical clear sky: deeper blue-violet above, warm
 // orange and pink toward the horizon when the sun is low. Strength fades by day.
-export function paintSky(c,w,h,horizonY,degree,sun){
+// viewAz: the view's centre azimuth, for the sun's glow (sample: bright yellow to orange
+// around a low sun, easing into blue-green above). The glow fades as the sun climbs and
+// is gone soon after sunset; a high sun leaves the sky as it is.
+let skyOverlay=null;
+export function paintSky(c,w,h,horizonY,degree,sun,viewAz=null){
  const low=clamp(1-(sun.alt-2)/18,0,1)*clamp((sun.alt+8)/6,0,1);if(!(low>0))return;
- const g=c.createLinearGradient(0,horizonY-30*degree,0,horizonY);
- g.addColorStop(0,`rgba(78,86,158,${.6*low})`);g.addColorStop(.6,`rgba(222,128,148,${.4*low})`);g.addColorStop(1,`rgba(255,152,84,${.4*low})`);
- c.save();c.fillStyle=g;c.fillRect(0,0,w,h);c.restore();
+ const glow=viewAz==null?0:clamp(1-(sun.alt-4)/14,0,1)*clamp((sun.alt+2)/3,0,1);
+ // The whole overlay (the grade and the glow) is drawn small, kept while the view and the
+ // sun stay within a few hundredths of a degree, and scaled up in one draw.
+ const k=8,sw=Math.ceil(w/k),sh=Math.ceil(h/k),r2=v=>Math.round(v*50)/50,key=[sw,sh,r2(horizonY),r2(degree),r2(sun.az),r2(sun.alt),viewAz==null?'':r2(viewAz)].join('/');
+ if(skyOverlay?.key!==key){
+  const small=new OffscreenCanvas(sw,sh),g=small.getContext('2d');
+  const lg=g.createLinearGradient(0,(horizonY-30*degree)/k,0,horizonY/k);
+  lg.addColorStop(0,`rgba(70,108,138,${.55*low})`);lg.addColorStop(.6,`rgba(222,140,140,${.35*low})`);lg.addColorStop(1,`rgba(255,160,84,${.4*low})`);
+  g.fillStyle=lg;g.fillRect(0,0,sw,sh);
+  if(glow>0){
+   const x=(w/2+(((sun.az-viewAz)%360+540)%360-180)*degree)/k,y=(horizonY-sun.alt*degree)/k,r=28*degree/k,rg=g.createRadialGradient(x,y,0,x,y,r);
+   rg.addColorStop(0,`rgba(255,226,120,${.75*glow})`);rg.addColorStop(.25,`rgba(255,200,100,${.5*glow})`);rg.addColorStop(.6,`rgba(250,160,90,${.18*glow})`);rg.addColorStop(1,'rgba(250,150,90,0)');
+   g.fillStyle=rg;g.fillRect(0,0,sw,sh);
+  }
+  skyOverlay={key,small};
+ }
+ c.save();c.imageSmoothingEnabled=true;c.drawImage(skyOverlay.small,0,0,sw*k,sh*k);c.restore();
 }
