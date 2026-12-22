@@ -1,7 +1,7 @@
 import {getTile,tileStats} from './terrain-store.mjs';
-import {packSurfaces,packedBuffers} from './profile-flat.mjs';
+import {packSurfaces,packedBuffers,concatPacked} from './profile-flat.mjs';
 import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
-import {refineRidges,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
+import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
 import {DEG,clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
@@ -216,6 +216,8 @@ export async function handlePartRequest(d){
  const {id,phase,lat,lon,from,to,ground:g,includeWater}=d;
  generation=id;if(d.cancel)return null;
  const isCurrent=()=>id===generation,key=[lat,lon,from,to].join('/');
+ if(phase==='plan')return planRidgeRays({target:{lat,lon},distances:d.distances,rows:d.rows,from,ground:d.groundH,step,eyeHeight:d.eyeHeight,isCurrent});
+ if(phase==='project')return projectRange(d,isCurrent);
  let st=partStates.get(from);
 
  if(phase==='coarse'||st?.key!==key){st={key,failedTiles:0,firstTileError:null,stats:{},ground:{lat,lon,h:g.h,source:g.source},...partRays({lat,lon},from,to)};partStates.set(from,st)}
@@ -254,10 +256,11 @@ function partPool(){
   return w;
  });
 }
-function callParts(req){
+// extra(from,to): data only that part needs (rows of its rays), added to its request.
+function callParts(req,extra=null,parts=PARTS){
  const ws=partPool();
- return Promise.all(Array.from({length:PARTS},(_,k)=>{
-  const part={...req,from:Math.floor(req.rayCount*k/PARTS),to:Math.floor(req.rayCount*(k+1)/PARTS)};
+ return Promise.all(Array.from({length:parts},(_,k)=>{
+  const from=Math.floor(req.rayCount*k/parts),to=Math.floor(req.rayCount*(k+1)/parts),part={...req,from,to,...extra?.(from,to)};
   if(!ws)return handlePartRequest(part);
   const key=req.id+'/'+req.phase+'/'+k;
   return new Promise(res=>{ws[k].waiting.set(key,res);ws[k].postMessage({...part,key})});
@@ -301,7 +304,11 @@ async function loadTerrainParts(target,id,rayCount,onCoarse,shift=null){
 async function refineTerrain(data,eyeHeight,isCurrent){
  let failedTiles=data.failedTiles,firstTileError=data.firstTileError;
  const requests={onFailure:e=>{failedTiles++;firstTileError??=(e?.key?e.key+'：':'')+(e?.message??'原因不明')},onRetry:e=>{if(isCurrent())postMessage({type:'progress',id:generation,phase:'retry',message:'通信不安定・再試行 '+e.attempt+'/'+e.max+'：'+(e.key?e.key+'：':'')+e.message,attempt:e.attempt,max:e.max})}};
- const refined=await refineRidges({target:data.target,distances:data.distances,heights:data.heights,ground:data.ground,step,eyeHeight,isCurrent,fetchTile:key=>getTile(key,requests),onProgress:(done,total)=>{if(isCurrent())postMessage({type:'progress',id:generation,message:'稜線詳細DEM '+done+'/'+total+' タイル',done,total})}});
+ // The rays' ridge windows are planned in the part workers (by direction); the tiles
+ // are then read here in the same order as from one plan of all rays.
+ const plans=await callParts({id:generation,phase:'plan',lat:data.target.lat,lon:data.target.lon,rayCount:data.heights.length,distances:data.distances,groundH:data.ground,eyeHeight},(from,to)=>({rows:data.heights.slice(from,to)}));
+ if(!isCurrent()||plans.some(p=>!p))return null;
+ const refined=await refineRidges({target:data.target,distances:data.distances,heights:data.heights,ground:data.ground,step,eyeHeight,isCurrent,plans,fetchTile:key=>getTile(key,requests),onProgress:(done,total)=>{if(isCurrent())postMessage({type:'progress',id:generation,message:'稜線詳細DEM '+done+'/'+total+' タイル',done,total})}});
  if(!refined||!isCurrent())return null;
  const complete=data.complete.map((value,i)=>value&&!refined.rows[i].some(p=>!Number.isFinite(p.h)));
  return {...data,complete,failedTiles,firstTileError,refined:refined.rows,refinement:refined.stats,eyeHeight};
@@ -312,7 +319,7 @@ let retainedBase=null,retained=null,lightRetained=null;
 // tile decoding itself is covered by the map-tile cache's own lifetime.
 // The model covers every path that makes a stored record: one worker and the direction
 // parts (a change there invalidates what earlier versions stored).
-const RAY_MODEL=rayModel(['v2',seaGround,loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+const RAY_MODEL=rayModel(['v2',seaGround,loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,planRidgeRays,projectRange,projectRays,concatPacked,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
 // Opened on first use: the part workers import this module but never store.
 let store=null;const rays=()=>store??=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
 // Tests inject a memory backend.
@@ -357,28 +364,49 @@ async function handleLight({id,lat,lon,date,force},rayCount){
  const analysis=lightDay(lightRetained,date,lat,lon);
  if(id===generation)postMessage({type:'light',id,profile:lightRetained,analysis,date});
 }
+// Rays from..to-1 seen from the eye: their visible faces with slopes, packed. rows holds
+// the base heights of rays rowStart.. (wrapping), at least SLOPE_REACH rays either side
+// (faceSlopes looks that far); refined and water are this range's own.
+const SLOPE_REACH=60;// faceSlopes' widest reach (k ≤ 60 rays)
+export async function projectRange(d,isCurrent=()=>true){
+ const {distances,refined,water,ground,height,from,to,n}=d,rows=new Array(n);
+ for(let j=0;j<d.rows.length;j++)rows[((d.rowStart+j)%n+n)%n]=d.rows[j];
+ const surfaces=[];
+ for(let i=from;i<to;i++){
+  const ray=mergeRaySamples(distances,rows[i],refined[i-from]);const s=projectTerrainRay(ray.distances,ray.heights,ground,height,true);
+  // Lateral slope over ±1.5° so single-ray DEM noise does not stripe the shading.
+  faceSlopes(s.segments,ray,distances,rows,i,step);
+  const peak=s.segments.at(-1);
+  s.water=water?.[i-from]??[];
+  s.peak=peak?{distance:peak.d,altitude:s.angle,elevation:ray.heights[ray.distances.indexOf(peak.d)]}:null;
+  surfaces.push(s);
+  if((i-from)%120===119){await pause();if(!isCurrent())return null}
+ }
+ return packSurfaces(surfaces);
+}
+// All rays, split by direction over `parts` part workers (here when there are none); the
+// same bytes for any split (tests/ray-store.test.mjs).
+export async function projectRays(data,height,isCurrent=()=>true,parts=PARTS,id=generation){
+ const n=data.heights.length,req={id,phase:'project',rayCount:n,n,distances:data.distances,ground:data.ground,height};
+ const extra=(from,to)=>{const rowStart=from-SLOPE_REACH,rows=[];for(let r=rowStart;r<to+SLOPE_REACH&&rows.length<n;r++)rows.push(data.heights[((r%n)+n)%n]);
+  return {rowStart,rows,refined:data.refined.slice(from,to),water:data.water?data.water.slice(from,to):null}};
+ const ws=partPool();
+ const list=ws&&parts===PARTS?await callParts(req,extra):await Promise.all(Array.from({length:parts},(_,k)=>{const from=Math.floor(n*k/parts),to=Math.floor(n*(k+1)/parts);return projectRange({...req,from,to,...extra(from,to)},isCurrent)}));
+ if(!isCurrent()||list.some(p=>!p))return null;
+ return concatPacked(list);
+}
 // The latest coarse heights, so cast shadows can be drawn before the final rays arrive.
 let coarseShadowBase=null;
 async function project(data,height,id,stage='final'){
  const projectStart=now();
  if(stage==='coarse'&&data.target)coarseShadowBase={key:pointKey(data.target),distances:data.distances,heights:data.heights};
- const surfaces=[];
- for(let i=0;i<data.heights.length;i++){
-  const ray=mergeRaySamples(data.distances,data.heights[i],data.refined[i]);const s=projectTerrainRay(ray.distances,ray.heights,data.ground,height,true);
-  const n=data.heights.length;// Lateral slope over ±1.5° so single-ray DEM noise does not stripe the shading.
-  faceSlopes(s.segments,ray,data.distances,data.heights,i,step);
-  const peak=s.segments.at(-1);
-  s.water=data.water?.[i]??[];
-  s.peak=peak?{distance:peak.d,altitude:s.angle,elevation:ray.heights[ray.distances.indexOf(peak.d)]}:null;
-  surfaces.push(s);
-  if(i%120===119){await pause();if(id!==generation)return;}
- }
- if(id!==generation)return;
+ const packed=await projectRays(data,height,()=>id===generation,PARTS,id);
+ if(!packed||id!==generation)return;
  // Flat typed arrays are transferred rather than cloned (design 4.2).
- const packed=packSurfaces(surfaces);
  addTime('stage',stage==='final'?'project':'coarseProject',now()-projectStart);
  const t=timing&&{stage,...timing.stage,sources:timing.sources,totalMs:now()-timing.start,tiles:Object.fromEntries(Object.entries(tileStats).map(([k,v])=>[k,+(v-(timing.tiles[k]??0)).toFixed(1)])),sentAt:performance.timeOrigin+now()};
- const message={stage,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections:surfaces.filter(s=>s.water.length).length,packed,total:surfaces.map(s=>s.angle),height};
+ let waterDirections=0;for(let i=0;i<packed.count;i++)if(packed.waterOffsets[i+1]>packed.waterOffsets[i])waterDirections++;
+ const message={stage,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections,packed,total:Array.from(packed.angle),height};
  // Copy for the store before the buffers are transferred.
  const kept={...message,packed:structuredClone(packed)};
  postMessage({type:'profile',id,timing:t,...message},packedBuffers(packed));

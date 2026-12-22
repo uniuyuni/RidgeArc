@@ -16,6 +16,15 @@ export function packSurfaces(surfaces){
  }
  return {count:n,segOffsets,seg,waterOffsets,water,angle,peak};
 }
+// Packed ray ranges (in ray order) joined into one, as packSurfaces of all would give.
+export function concatPacked(list){
+ if(list.length===1)return list[0];
+ const count=list.reduce((a,p)=>a+p.count,0),segOffsets=new Uint32Array(count+1),waterOffsets=new Uint32Array(count+1);
+ const cat=(name,T)=>{const out=new T(list.reduce((a,p)=>a+p[name].length,0));let o=0;for(const p of list){out.set(p[name],o);o+=p[name].length}return out};
+ let r=0,so=0,wo=0;
+ for(const p of list){for(let i=1;i<=p.count;i++){segOffsets[r+i]=so+p.segOffsets[i];waterOffsets[r+i]=wo+p.waterOffsets[i]}r+=p.count;so+=p.segOffsets[p.count];wo+=p.waterOffsets[p.count]}
+ return {count,segOffsets,seg:cat('seg',Float64Array),waterOffsets,water:cat('water',Float64Array),angle:cat('angle',Float64Array),peak:cat('peak',Float64Array)};
+}
 export function packedBuffers(p){return [p.segOffsets.buffer,p.seg.buffer,p.waterOffsets.buffer,p.water.buffer,p.angle.buffer,p.peak.buffer]}
 function surfaceAt(p,i){
  const segments=[];for(let k=p.segOffsets[i]*SEG,end=p.segOffsets[i+1]*SEG;k<end;k+=SEG){const q={hi:p.seg[k+4],m:p.seg[k+2],b:p.seg[k+3],d:p.seg[k+1],near:p.seg[k]};if(!Number.isNaN(p.seg[k+5])){q.gx=p.seg[k+5];q.gy=p.seg[k+6];q.elev=p.seg[k+7]}segments.push(q)}
