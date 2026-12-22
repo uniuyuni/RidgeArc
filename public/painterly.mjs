@@ -3,11 +3,13 @@
 import {skyRGB} from './clear-sky.mjs';
 
 const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+// Colour at t (0..1) on a list of [t, rgb] stops, smooth between stops.
+const ramp=(stops,t)=>{let k=1;while(k<stops.length-1&&t>stops[k][0])k++;const [t0,a]=stops[k-1],[t1,b]=stops[k],u=clamp((t-t0)/(t1-t0),0,1);return mix(a,b,u*u*(3-2*u))};
 // The owner chose the layered evening style (2026-12-19).
 export const PAINT_STYLES={
  // Layered evening (owner's sample image): one colour ramp per depth layer, split into
  // sunlit and shaded sides by the ridges running down, a snow cap above the snow line.
- layers:{label:'夕景の層',land:[22,22,54],far:[92,80,146],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
+ layers:{label:'夕景の層',evening:[[0,[24,26,60]],[.62,[44,44,90]],[.86,[118,88,124]],[1,[170,120,122]]],day:[[0,[28,34,60]],[.62,[52,58,96]],[.86,[96,102,140]],[1,[146,156,184]]],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
 };
 
 // Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
@@ -34,12 +36,19 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // Colours by depth, as in a painting: near ranges dark, far ranges lighter and closer to
  // the sky; within the view, high ground lighter (top) and low ground darker (bottom).
  const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
- const depthT=distance=>clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
+ // Depth as a painting reads it: from the nearest to the farthest ranges seen from this
+ // point (setDepthRange, from all directions, so it does not change as the view turns),
+ // on a log scale; nearest range 0, farthest 1.
+ let dLo=500,dHi=60000;
+ const depthT=distance=>clamp(Math.log(Math.max(distance,1)/dLo)/Math.log(dHi/dLo),0,1);
+ const setDepthRange=(lo,hi)=>{if(hi>lo*1.5){dLo=lo;dHi=hi}};
  function tone(t){
   // Far ranges clearly lighter than near ones, so neighbouring ridges separate. The sky
   // colour is laid over per direction afterwards (veilAt, haze), as aerial perspective.
-  const body=mix(style.land,style.far,Math.pow(t,1.3));
-  const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*1.12*dusk)),bottom=body.map(v=>v*.5*dusk);
+  // Layer colours by depth as in the owner's sample: near deep blue-violet, middle mauve,
+  // far a light rose close to the sky; cooler and bluer by day.
+  const body=mix(ramp(style.day,t),ramp(style.evening,t),low);
+  const top=mix(body,light.map(v=>Math.max(v,1)),.12*up*(.4+.6*low)).map(v=>Math.min(255,v*1.08*dusk)),bottom=body.map(v=>v*.66*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
   const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(mix(style.snow,light.map(v=>Math.max(v,1)),.28*up*low),body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
   return {top,bottom,snow};
@@ -71,14 +80,14 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // Aerial perspective (owner's sample): each layer fades into the sky just above the
  // horizon in its own direction, far ranges almost into the sky, so they glow warm toward
  // the sun and stay cool away from it.
- const veilAt=t=>clamp(.02+.62*t*t*t,0,.7)*(.6+.4*low)*Math.max(.25,dusk);
+ const veilAt=t=>clamp(.12*t*t*t,0,.12)*Math.max(.25,dusk);
  // Glow of a low sun: the air and ranges around it brighten in the sunlight colour.
- const glowStrength=up*low*.16,glowColor=light.map(v=>Math.max(v,1));
+ const glowStrength=up*low*.1,glowColor=light.map(v=>Math.max(v,1));
  // What a layer fades into: the sky above the horizon in its direction, a step darker,
  // and darker still toward a low sun, so backlit far ranges stay readable against the
  // bright sky as in the sample (silhouettes in haze).
  const veilColor=az=>{const back=Math.max(0,Math.cos((sun.az-az)*DEG)),k=.8-.28*back*low*up;return haze(az).map(v=>v*k)};
- return {style,haze,veilColor,depthT,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
+ return {style,haze,veilColor,depthT,setDepthRange,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
 }
 // Reflection on water (design: the sky and the sun mirrored, faint): the clear sky at
 // the mirrored altitude on a coarse grid, a soft mirrored sun, limited to visible water.

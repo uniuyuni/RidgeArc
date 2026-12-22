@@ -207,11 +207,12 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
   let fv=128;if(facet[i+3]){bil(soft,px_,py_,tmp);const u=tmp[1]/255;if(u>.002){bil(facetSoft,px_,py_,tmp);fv=facet[i]*(1-u)+(tmp[1]?tmp[0]/tmp[1]*255:128)*u}else fv=facet[i]}
   const strength=facet[i+3]?Math.abs(fv-128)/127:0;
   if(strength>.01){const up=fv>=128,col=up?lit:dark,w=strength*(up?.16*(1-sh):.2);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
-  if(sh>0){const f=1-.3*sh;r=(r*f)*(1-.14*sh)+dark[0]*.14*sh;g=(g*f)*(1-.14*sh)+dark[1]*.14*sh;bl=(bl*f)*(1-.14*sh)+dark[2]*.14*sh}
+  // Far shadows are lighter: the air between softens them, as in the sample's backlit ranges.
+  if(sh>0){const sd=sh*(1-.6*(D*D/65025)),f=1-.3*sd;r=(r*f)*(1-.14*sd)+dark[0]*.14*sd;g=(g*f)*(1-.14*sd)+dark[1]*.14*sd;bl=(bl*f)*(1-.14*sd)+dark[2]*.14*sd}
  // Aerial perspective toward the sky in this column's direction, then the sun's glow,
   // then a faint brush grain that moves with the land.
   const vt=paint.veilAt(D/255),hz=hazeCol[px_];r+=(hz[0]-r)*vt;g+=(hz[1]-g)*vt;bl+=(hz[2]-bl)*vt;
-  if(gs>0){const dx=(px_-geo.sunX)/geo.degree,dy=(py_-geo.sunY)/geo.degree,q=gs*Math.exp(-(dx*dx+2.2*dy*dy)/(2*10*10))*Math.pow(D/255,2);if(q>.004){r+=(gc[0]-r)*q;g+=(gc[1]-g)*q;bl+=(gc[2]-bl)*q}}
+  if(gs>0){const dx=(px_-geo.sunX)/geo.degree,dy=(py_-geo.sunY)/geo.degree,q=gs*Math.exp(-(dx*dx+2.2*dy*dy)/(2*10*10))*(D*D/65025);if(q>.004){r+=(gc[0]-r)*q;g+=(gc[1]-g)*q;bl+=(gc[2]-bl)*q}}
   const gn=1+.035*brush[((py_&127)<<8)|(((px_+brushShift)%256+256)%256)];
   o[i]=r*gn;o[i+1]=g*gn;o[i+2]=bl*gn;o[i+3]=a;
  }
@@ -265,6 +266,17 @@ export function displayWater(ranges){
  const out=[];
  for(const [a,b] of ranges??[]){const last=out.at(-1);if(last&&a-last[1]<=Math.max(40,.12*last[1]))last[1]=Math.max(last[1],b);else out.push([a,b])}
  return out;
+}
+// Distances of the land seen from this point, all directions: the 5th and 95th
+// percentile, once per profile (keyed by its surfaces, which stay the same object). Sets the painted depth scale.
+const depthRanges=new WeakMap();
+function depthRange(profile,eye){
+ let r=depthRanges.get(profile.surfaces);if(r)return r;
+ const ds=[];
+ for(let i=0;i<profile.surfaces.length;i+=2){let previous=-Infinity;for(const p of profile.surfaces[i].segments){if(p.hi>previous&&p.d>200)ds.push(p.d);previous=Math.max(previous,p.hi)}}
+ ds.sort((a,b)=>a-b);
+ r=ds.length>20?[ds[Math.floor(ds.length*.05)],ds[Math.floor(ds.length*.95)]]:[500,60000];
+ depthRanges.set(profile.surfaces,r);return r;
 }
 export function rayBands(surface,eye){
  const out=new Map();let previous=-Infinity;
@@ -359,6 +371,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.
+ if(paint){const [lo,hi]=depthRange(profile,eye);paint.setDepthRange(lo,hi)}
  const neutral=paint?paint.tone(paint.depthT(20000)).bottom.map(Math.round):shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
  // Painted: the neutral fill sits 1.5 px below the skyline so its antialiased edge never
  // shows as a dark outline above the painted layers.
@@ -462,8 +475,10 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
    // Coverage from each layer's whole outline in one fill: no seams between its faces.
    cm.save();cm.globalCompositeOperation=group.kind==='land'?'source-over':'destination-out';cm.fillStyle='#fff';cm.fill(all);cm.restore();
    if(group.kind==='land'){um.save();um.clip(all);um.fillStyle='#fff';drawFacets(fm,um,all,group.painted,paint,paint.sideAt(group.depth),view,w,h,scale);um.restore()}else{fm.save();fm.globalCompositeOperation='destination-out';fm.fill(all);fm.restore()}
-   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore()}
-   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(all)}
+   // Water faces are stroked in their own colour too: the antialiased seams between
+   // distance bins otherwise showed as thin lines across the water.
+   if(group.kind==='water'){c.fillStyle=c.strokeStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.lineWidth=.8;c.fill(all);c.stroke(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore()}
+   if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle=m.strokeStyle='#fff';m.lineWidth=.8;m.fill(all);if(group.kind==='water')m.stroke(all)}
   }
   for(const [fill,faces] of group.faces){
    c.fillStyle=fill;c.beginPath();
