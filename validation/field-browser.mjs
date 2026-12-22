@@ -578,7 +578,16 @@ try{
   await p2.mouse.move(tc.x+tc.width/2,tc.y+tc.height/2);await p2.mouse.down();
   for(let i=1;i<=15;i++){await p2.mouse.move(tc.x+tc.width/2+i*8,tc.y+tc.height/2);await p2.waitForTimeout(16)}
   await p2.mouse.up();
-  await ready();assert.notEqual(await keyOf(),afterPan,'a new time gets its own picture after the drag');
+  await ready();const afterTime=await keyOf();assert.notEqual(afterTime,afterPan,'a new time gets its own picture after the drag');
+  // A settings switch ends with a picture for the new setting, never the old one kept.
+  const setLayer=async(name,on)=>{await p2.locator('[data-sheet=settings]').click();if(!await p2.locator('[data-layer="'+name+'"]').isVisible())await p2.locator('[data-settings-tab=layers]').click();const box=p2.locator('[data-layer="'+name+'"]');if(!await box.isVisible())await p2.locator('details').filter({has:box}).locator('summary').click();if(on)await box.check();else await box.uncheck();await p2.locator('#close').click()};
+  // Shading is on by default.
+  await setLayer('日照・陰影',false);await ready();const flat=await keyOf();assert.notEqual(flat,afterTime,'turning shading off gets its own picture');
+  await setLayer('日照・陰影',true);await ready();assert.equal(await keyOf(),afterTime,'turning it on again shows the shaded picture');
+  await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('standard');await p2.locator('#close').click();
+  await ready();const standard=await keyOf();assert.ok(!standard.includes('layers'),'the standard look gets its own picture');
+  await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('layers');await p2.locator('#close').click();
+  await ready();assert.equal(await keyOf(),afterTime,'back to the painted look');
   await p2.close();
  }
  assert.deepEqual(errors,[]);

@@ -124,7 +124,7 @@ function requestPaint(req){
  if(paintPending)return;
  try{
   if(!paintWorker){paintWorker=new Worker(new URL('../terrain-paint-worker.mjs',import.meta.url),{type:'module'});paintWorker.onmessage=e=>{const m=e.data;if(m.id!==paintPending?.id)return;const done=paintPending;paintPending=null;
-   if(!m.missing&&m.data){const cv=document.createElement('canvas');cv.width=m.data.width;cv.height=m.data.height;cv.getContext('2d').putImageData(m.data,0,0);textureCache={key:done.key,compat:done.compat,view:done.view,image:cv}}
+   if(!m.missing&&m.image){textureCache?.image?.close?.();textureCache={key:done.key,compat:done.compat,view:done.view,point:done.point,image:m.image}}
    if(paintWanted&&paintWanted.key!==done.key)requestPaint(paintWanted);draw()};paintWorker.onerror=()=>{paintWorker=null;paintPending=null}}
   if(paintWorkerRevision!==profileRevision){paintWorker.postMessage({type:'profile',revision:profileRevision,profile:{packed:profile.packed,total:profile.total,ground:profile.ground,height:profile.height}});paintWorkerRevision=profileRevision}
   paintPending={...req,id:++paintId};paintWorker.postMessage({...req.msg,type:'paint',id:paintId,key:req.key,revision:profileRevision});
@@ -136,15 +136,17 @@ function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
  // one stands in (checked by validation/field-browser.mjs).
  const mark=v=>{if(c.canvas.dataset)c.canvas.dataset.terrainKey=v};
  if(t?.key===key){c.drawImage(t.image,0,0,w,h);mark(key);return}
- // Painted: asked of the worker; until it answers, the last picture (if the same size).
- if(paintReq&&t&&t.compat.split('/').slice(1).join('/')===compat.split('/').slice(1).join('/')&&profile?.packed){
-  drawMovedTexture(c,w,h,t,view);mark('moved');requestPaint({key,compat,view,msg:paintReq});return;
+ // Painted: always made by the worker, never here (a picture takes ~0.3 s). Until it
+ // answers, the last picture of the same point and size stands in, moved to the current
+ // view (also across a change of layers or style); for a new point, or before the first
+ // picture, only the sky shows ('pending'): never a picture of another place.
+ if(paintReq&&profile?.packed){
+  const point=state.lat+'/'+state.lon;
+  if(t&&t.point===point&&t.compat.split('/')[1]===String(w)&&t.compat.split('/')[2]===String(h)){drawMovedTexture(c,w,h,t,view);mark('moved')}else mark('pending');
+  requestPaint({key,compat,view,point,msg:paintReq});return;
  }
  if(t&&t.compat===compat&&!textureSettled){drawMovedTexture(c,w,h,t,view);mark('moved');settleLater();return}
- clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);mark(key);
- // Painted: the first picture is made here so there is one at once; the worker's copy
- // replaces it, so what stays on screen always comes from the same place.
- if(paintReq&&profile?.packed)requestPaint({key,compat,view,msg:paintReq});
+ clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,point:state.lat+'/'+state.lon,image:make()};c.drawImage(textureCache.image,0,0,w,h);mark(key);
 }
 // The shadow answer as plain data for the paint worker (the same one paintContext uses).
 function paintShadowData(){const t=lastShadowUsed;return t?{key:t.key,i0:t.i0,count:t.count,rays:t.rays,distances:t.distances,margins:t.margins}:null}
@@ -301,7 +303,7 @@ function drawLoupeScene(c,w,h){
  if(state.layers.has('太陽の軌跡'))path(false);
  if(state.layers.has('太陽')&&s.alt>=-3){const [x,y]=coords(s),r=solarDisplayRadius(s,state,w,sunOptions),v=visibility(profile,s);if(sunOptions.glow)drawSolarGlow(c,x,y,r,solarGlowOpacity(v));if(disk()){c.fillStyle=sunOptions.glow?'#ffffed':'#fff0c7';c.fill()}}
  let shade=sceneLight.sync(profile?.stage==='coarse'?null:profile,profileRevision,state,w,h,dateString(),state.renderer!=='mesh'&&state.layers.has('日照・陰影')&&paintStyle==='standard'),sceneStatus=$('sceneStatus');const meshActive=state.renderer==='mesh';meshPreview.setLodStep(meshSettings.meshStep);meshPreview.sync({lat:state.lat,lon:state.lon},state.az,meshActive,!!profile||isSearchLab,state.subject,isSearchLab?'allAround':meshSettings.coverage,isSearchLab,!!searchLab?.dragging?.());const meshDrawn=meshActive&&meshPreview.paint(c,w,h,state,profile,{...meshSettings,distanceColor:state.layers.has('距離色'),date:dateString(),minute:state.time*60});if(meshDrawn){const link=meshPreview.comparison(state);if(link)$('meshCompare').href=link}$('ridge').dataset.activeRenderer=meshDrawn?'mesh':state.renderer==='ray'?'ray':'vector';sceneStatus.hidden=!meshActive&&!sceneLight.status();sceneStatus.textContent=meshActive?meshPreview.status()+' / '+(meshDrawn?'3D表示':'従来表示')+(isSearchLab&&labSearch.active&&searchLab?.kind()==='location'&&!profile?'・稜線詳細は撮影情報で計算':'・探索/稜線判定は既存DEM')+(meshDrawn&&meshPreview.seaMode(meshSettings.seaMode)==='continuous'?' / 海面背景補完（表示のみ）':'')+(meshDrawn?' / 視点は3D標高（探索は既存標高）':'')+(isSearchLab?' / 試用：影の再計算なし':'')+(sceneLight.status()?' / '+sceneLight.status():''):sceneLight.status();
- if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??''):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint),paint&&state.renderer!=='ray'?{style:paintStyle,view:{az:state.az,pitch:state.pitch,fov:state.fov},sun:{az:s.az,alt:s.geo},eye:(state.ground??0)+state.height,date:dateString(),shading:state.layers.has('日照・陰影'),shadow:state.layers.has('日照・陰影')?paintShadowData():null,w,h,distanceColor:state.layers.has('距離色'),pixelRatio:Math.min(devicePixelRatio||1,2),step:360/profile.total.length}:null);if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
+ if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??'')+'/'+(state.layers.has('日照・陰影')?'lit':'flat'):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint),paint&&state.renderer!=='ray'?{style:paintStyle,view:{az:state.az,pitch:state.pitch,fov:state.fov},sun:{az:s.az,alt:s.geo},eye:(state.ground??0)+state.height,date:dateString(),shading:state.layers.has('日照・陰影'),shadow:state.layers.has('日照・陰影')?paintShadowData():null,w,h,distanceColor:state.layers.has('距離色'),pixelRatio:Math.min(devicePixelRatio||1,2),step:360/profile.total.length}:null);if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
  if(state.layers.has('稜線輪郭')){c.strokeStyle='#f16b70';c.lineWidth=1;c.beginPath();let last=false;for(let x=0;x<=w;x+=1){let y=terrainY(x,w,h);if(!Number.isFinite(y)){last=false;continue}last?c.lineTo(x,y):c.moveTo(x,y);last=true}c.stroke()}
  if(state.layers.has('遮蔽中の太陽・軌跡')){if(state.layers.has('太陽の軌跡'))path(true);if(state.layers.has('太陽')&&s.alt>=-3){c.save();c.beginPath();for(let x=0;x<w;x+=1){let y=terrainY(x,w,h);if(Number.isFinite(y)&&y<h)c.rect(x,Math.max(0,y),1.2,h-Math.max(0,y))}c.clip();if(disk()){c.strokeStyle='#f4dfb4';c.setLineDash([3,4]);c.stroke()}c.restore()}}
  }

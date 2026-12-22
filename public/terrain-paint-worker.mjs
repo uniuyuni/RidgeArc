@@ -14,6 +14,6 @@ self.onmessage=e=>{
  const t0=performance.now();
  const paint=paintContext(m.style,m.view,m.sun,m.eye,m.date,m.shading,m.shadow);
  const canvas=vectorTerrainTexture(profile,m.view,m.w,m.h,m.distanceColor,null,m.pixelRatio,m.step,paint);
- const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
- postMessage({type:'painted',id:m.id,key:m.key,data,ms:performance.now()-t0},[data.data.buffer]);
+ const image=canvas.transferToImageBitmap();
+ postMessage({type:'painted',id:m.id,key:m.key,image,ms:performance.now()-t0},[image]);
 };
