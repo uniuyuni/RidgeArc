@@ -1,6 +1,9 @@
 // Painterly colouring of the silhouette landscape (design 4.4). Display only:
 // colours and overlays; the measured geometry and every analysis stay as they are.
 import {skyRGB} from './clear-sky.mjs';
+// A 2D canvas on the page, or an OffscreenCanvas in a worker (the painted terrain is
+// drawn in terrain-paint-worker.mjs).
+const newCanvas=()=>typeof document!=='undefined'?document.createElement('canvas'):new OffscreenCanvas(1,1);
 
 const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
 // Colour at t (0..1) on a list of [t, rgb] stops, smooth between stops.
@@ -92,7 +95,7 @@ export function drawReflection(c,waterMask,w,h,az0,degree,horizonY,sun,sunX,sunY
   img.data[k]=rgb[0];img.data[k+1]=rgb[1];img.data[k+2]=rgb[2];img.data[k+3]=255;
  }
  sg.putImageData(img,0,0);
- const layer=document.createElement('canvas');layer.width=c.canvas.width;layer.height=c.canvas.height;const g=layer.getContext('2d');
+ const layer=newCanvas();layer.width=c.canvas.width;layer.height=c.canvas.height;const g=layer.getContext('2d');
  g.setTransform(c.getTransform());g.imageSmoothingEnabled=true;g.drawImage(small,0,top,w,h-top);
  if(sun.alt>-1&&light.some(v=>v>20)){
   const my=2*horizonY-sunY,r=1.6*degree,grad=g.createRadialGradient(sunX,my,0,sunX,my,r),rgb=light.map(Math.round).join(',');
@@ -104,7 +107,7 @@ export function drawReflection(c,waterMask,w,h,az0,degree,horizonY,sun,sunX,sunY
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
  if(!(sunX>-w*.2&&sunX<w*1.2)||!light.some(v=>v>20))return;
- const layer=document.createElement('canvas');layer.width=c.canvas.width;layer.height=c.canvas.height;const g=layer.getContext('2d');
+ const layer=newCanvas();layer.width=c.canvas.width;layer.height=c.canvas.height;const g=layer.getContext('2d');
  g.setTransform(c.getTransform());
  const grad=g.createLinearGradient(sunX-2.2*degree,0,sunX+2.2*degree,0),rgb=light.map(Math.round).join(',');
  grad.addColorStop(0,`rgba(${rgb},0)`);grad.addColorStop(.5,`rgba(${rgb},.75)`);grad.addColorStop(1,`rgba(${rgb},0)`);

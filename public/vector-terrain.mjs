@@ -3,6 +3,9 @@ import {surfaceColor,duplicateWaterSlopes} from './coast-surface.mjs';
 import {shadeColor} from './scene-light-engine.mjs';
 import {textureSize} from './terrain-render-policy.mjs';
 import {drawGlitter,drawReflection} from './painterly.mjs';
+// A 2D canvas on the page, or an OffscreenCanvas in a worker (the painted terrain is
+// drawn in terrain-paint-worker.mjs).
+const newCanvas=()=>typeof document!=='undefined'?document.createElement('canvas'):new OffscreenCanvas(1,1);
 
 // Geometry is reconstructed only for display. No new terrain elevations or
 // visibility claims are returned to the analytical engine.
@@ -130,7 +133,7 @@ function drawFacets(fm,um,all,pieces,paint,side,view,w,h,scale){
  fm.restore();
 }
 let scratchCanvas=null;
-function scratch(w,h){scratchCanvas??=document.createElement('canvas');const W=Math.ceil(w),H=Math.ceil(h);if(scratchCanvas.width!==W||scratchCanvas.height!==H){scratchCanvas.width=W;scratchCanvas.height=H}return scratchCanvas}
+function scratch(w,h){scratchCanvas??=newCanvas();const W=Math.ceil(w),H=Math.ceil(h);if(scratchCanvas.width!==W||scratchCanvas.height!==H){scratchCanvas.width=W;scratchCanvas.height=H}return scratchCanvas}
 function rowAverage(px,rw,rh,radius){
  const out=new Float32Array(rw*rh*3).fill(-1);
  for(let y=0;y<rh;y++){
@@ -163,14 +166,14 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
  // mottling, so the mask is opened: blurred, then cut back at half. Edges stay crisp.
  // The wide blurs (shadow opening, soft facet edges) work at half size: they only shape
  // edges a few px wide, and a full-size blur is several times slower.
- const w2=Math.ceil(rw/2),h2=Math.ceil(rh/2),half=document.createElement('canvas');half.width=w2;half.height=h2;const hg=half.getContext('2d',{willReadFrequently:true});
+ const w2=Math.ceil(rw/2),h2=Math.ceil(rh/2),half=newCanvas();half.width=w2;half.height=h2;const hg=half.getContext('2d',{willReadFrequently:true});
  const blurOf=(src,px)=>{hg.clearRect(0,0,w2,h2);hg.filter=`blur(${Math.max(1,px/2)}px)`;hg.drawImage(src,0,0,w2,h2);hg.filter='none';return hg.getImageData(0,0,w2,h2).data};
  // Cast shadows keep their projected edge; islands of shadow and lit holes smaller than
  // about 0.2 deg across are dropped (blur, then cut back at half). The size is an angle,
  // so zooming or turning the view does not make small ones appear or vanish suddenly.
  // Worked at a quarter of the size: only shapes of about 0.2 deg matter here, and a
  // wide blur at full or half size is several times slower.
- const w4=Math.ceil(rw/4),h4=Math.ceil(rh/4),qc=document.createElement('canvas');qc.width=w4;qc.height=h4;const qg=qc.getContext('2d',{willReadFrequently:true});
+ const w4=Math.ceil(rw/4),h4=Math.ceil(rh/4),qc=newCanvas();qc.width=w4;qc.height=h4;const qg=qc.getContext('2d',{willReadFrequently:true});
  qg.filter=`blur(${Math.max(.5,Math.min(8,.1*geo.degree/4))}px)`;qg.drawImage(map,0,0,w4,h4);qg.filter='none';
  const cast=qg.getImageData(0,0,w4,h4).data;
  // Bilinear read of a half-size map at a full-size pixel: value (premultiplied → 0..1
@@ -184,7 +187,7 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
   return d[q]*(1-u)*(1-v)+d[q+4]*u*(1-v)+d[q2]*(1-u)*v+d[q2+4]*u*v};
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
  const soft=blurOf(softMap,Math.max(3,Math.round(rw/150)));
- const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d',{willReadFrequently:true});
+ const blurred=newCanvas();blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d',{willReadFrequently:true});
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
  b.filter='blur(2px)';b.drawImage(map,0,0);b.filter='none';
  const fine=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);
@@ -380,7 +383,7 @@ export function connectBands(a,b,x0,x1){
 export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1,step=.25,paint=null){
  // Painted: soft colour fields need no Retina resolution; 0.6 MP keeps a redraw fast
  // (the measured skyline is drawn at full resolution by the ridge outline layer).
- const {width:rw,height:rh}=textureSize(w,h,pixelRatio,paint?600000:undefined),canvas=document.createElement('canvas');canvas.width=rw;canvas.height=rh;
+ const {width:rw,height:rh}=textureSize(w,h,pixelRatio,paint?600000:undefined),canvas=newCanvas();canvas.width=rw;canvas.height=rh;
  const c=canvas.getContext('2d'),scale=w/view.fov,eye=profile.ground+profile.height;
  c.setTransform(rw/w,0,0,rh/h,0,0);
  const x=a=>w/2+(a-view.az)*scale,y=s=>h/2+(panoramaY(view.pitch)-panoramaY(angle(s)))*scale;
@@ -397,7 +400,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const drop=paint?1.5:0;
  // Painted: the same area (below the measured skyline) is also kept as a mask, so gaps
  // in it with no face can be filled with the colour beside them (shadeLand).
- const below=paint?document.createElement('canvas'):null,bm=below?.getContext('2d',{willReadFrequently:true});if(bm){below.width=rw;below.height=rh;bm.setTransform(rw/w,0,0,rh/h,0,0);bm.fillStyle='#fff'}
+ const below=paint?newCanvas():null,bm=below?.getContext('2d',{willReadFrequently:true});if(bm){below.width=rw;below.height=rh;bm.setTransform(rw/w,0,0,rh/h,0,0);bm.fillStyle='#fff'}
  function flush(){if(run.length>=2){const p=new Path2D();p.moveTo(run[0][0],h);for(const q of run)p.lineTo(q[0],q[1]+drop);p.lineTo(run.at(-1)[0],h);p.closePath();c.fill(p);bm?.fill(p)}run=[]}
  for(let i=start;i<=end;i++){const a=profile.total[idx(i)];if(a==null){flush();continue}run.push([x(i*step),h/2+(panoramaY(view.pitch)-panoramaY(a))*scale])}flush();
  // Build only visible angular strips. All polygons at a given depth/material
@@ -475,12 +478,12 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  }
  const style=paint?.style,degree=scale,horizonY=h/2+(panoramaY(view.pitch)-panoramaY(0))*scale;
  // Water mask for the sun glitter: water faces add, nearer land faces remove.
- const mask=paint?document.createElement('canvas'):null,m=mask?.getContext('2d');
+ const mask=paint?newCanvas():null,m=mask?.getContext('2d');
  if(m){mask.width=rw;mask.height=rh;m.setTransform(rw/w,0,0,rh/h,0,0)}
  // Painted land is shaded per pixel (deferred): the faces are drawn into a surface map
  // (R: which way and how strongly the face turns to the sun around 128, G: elevation in
  // 16 m steps, B: depth, alpha: land nearest here) and a snow map, then coloured at once.
- const mk=()=>{const cv=document.createElement('canvas');cv.width=rw;cv.height=rh;const g=cv.getContext('2d',{willReadFrequently:true});g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
+ const mk=()=>{const cv=newCanvas();cv.width=rw;cv.height=rh;const g=cv.getContext('2d',{willReadFrequently:true});g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
  const [surfaceMap,sm]=paint?mk():[],[coverMap,cm]=paint?mk():[],[facetMap,fm]=paint?mk():[],[softMap,um]=paint?mk():[];
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
   if(group.painted?.length){

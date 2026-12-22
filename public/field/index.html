@@ -100,17 +100,55 @@ function onTerrainShadow(m){if(m.sid!==shadowSid||m.missing)return;terrainShadow
 // (a painted frame takes ~0.3 s). Once nothing has changed for 150 ms it is painted again
 // for the current view, so what stays on screen is the full picture. A change of layers,
 // size or profile paints at once.
-let textureTimer=0,textureSettled=false;
-function drawTerrainTexture(c,w,h,key,compat,make){
- const t=textureCache,view={az:state.az,pitch:state.pitch,fov:state.fov};
- if(t?.key===key){c.drawImage(t.image,0,0,w,h);return}
- if(t&&t.compat===compat&&!textureSettled){
-  const k=t.view.fov/view.fov,s0=w/t.view.fov,dx=angleDelta(t.view.az,view.az)*s0,dy=(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s0;
-  c.save();c.setTransform(c.getTransform().multiply(new DOMMatrix([k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k])));c.drawImage(t.image,0,0,w,h);c.restore();
-  clearTimeout(textureTimer);textureTimer=setTimeout(()=>{textureTimer=0;textureSettled=true;draw()},150);return;
- }
- clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);
+let textureTimer=0,textureSettled=false,pointerHeld=false,movedAt=0,movedTimer=0;
+// The view, zoom or time is being moved: a moved picture was drawn in the last 200 ms.
+// The sky is then drawn cheaply; a redraw follows once moving stops.
+const viewMoving=()=>performance.now()-movedAt<200;
+function noteMoved(){movedAt=performance.now();clearTimeout(movedTimer);movedTimer=setTimeout(()=>draw(),220)}
+// A drag keeps the moved picture for as long as the pointer is down, however slowly it
+// moves; the full picture follows its release.
+addEventListener('pointerdown',()=>{pointerHeld=true},true);
+addEventListener('pointerup',()=>{pointerHeld=false},true);addEventListener('pointercancel',()=>{pointerHeld=false},true);
+function drawMovedTexture(c,w,h,t,view){
+ noteMoved();
+ const k=t.view.fov/view.fov,s0=w/t.view.fov,dx=angleDelta(t.view.az,view.az)*s0,dy=(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s0;
+ c.save();c.setTransform(c.getTransform().multiply(new DOMMatrix([k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k])));c.drawImage(t.image,0,0,w,h);c.restore();
 }
+function settleLater(){clearTimeout(textureTimer);textureTimer=setTimeout(function settle(){if(pointerHeld){textureTimer=setTimeout(settle,150);return}textureTimer=0;textureSettled=true;draw()},150)}
+// The painted picture is made in a worker (terrain-paint-worker.mjs): the page shows the
+// last picture moved to the current view and never waits; one request is in flight at a
+// time, and when it comes back for an older view the current one is asked for next.
+let paintWorker=null,paintWorkerRevision=-1,paintPending=null,paintWanted=null,paintId=0;
+function requestPaint(req){
+ paintWanted=req;
+ if(paintPending)return;
+ try{
+  if(!paintWorker){paintWorker=new Worker(new URL('../terrain-paint-worker.mjs',import.meta.url),{type:'module'});paintWorker.onmessage=e=>{const m=e.data;if(m.id!==paintPending?.id)return;const done=paintPending;paintPending=null;
+   if(!m.missing&&m.data){const cv=document.createElement('canvas');cv.width=m.data.width;cv.height=m.data.height;cv.getContext('2d').putImageData(m.data,0,0);textureCache={key:done.key,compat:done.compat,view:done.view,image:cv}}
+   if(paintWanted&&paintWanted.key!==done.key)requestPaint(paintWanted);draw()};paintWorker.onerror=()=>{paintWorker=null;paintPending=null}}
+  if(paintWorkerRevision!==profileRevision){paintWorker.postMessage({type:'profile',revision:profileRevision,profile:{packed:profile.packed,total:profile.total,ground:profile.ground,height:profile.height}});paintWorkerRevision=profileRevision}
+  paintPending={...req,id:++paintId};paintWorker.postMessage({...req.msg,type:'paint',id:paintId,key:req.key,revision:profileRevision});
+ }catch(e){paintWorker=null;paintPending=null;paintWanted=null}
+}
+function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
+ const t=textureCache,view={az:state.az,pitch:state.pitch,fov:state.fov};
+ // data-terrain-key: the key of the full picture on screen, or 'moved' while a moved
+ // one stands in (checked by validation/field-browser.mjs).
+ const mark=v=>{if(c.canvas.dataset)c.canvas.dataset.terrainKey=v};
+ if(t?.key===key){c.drawImage(t.image,0,0,w,h);mark(key);return}
+ // Painted: asked of the worker; until it answers, the last picture (if the same size).
+ if(paintReq&&t&&t.compat.split('/').slice(1).join('/')===compat.split('/').slice(1).join('/')&&profile?.packed){
+  drawMovedTexture(c,w,h,t,view);mark('moved');requestPaint({key,compat,view,msg:paintReq});return;
+ }
+ if(t&&t.compat===compat&&!textureSettled){drawMovedTexture(c,w,h,t,view);mark('moved');settleLater();return}
+ clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);mark(key);
+ // Painted: the first picture is made here so there is one at once; the worker's copy
+ // replaces it, so what stays on screen always comes from the same place.
+ if(paintReq&&profile?.packed)requestPaint({key,compat,view,msg:paintReq});
+}
+// The shadow answer as plain data for the paint worker (the same one paintContext uses).
+function paintShadowData(){const t=lastShadowUsed;return t?{key:t.key,i0:t.i0,count:t.count,rays:t.rays,distances:t.distances,margins:t.margins}:null}
+let lastShadowUsed=null;
 function requestTerrainShadow(s){
  if(!terrainWorker||!profile)return null;
  const N=profile.total.length,step=360/N,i0=Math.floor((state.az-state.fov)/step),count=Math.ceil(2*state.fov/step)+2;
@@ -120,7 +158,7 @@ function requestTerrainShadow(s){
  // (an older profile of the same point is fine: no gap when the final rays come in; an
  // older time is not).
  const k=key.split('/'),t=terrainShadow?.key.split('/');
- return t&&t[0]===k[0]&&t[1]===k[1]&&t[3]===k[3]&&t[4]===k[4]?terrainShadow:null;
+ return lastShadowUsed=t&&t[0]===k[0]&&t[1]===k[1]&&t[3]===k[3]&&t[4]===k[4]?terrainShadow:null;
 }
 let paintStyle='layers';try{paintStyle=new URLSearchParams(location.search).get('paint')??localStorage.getItem('ridgearc.uiLab.paintStyle')??'layers'}catch{}
 if(paintStyle!=='standard'&&!PAINT_STYLES[paintStyle])paintStyle='layers';
@@ -241,7 +279,7 @@ function drawNamedPeaks(c,w,h,reserved=[]){
  c.font='10px system-ui';c.textAlign='right';c.fillText('山名・標高：国土地理院1003山（加工・同定概算）',w-8,h-34);c.restore();
 }
 function drawSkyBackground(c,w,h,view,s){
- if(state.layers.has('薄明・空色')||paintStyle!=='standard'){drawClearSky(c,w,h,view,s,(state.ground??0)+state.height,!!textureTimer);if(paintStyle!=='standard'){const k=w/view.fov;paintSky(c,w,h,h/2+(panoramaY(view.pitch)-panoramaY(0))*k,k,{az:s.az,alt:s.geo},view.az)}return}
+ if(state.layers.has('薄明・空色')||paintStyle!=='standard'){drawClearSky(c,w,h,view,s,(state.ground??0)+state.height,viewMoving());if(paintStyle!=='standard'&&!viewMoving()){const k=w/view.fov;paintSky(c,w,h,h/2+(panoramaY(view.pitch)-panoramaY(0))*k,k,{az:s.az,alt:s.geo},view.az)}return}
  const light=clamp((s.geo+8)/20,0,1),g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,light>.5?'#627e94':'#293d55');g.addColorStop(1,light>.5?'#b4c5cc':'#8e9ba8');c.fillStyle=g;c.fillRect(0,0,w,h);
 }
 function drawLoupeScene(c,w,h){
@@ -261,7 +299,7 @@ function drawLoupeScene(c,w,h){
  if(state.layers.has('太陽の軌跡'))path(false);
  if(state.layers.has('太陽')&&s.alt>=-3){const [x,y]=coords(s),r=solarDisplayRadius(s,state,w,sunOptions),v=visibility(profile,s);if(sunOptions.glow)drawSolarGlow(c,x,y,r,solarGlowOpacity(v));if(disk()){c.fillStyle=sunOptions.glow?'#ffffed':'#fff0c7';c.fill()}}
  let shade=sceneLight.sync(profile?.stage==='coarse'?null:profile,profileRevision,state,w,h,dateString(),state.renderer!=='mesh'&&state.layers.has('日照・陰影')&&paintStyle==='standard'),sceneStatus=$('sceneStatus');const meshActive=state.renderer==='mesh';meshPreview.setLodStep(meshSettings.meshStep);meshPreview.sync({lat:state.lat,lon:state.lon},state.az,meshActive,!!profile||isSearchLab,state.subject,isSearchLab?'allAround':meshSettings.coverage,isSearchLab,!!searchLab?.dragging?.());const meshDrawn=meshActive&&meshPreview.paint(c,w,h,state,profile,{...meshSettings,distanceColor:state.layers.has('距離色'),date:dateString(),minute:state.time*60});if(meshDrawn){const link=meshPreview.comparison(state);if(link)$('meshCompare').href=link}$('ridge').dataset.activeRenderer=meshDrawn?'mesh':state.renderer==='ray'?'ray':'vector';sceneStatus.hidden=!meshActive&&!sceneLight.status();sceneStatus.textContent=meshActive?meshPreview.status()+' / '+(meshDrawn?'3D表示':'従来表示')+(isSearchLab&&labSearch.active&&searchLab?.kind()==='location'&&!profile?'・稜線詳細は撮影情報で計算':'・探索/稜線判定は既存DEM')+(meshDrawn&&meshPreview.seaMode(meshSettings.seaMode)==='continuous'?' / 海面背景補完（表示のみ）':'')+(meshDrawn?' / 視点は3D標高（探索は既存標高）':'')+(isSearchLab?' / 試用：影の再計算なし':'')+(sceneLight.status()?' / '+sceneLight.status():''):sceneLight.status();
- if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??''):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint));if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
+ if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??''):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint),paint&&state.renderer!=='ray'?{style:paintStyle,view:{az:state.az,pitch:state.pitch,fov:state.fov},sun:{az:s.az,alt:s.geo},eye:(state.ground??0)+state.height,date:dateString(),shading:state.layers.has('日照・陰影'),shadow:state.layers.has('日照・陰影')?paintShadowData():null,w,h,distanceColor:state.layers.has('距離色'),pixelRatio:Math.min(devicePixelRatio||1,2),step:360/profile.total.length}:null);if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
  if(state.layers.has('稜線輪郭')){c.strokeStyle='#f16b70';c.lineWidth=1;c.beginPath();let last=false;for(let x=0;x<=w;x+=1){let y=terrainY(x,w,h);if(!Number.isFinite(y)){last=false;continue}last?c.lineTo(x,y):c.moveTo(x,y);last=true}c.stroke()}
  if(state.layers.has('遮蔽中の太陽・軌跡')){if(state.layers.has('太陽の軌跡'))path(true);if(state.layers.has('太陽')&&s.alt>=-3){c.save();c.beginPath();for(let x=0;x<w;x+=1){let y=terrainY(x,w,h);if(Number.isFinite(y)&&y<h)c.rect(x,Math.max(0,y),1.2,h-Math.max(0,y))}c.clip();if(disk()){c.strokeStyle='#f4dfb4';c.setLineDash([3,4]);c.stroke()}c.restore()}}
  }

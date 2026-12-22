@@ -80,9 +80,13 @@ export function drawClearSky(ctx,w,h,view,sun,height,moving=false){
  const last=lastSky.get(w+'x'+h);
  if(!cached&&moving&&last){
   const k=last.view.fov/view.fov,s0=w/last.view.fov,dx=(((last.view.az-view.az)%360+540)%360-180)*s0,dy=(panoramaY(view.pitch)-panoramaY(last.view.pitch))*s0;
-  // The old sky first in place (so the edges uncovered by the move are not empty), then
-  // moved and scaled to the new view on top.
-  ctx.save();ctx.imageSmoothingEnabled=true;ctx.drawImage(last.canvas,0,0,w,h);ctx.transform(k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k);ctx.drawImage(last.canvas,0,0,w,h);ctx.restore();return;
+  // Cheap while moving: the last sky's rows as one vertical gradient (scaling the sky up
+  // to the full canvas every frame cost more than the rest of a frame), shifted and
+  // stretched like the picture; the full sky comes back when the move stops.
+  if(!last.rows){const g=last.canvas.getContext('2d').getImageData(0,0,last.canvas.width,last.canvas.height).data,W=last.canvas.width;last.rows=Array.from({length:last.canvas.height},(_,y)=>{let r=0,gg=0,b=0;for(let x=0;x<W;x++){const i=(y*W+x)*4;r+=g[i];gg+=g[i+1];b+=g[i+2]}return [r/W,gg/W,b/W].map(Math.round)})}
+  const top=h/2+(-h/2+dy)*k,height=h*k,gr=ctx.createLinearGradient(0,top,0,top+height);
+  for(let k=0;k<6;k++){const i=Math.round(k/5*(last.rows.length-1));gr.addColorStop(i/(last.rows.length-1),'rgb('+last.rows[i].join(',')+')')}
+  ctx.save();ctx.fillStyle=gr;ctx.fillRect(0,0,w,h);ctx.restore();return;
  }
  if(!cached){
   const canvas=document.createElement('canvas');canvas.width=cols;canvas.height=rows;const c=canvas.getContext('2d'),im=c.createImageData(cols,rows);

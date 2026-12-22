@@ -560,6 +560,27 @@ try{
   assert.equal(await lab.locator('#results article').count(),1);
   await lab.close();
  }
+ if(!live){
+  // After a drag stops, the terrain is painted again for the latest view and time (a
+  // moved picture stands in only while things change; 185e8f7 kept it for good).
+  const p2=await context.newPage();
+  await p2.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');
+  const ready=()=>p2.waitForFunction(()=>{const k=document.querySelector('#ridge')?.dataset.terrainKey;return k&&k!=='moved'},null,{timeout:120000});
+  await ready();await p2.waitForTimeout(1000);
+  const keyOf=()=>p2.locator('#ridge').evaluate(c=>c.dataset.terrainKey);
+  const r2=await p2.locator('#ridge').boundingBox(),before=await keyOf();
+  await p2.mouse.move(r2.x+r2.width/2,r2.y+r2.height/2);await p2.mouse.down();
+  for(let i=1;i<=15;i++){await p2.mouse.move(r2.x+r2.width/2-i*6,r2.y+r2.height/2);await p2.waitForTimeout(16)}
+  // Held still for longer than the settle delay: still the moved picture or a finished one, never a stall.
+  await p2.waitForTimeout(600);await p2.mouse.up();
+  await ready();const afterPan=await keyOf();assert.notEqual(afterPan,before,'a new view gets its own picture after the drag');
+  const tc=await p2.locator('#timeCanvas').boundingBox();
+  await p2.mouse.move(tc.x+tc.width/2,tc.y+tc.height/2);await p2.mouse.down();
+  for(let i=1;i<=15;i++){await p2.mouse.move(tc.x+tc.width/2+i*8,tc.y+tc.height/2);await p2.waitForTimeout(16)}
+  await p2.mouse.up();
+  await ready();assert.notEqual(await keyOf(),afterPan,'a new time gets its own picture after the drag');
+  await p2.close();
+ }
  assert.deepEqual(errors,[]);
  console.log(live?'LIVE GSI smoke passed; not an accuracy reference':'Chromium synthetic DEM integration passed');
 }finally{await browser?.close();await new Promise(r=>server.close(r))}
