@@ -105,12 +105,24 @@ async function resolveGround(ground,isCurrent,requests){
  }
  if(isCurrent())await seaGround(ground,requests);
 }
-// An observer with no DEM value on mapped water (the sea off the coast, a lake: on a
-// boat) stands at 0 m; elsewhere the ground stays unknown and the request fails.
+// An observer with no DEM value on mapped water (on a boat). The DEM gives lakes their
+// water level, so a gap is normally the sea; to be sure, the water's level is taken from
+// the shore: the first valid 10 m DEM value in 16 directions out to 5 km. A shore at sea
+// level (lowest <= 5 m) means the sea: 0 m. A higher shore means an inland water body:
+// its lowest shore height. No water, or no shore value: the ground stays unknown and the
+// request fails as before.
+const SHORE_10M=sourcePlan.find(s=>s.name==='10m');
 async function seaGround(ground,requests){
  if(ground.h!=null)return;
  const q=tilePixel(ground.lat,ground.lon,14);
- if(isMappedWaterPixel(await getTile('pale/'+q.key,requests),q.i)){ground.h=0;ground.source='海面'}
+ if(!isMappedWaterPixel(await getTile('pale/'+q.key,requests),q.i))return;
+ let shore=Infinity;
+ for(let k=0;k<16;k++)for(let d=50;d<=5000;d*=1.4){
+  const [lat,lon]=destination(ground.lat,ground.lon,k*22.5,d),p=tilePixel(lat,lon,SHORE_10M.z),a=await getTile(SHORE_10M.id+'/'+p.key,requests);
+  const h=a?decodeElevation(a[p.i],a[p.i+1],a[p.i+2]):null;if(h!=null){shore=Math.min(shore,h);break}
+ }
+ if(!Number.isFinite(shore))return;
+ if(shore<=5){ground.h=0;ground.source='海面'}else{ground.h=shore;ground.source='湖面（岸の標高）'}
 }
 // Coarse stage (design 4.3): the observer's final ground, mid and far DEM (kept for
 // the final result, which would fill them the same way), and 10 m near the observer
