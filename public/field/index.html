@@ -111,7 +111,17 @@ addEventListener('pointerdown',()=>{pointerHeld=true},true);
 addEventListener('pointerup',()=>{pointerHeld=false},true);addEventListener('pointercancel',()=>{pointerHeld=false},true);
 // A picture t (made for view t.view at t.tw x t.th px) drawn where it falls in the view;
 // an all-round one (t.pano) also one turn to either side.
+// A new picture fades in over the one it replaces (FADE ms), so a coarse picture turning
+// fine, the sky before the first picture, or one time's colours giving way to the next
+// never switch in one frame.
+const FADE=200;let fadeFrame=0,prevMain=null;
+const fadeAlpha=t=>t.born?Math.min(1,(performance.now()-t.born)/FADE):1;
+function fadeLater(){if(!fadeFrame)fadeFrame=requestAnimationFrame(()=>{fadeFrame=0;draw()})}
 function drawTile(c,w,h,t,view){
+ const a=fadeAlpha(t);if(a<1){c.save();c.globalAlpha=a;drawTileAt(c,w,h,t,view);c.restore();fadeLater();return}
+ drawTileAt(c,w,h,t,view);
+}
+function drawTileAt(c,w,h,t,view){
  const s=w/view.fov,k=s/(t.tw/t.view.fov),W=t.tw*k,H=t.th*k,y0=h/2+(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s-H/2;
  for(const turn of t.pano?[-360,0,360]:[0]){const x0=w/2+(angleDelta(t.view.az,view.az)+turn)*s-W/2;if(x0<w&&x0+W>0)c.drawImage(t.image,x0,y0,W,H)}
 }
@@ -126,6 +136,8 @@ function drawMovedTexture(c,w,h,t,view){
  const pano=same.filter(q=>q.pano).sort((a,b)=>(b.scene===t.scene)-(a.scene===t.scene))[0];
  if(pano)drawTile(c,w,h,pano,view);else if(profile?.total)drawSilhouette(c,w,h,view,t.fill);
  for(const q of same.filter(q=>!q.pano&&q.scene===t.scene).sort((a,b)=>Math.abs(angleDelta(b.view.az,view.az))-Math.abs(angleDelta(a.view.az,view.az))))drawTile(c,w,h,q,view);
+ // The picture this one replaced, under it while it fades in.
+ if(fadeAlpha(t)<1&&prevMain&&prevMain!==t&&prevMain.point===t.point&&prevMain.size===t.size&&prevMain.image)drawTileAt(c,w,h,prevMain,view);
  drawTile(c,w,h,t,view);
  if(window.__trackCover)window.__uncovered=!pano&&profile?.total?0:uncoveredPixels(w,h,view,[pano,...same.filter(q=>!q.pano&&q.scene===t.scene),t].filter(Boolean));
 }
@@ -159,7 +171,7 @@ function keepTile(t){
  paintTiles.push(t);
  const plain=paintTiles.filter(q=>!q.pano),panos=paintTiles.filter(q=>q.pano);
  const drop=[...plain.slice(0,Math.max(0,plain.length-10)),...panos.slice(0,Math.max(0,panos.length-2))];
- for(const q of drop)if(q!==textureCache)q.image?.close?.();
+ for(const q of drop)if(q!==textureCache&&q!==prevMain)q.image?.close?.();
  paintTiles=paintTiles.filter(q=>!drop.includes(q));
 }
 // When the worker has nothing to do for the view, it paints ahead: first the all-round
@@ -197,7 +209,7 @@ function paintAhead(){
   const view={az:t.view.az,pitch:pc,fov:360};
   requestPaint({...base,pano:true,low,view,tw:2880,th:ph,msg:{...m.msg,view,w:2880,h:ph,pixelRatio:1}});return;
  }
- for(const dir of [panDir,-panDir]){
+ for(const dir of [panDir,-panDir,2*panDir]){
   const az=wrap(t.view.az+dir*t.view.fov);
   if(paintTiles.some(q=>!q.pano&&q.scene===t.scene&&q.point===t.point&&q.view.pitch===t.view.pitch&&q.view.fov===t.view.fov&&Math.abs(angleDelta(q.view.az,az))<t.view.fov*.3))continue;
   const view={az,pitch:t.view.pitch,fov:t.view.fov};
@@ -209,7 +221,7 @@ function requestPaint(req){
  if(paintPending)return;
  try{
   if(!paintWorker){paintWorker=new Worker(new URL('../terrain-paint-worker.mjs',import.meta.url),{type:'module'});paintWorker.onmessage=e=>{const m=e.data;if(m.id!==paintPending?.id)return;const done=paintPending;paintPending=null;
-   if(!m.missing&&m.image){if(window.__trackCover)(window.__paintLog??=[]).push({pano:!!done.pano,background:!!done.background,ms:Math.round(m.ms)});const tile={key:done.key,low:done.low,compat:done.compat,view:done.view,point:done.point,scene:done.scene,size:done.size,tw:done.tw,th:done.th,pano:!!done.pano,image:m.image};keepTile(tile);if(!done.background)textureCache=tile}
+   if(!m.missing&&m.image){if(window.__trackCover)(window.__paintLog??=[]).push({pano:!!done.pano,background:!!done.background,ms:Math.round(m.ms)});const tile={key:done.key,low:done.low,compat:done.compat,view:done.view,point:done.point,scene:done.scene,size:done.size,tw:done.tw,th:done.th,pano:!!done.pano,image:m.image};tile.born=performance.now();keepTile(tile);if(!done.background){prevMain=textureCache;textureCache=tile}}
    if(paintWanted&&paintWanted.key!==textureCache?.key)requestPaint(paintWanted);else paintAhead();
    // A picture painted ahead is only drawn while moving: no redraw for it when still.
    if(!done.background||viewMoving())draw()};paintWorker.onerror=e=>{console.error('paint worker: '+(e.message||e));paintWorker=null;paintPending=null;setTimeout(draw)}}
@@ -222,7 +234,7 @@ function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
  // data-terrain-key: the key of the full picture on screen, or 'moved' while a moved
  // one stands in (checked by validation/field-browser.mjs).
  const mark=v=>{if(c.canvas.dataset)c.canvas.dataset.terrainKey=v};
- if(t?.key===key){c.drawImage(t.image,0,0,w,h);mark(key);return}
+ if(t?.key===key){if(fadeAlpha(t)<1){if(prevMain&&prevMain!==t&&prevMain.point===t.point&&prevMain.size===t.size&&prevMain.image)drawTileAt(c,w,h,prevMain,view);drawTile(c,w,h,t,view)}else c.drawImage(t.image,0,0,w,h);mark(key);return}
  // Painted: always made by the worker, never here (a picture takes ~0.3 s). Until it
  // answers, the last picture of the same point and size stands in, moved to the current
  // view (also across a change of layers or style); for a new point, or before the first
