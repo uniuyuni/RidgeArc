@@ -578,11 +578,28 @@ try{
   await p2.mouse.move(r2.x+r2.width/2,y2);await p2.mouse.down();
   for(let i=1;i<=30;i++){await p2.mouse.move(r2.x+r2.width/2-i*20,y2);await p2.waitForTimeout(16)}
   // Held still for longer than the settle delay: still the moved picture or a finished one, never a stall.
-  await p2.waitForTimeout(600);const skyHeld=await skyRows();await p2.mouse.up();
+  // (The sun's path is drawn coarser until 220 ms after the last move.)
+  await p2.waitForTimeout(1500);const skyHeld=await skyRows();await p2.mouse.up();
   const cov=await p2.evaluate(()=>{window.__covOn=false;return window.__cov});
   assert.ok(cov.length>10&&cov.every(v=>v===0),'no pixel without a picture while dragging: '+JSON.stringify(cov.filter(v=>v>0).slice(0,5)));
   await ready();const afterPan=await keyOf();assert.notEqual(afterPan,before,'a new view gets its own picture after the drag');
   await p2.waitForTimeout(500);assert.equal(await skyRows(),skyHeld,'the sky while dragging is the sky when still');
+  // Tilt limits (the owner, 2026-12-22): down until the horizon is at the top edge, up
+  // until the day's highest sun is at the centre; at each, a turn of the view leaves no
+  // land pixel without a picture.
+  {const tilt=()=>p2.locator('#ridge').evaluate(c=>({p:+c.dataset.pitch,lim:c.dataset.pitchLimits.split(',').map(Number)}));
+   const dragBy=async(y,dx,dy)=>{await p2.mouse.move(r2.x+r2.width*.2,y);await p2.mouse.down();for(let i=1;i<=10;i++){await p2.mouse.move(r2.x+r2.width*.2+dx*i/10,y+dy*i/10);await p2.waitForTimeout(16)}await p2.mouse.up()};
+   for(const [name,y,dy] of [['down',r2.y+r2.height*.9,-r2.height*.7],['up',r2.y+r2.height*.1,r2.height*.8]]){
+    for(let k=0;k<12;k++)await dragBy(y,0,dy);
+    const t=await tilt();assert.ok(Math.abs(t.p-(name==='down'?t.lim[0]:t.lim[1]))<1e-6,name+' limit: '+JSON.stringify(t));
+    await p2.waitForTimeout(2000);
+    await p2.evaluate(()=>{window.__cov=[];window.__covOn=true;const loop=()=>{if(window.__uncovered!=null)window.__cov.push(window.__uncovered);window.__uncovered=null;if(window.__covOn)requestAnimationFrame(loop)};requestAnimationFrame(loop)});
+    for(let k=0;k<6;k++)await dragBy(r2.y+r2.height*.5,-500,0);
+    const cov=await p2.evaluate(()=>{window.__covOn=false;return window.__cov});
+    assert.ok(cov.length>10&&cov.every(v=>v===0),name+': no land pixel without a picture while turning: '+JSON.stringify(cov.filter(v=>v>0).slice(0,5)));
+   }
+   for(let k=0;k<12;k++)await dragBy(r2.y+r2.height*.9,0,-r2.height*.7);await ready();
+  }
   const tc=await p2.locator('#timeCanvas').boundingBox();
   await p2.mouse.move(tc.x+tc.width/2,tc.y+tc.height/2);await p2.mouse.down();
   for(let i=1;i<=15;i++){await p2.mouse.move(tc.x+tc.width/2+i*8,tc.y+tc.height/2);await p2.waitForTimeout(16)}

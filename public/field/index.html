@@ -143,7 +143,8 @@ function drawSilhouette(c,w,h,view,fill){
 function uncoveredPixels(w,h,view,tiles){
  const s=w/view.fov,rects=[];
  for(const t of tiles){const k=s/(t.tw/t.view.fov),W=t.tw*k,H=t.th*k,y0=h/2+(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s-H/2;for(const turn of t.pano?[-360,0,360]:[0]){const x0=w/2+(angleDelta(t.view.az,view.az)+turn)*s-W/2;rects.push([x0,y0,x0+W,y0+H])}}
- let n=0;for(let y=1;y<h;y+=2)for(let x=1;x<w;x+=2)if(!rects.some(r=>x>=r[0]&&x<r[2]&&y>=r[1]&&y<r[3]))n+=4;return n;
+ // Only pixels where land is (below the measured skyline) need a picture.
+ let n=0;for(let x=1;x<w;x+=2){const sky=horizon(profile,wrap(view.az+(x-w/2)/s)),yl=sky==null?0:h/2+(panoramaY(view.pitch)-panoramaY(sky))*s;for(let y=Math.max(1,Math.ceil(yl)|1);y<h;y+=2)if(!rects.some(r=>x>=r[0]&&x<r[2]&&y>=r[1]&&y<r[3]))n+=4}return n;
 }
 function settleLater(){clearTimeout(textureTimer);textureTimer=setTimeout(function settle(){if(pointerHeld){textureTimer=setTimeout(settle,150);return}textureTimer=0;textureSettled=true;draw()},150)}
 // The painted picture is made in a worker (terrain-paint-worker.mjs): the page shows the
@@ -181,14 +182,20 @@ function highestSun(){
  let a=bt-1/6,b=bt+1/6;for(let i=0;i<30;i++){const m1=a+(b-a)/3,m2=b-(b-a)/3;if(alt(m1)<alt(m2))a=m1;else b=m2}
  bv=Math.max(bv,alt((a+b)/2));highestSunCache={k,v:bv};return bv;
 }
+// The lowest altitude any view within the limits shows at this zoom (its bottom edge
+// with the horizon at the top), for the all-round picture to reach down to.
+const lowestShown=(w,h)=>panoramaAltitude(panoramaY(0)-h*state.fov/w);
 function paintAhead(){
  const t=textureCache,m=paintLast;
  // Only once the final rays are in: painting ahead would slow the terrain calculation.
  if(paintPending||!t?.scene||!m||m.scene!==t.scene||t.point!==state.lat+'/'+state.lon||!profile||profile.stage==='coarse')return;
  const base={key:null,compat:t.compat,point:t.point,scene:t.scene,size:t.size,background:true};
- if(!paintTiles.some(q=>q.pano&&q.scene===t.scene&&q.point===t.point&&q.size===t.size)){
-  const s=t.tw/t.view.fov,ph=Math.round(2*t.th/s*8);
-  requestPaint({...base,pano:true,view:{az:t.view.az,pitch:t.view.pitch,fov:360},tw:2880,th:ph,msg:{...m.msg,view:{az:t.view.az,pitch:t.view.pitch,fov:360},w:2880,h:ph,pixelRatio:1}});return;
+ if(!paintTiles.some(q=>q.pano&&q.scene===t.scene&&q.point===t.point&&q.size===t.size&&q.low<=lowestShown(t.tw,t.th)-.5)){
+  // From below the lowest view to above the highest land, 8 px a degree.
+  let land=-90;for(const v of profile.total)if(v>land)land=v;
+  const low=lowestShown(t.tw,t.th)-1,high=Math.max(land,0)+1,pc=panoramaAltitude((panoramaY(low)+panoramaY(high))/2),ph=Math.round((panoramaY(high)-panoramaY(low))*8);
+  const view={az:t.view.az,pitch:pc,fov:360};
+  requestPaint({...base,pano:true,low,view,tw:2880,th:ph,msg:{...m.msg,view,w:2880,h:ph,pixelRatio:1}});return;
  }
  for(const dir of [panDir,-panDir]){
   const az=wrap(t.view.az+dir*t.view.fov);
@@ -202,8 +209,10 @@ function requestPaint(req){
  if(paintPending)return;
  try{
   if(!paintWorker){paintWorker=new Worker(new URL('../terrain-paint-worker.mjs',import.meta.url),{type:'module'});paintWorker.onmessage=e=>{const m=e.data;if(m.id!==paintPending?.id)return;const done=paintPending;paintPending=null;
-   if(!m.missing&&m.image){if(window.__trackCover)(window.__paintLog??=[]).push({pano:!!done.pano,background:!!done.background,ms:Math.round(m.ms)});const tile={key:done.key,compat:done.compat,view:done.view,point:done.point,scene:done.scene,size:done.size,tw:done.tw,th:done.th,pano:!!done.pano,image:m.image};keepTile(tile);if(!done.background)textureCache=tile}
-   if(paintWanted&&paintWanted.key!==textureCache?.key)requestPaint(paintWanted);else paintAhead();draw()};paintWorker.onerror=e=>{console.error('paint worker: '+(e.message||e));paintWorker=null;paintPending=null;setTimeout(draw)}}
+   if(!m.missing&&m.image){if(window.__trackCover)(window.__paintLog??=[]).push({pano:!!done.pano,background:!!done.background,ms:Math.round(m.ms)});const tile={key:done.key,low:done.low,compat:done.compat,view:done.view,point:done.point,scene:done.scene,size:done.size,tw:done.tw,th:done.th,pano:!!done.pano,image:m.image};keepTile(tile);if(!done.background)textureCache=tile}
+   if(paintWanted&&paintWanted.key!==textureCache?.key)requestPaint(paintWanted);else paintAhead();
+   // A picture painted ahead is only drawn while moving: no redraw for it when still.
+   if(!done.background||viewMoving())draw()};paintWorker.onerror=e=>{console.error('paint worker: '+(e.message||e));paintWorker=null;paintPending=null;setTimeout(draw)}}
   if(paintWorkerRevision!==profileRevision){paintWorker.postMessage({type:'profile',revision:profileRevision,profile:{packed:profile.packed,total:profile.total,ground:profile.ground,height:profile.height}});paintWorkerRevision=profileRevision;paintTiles=paintTiles.filter(q=>q===textureCache)}
   paintPending={...req,id:++paintId};paintWorker.postMessage({...req.msg,type:'paint',id:paintId,key:req.key,revision:profileRevision});
  }catch(e){paintWorker=null;paintPending=null;paintWanted=null}
