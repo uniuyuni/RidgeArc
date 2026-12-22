@@ -9,7 +9,7 @@ const ramp=(stops,t)=>{let k=1;while(k<stops.length-1&&t>stops[k][0])k++;const [
 export const PAINT_STYLES={
  // Layered evening (owner's sample image): one colour ramp per depth layer, split into
  // sunlit and shaded sides by the ridges running down, a snow cap above the snow line.
- layers:{label:'夕景の層',evening:[[0,[24,26,60]],[.62,[44,44,90]],[.86,[118,88,124]],[1,[170,120,122]]],day:[[0,[28,34,60]],[.62,[52,58,96]],[.86,[96,102,140]],[1,[146,156,184]]],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
+ layers:{label:'夕景の層',evening:[[0,[20,24,58]],[.62,[30,34,84]],[.9,[106,84,134]],[1,[168,120,130]]],day:[[0,[28,34,60]],[.62,[52,58,96]],[.9,[96,102,140]],[1,[146,156,184]]],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
 };
 
 // Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
@@ -48,7 +48,7 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
   // Layer colours by depth as in the owner's sample: near deep blue-violet, middle mauve,
   // far a light rose close to the sky; cooler and bluer by day.
   const body=mix(ramp(style.day,t),ramp(style.evening,t),low);
-  const top=mix(body,light.map(v=>Math.max(v,1)),.12*up*(.4+.6*low)).map(v=>Math.min(255,v*1.08*dusk)),bottom=body.map(v=>v*.66*dusk);
+  const top=mix(body,light.map(v=>Math.max(v,1)),.12*up*(.4+.6*low)*(.35+.65*t)).map(v=>Math.min(255,v*1.08*dusk)),bottom=body.map(v=>v*.66*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
   const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(mix(style.snow,light.map(v=>Math.max(v,1)),.28*up*low),body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
   return {top,bottom,snow};
