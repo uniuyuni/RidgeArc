@@ -144,28 +144,41 @@ function rowAverage(px,rw,rh,radius){
  }
  return out;
 }
-function shadeLand(c,map,snowMap,coverMap,facetMap,softMap,waterMask,belowSky,shadowMap,rw,rh,paint){
+const mixc=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+// Brush grain (256 x 128, values about -1..1): short strokes laid mostly along the
+// contours, made once from a fixed seed so every draw is the same.
+let brushTex=null;
+function brushTexture(){
+ if(brushTex)return brushTex;
+ const W=256,H=128,t=new Float32Array(W*H);let seed=20261222;const rnd=()=>(seed=(seed*1664525+1013904223)>>>0)/4294967296;
+ for(let k=0;k<1400;k++){
+  const cx=rnd()*W,cy=rnd()*H,len=14+rnd()*40,ang=(rnd()-.5)*.35,wd=.5+rnd()*.9,v=(rnd()-.5)*2,ca=Math.cos(ang),sa=Math.sin(ang);
+  for(let s=-len/2;s<=len/2;s+=.5)for(let q=-wd;q<=wd;q+=.5){const px=Math.round(cx+ca*s-sa*q),py=Math.round(cy+sa*s+ca*q),i=((py%H+H)%H)*W+((px%W+W)%W);t[i]+=v*.35*(1-Math.abs(2*s/len))}
+ }
+ let m=0;for(const v of t)m=Math.max(m,Math.abs(v));for(let i=0;i<t.length;i++)t[i]=Math.max(-1,Math.min(1,t[i]/(m*.5||1)));
+ return brushTex=t;
+}
+function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,paint,geo){
  // Cast shadows: spots smaller than a few pixels (a gully, a knoll) would read as
  // mottling, so the mask is opened: blurred, then cut back at half. Edges stay crisp.
  // The wide blurs (shadow opening, soft facet edges) work at half size: they only shape
  // edges a few px wide, and a full-size blur is several times slower.
  const w2=Math.ceil(rw/2),h2=Math.ceil(rh/2),half=document.createElement('canvas');half.width=w2;half.height=h2;const hg=half.getContext('2d',{willReadFrequently:true});
  const blurOf=(src,px)=>{hg.clearRect(0,0,w2,h2);hg.filter=`blur(${Math.max(1,px/2)}px)`;hg.drawImage(src,0,0,w2,h2);hg.filter='none';return hg.getImageData(0,0,w2,h2).data};
- const cast=blurOf(shadowMap,Math.max(2,Math.round(rw/220)));
+ const cast=blurOf(map,Math.max(2,Math.round(rw/220)));
  // Bilinear read of a half-size map at a full-size pixel: value (premultiplied → 0..1
  // of white) and coverage, so edges stay smooth rather than stepping every 2 px.
- const bil=(d,x,y,out)=>{const fx=Math.max(0,Math.min(w2-1.001,x/2-.25)),fy=Math.max(0,Math.min(h2-1.001,y/2-.25)),x0=fx|0,y0=fy|0,u=fx-x0,v=fy-y0;
-  let c=0,a=0;for(const [xx,yy,w] of [[x0,y0,(1-u)*(1-v)],[x0+1,y0,u*(1-v)],[x0,y0+1,(1-u)*v],[x0+1,y0+1,u*v]]){const q=(yy*w2+xx)*4;c+=d[q]*w;a+=d[q+3]*w}
-  out[0]=c;out[1]=a;return out};
+ const bil=(d,x,y,out,ch=0)=>{const fx=Math.max(0,Math.min(w2-1.001,x/2-.25)),fy=Math.max(0,Math.min(h2-1.001,y/2-.25)),x0=fx|0,y0=fy|0,u=fx-x0,v=fy-y0;
+  const q=(y0*w2+x0)*4,q2=q+w2*4,a00=(1-u)*(1-v),a10=u*(1-v),a01=(1-u)*v,a11=u*v;
+  out[0]=d[q+ch]*a00+d[q+4+ch]*a10+d[q2+ch]*a01+d[q2+4+ch]*a11;out[1]=d[q+3]*a00+d[q+7]*a10+d[q2+3]*a01+d[q2+7]*a11;return out};
  const tmp=[0,0];
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
  const facetSoft=blurOf(facetMap,Math.max(4,Math.round(rw/90))),soft=blurOf(softMap,Math.max(3,Math.round(rw/150)));
- const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d');
+ const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d',{willReadFrequently:true});
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
  b.filter='blur(2px)';b.drawImage(map,0,0);b.filter='none';
  const fine=b.getImageData(0,0,rw,rh).data;b.clearRect(0,0,rw,rh);
- b.filter='blur(1px)';b.drawImage(snowMap,0,0);b.filter='none';
- const snow=b.getImageData(0,0,rw,rh).data,raw=map.getContext('2d').getImageData(0,0,rw,rh).data,cover=coverMap.getContext('2d').getImageData(0,0,rw,rh).data
+ const raw=map.getContext('2d').getImageData(0,0,rw,rh).data,cover=coverMap.getContext('2d').getImageData(0,0,rw,rh).data
  // The light-to-dark ramp runs simply from the top of the land to the bottom of the view,
  // the same everywhere, whatever the shading (the owner's direction, 2026-12-19).
  let yTop=rh;for(let i=0;i<cover.length;i+=4)if(cover[i+3]){yTop=Math.floor((i>>2)/rw);break}
@@ -174,24 +187,33 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,softMap,waterMask,belowSky,sh
  // each row only, within one surface, so the ridge lines between layers stay sharp.
  const across=rowAverage(raw,rw,rh,Math.max(4,Math.round(rw/160)));
  const lut=Array.from({length:256},(_,k)=>paint.tone(k/255));
- const lit=paint.light.map(v=>Math.max(v,120)),dark=[28,22,46],out=b.createImageData(rw,rh),o=out.data;
+ // Sunlit sides warm, shaded sides cool, as in the sample; strength stays low.
+ const lit=mixc(paint.style.warm,paint.light.map(v=>Math.max(v,120)),.4),dark=paint.style.cool,out=b.createImageData(rw,rh),o=out.data;
+ const hazeCol=Array.from({length:rw},(_,x)=>paint.haze(geo.az0+(x+.5)*geo.degPerPx)),gs=paint.glowStrength,gc=paint.glowColor;
+ const brush=brushTexture(),brushShift=Math.round(geo.az0/geo.degPerPx);
  for(let i=0;i<raw.length;i+=4){
   const a=cover[i+3];if(!a||!(raw[i+3]||fine[i+3]))continue;
   // Colour from the lightly blurred map (no banding between slices); strength, snow and
   // coverage unblurred.
   const src=fine[i+3]?fine:raw,j=(i>>2)*3,ok=across[j]>=0,D=ok?Math.round(across[j+1]):src[i+2],T=lut[D],k=Math.max(0,Math.min(1,1-(((i>>2)/rw|0)-yTop)/span));let r,g,bl;
-  if(snow[i]>127){const f=.82+.18*k;r=T.snow[0]*f;g=T.snow[1]*f;bl=T.snow[2]*f}
-  else{r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k}
+  r=T.bottom[0]+(T.top[0]-T.bottom[0])*k;g=T.bottom[1]+(T.top[1]-T.bottom[1])*k;bl=T.bottom[2]+(T.top[2]-T.bottom[2])*k;
+  // Snow from the red channel, its antialiased edge kept as a blend.
+  const sn=raw[i]/255;if(sn>0){const f=(.82+.18*k)*sn;r=r*(1-sn)+T.snow[0]*f;g=g*(1-sn)+T.snow[1]*f;bl=bl*(1-sn)+T.snow[2]*f}
   // Shadow cast by other mountains: the occluding ridge projected along the sun's rays
   // (crisp edge, terrain-shadow.mjs), a constant darkening, cool; the sunlit side of a
   // face loses its light inside it.
   const pix=i>>2,px_=pix%rw,py_=pix/rw|0;
-  bil(cast,px_,py_,tmp);const sv=tmp[1]?tmp[0]/tmp[1]:0,sh=Math.max(0,Math.min(1,(sv-.45)/.1));
-  bil(soft,px_,py_,tmp);const u=tmp[1]/255;bil(facetSoft,px_,py_,tmp);const fv=facet[i+3]?facet[i]*(1-u)+(tmp[1]?tmp[0]/tmp[1]*255:128)*u:128;
+  const sv=bil(cast,px_,py_,tmp,1)[0]/255,sh=Math.max(0,Math.min(1,(sv-.45)/.1));
+  let fv=128;if(facet[i+3]){bil(soft,px_,py_,tmp);const u=tmp[1]/255;if(u>.002){bil(facetSoft,px_,py_,tmp);fv=facet[i]*(1-u)+(tmp[1]?tmp[0]/tmp[1]*255:128)*u}else fv=facet[i]}
   const strength=facet[i+3]?Math.abs(fv-128)/127:0;
-  if(strength>.01){const up=fv>=128,col=up?lit:dark,w=strength*(up?.12*(1-sh):.16);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
-  if(sh>0){const f=1-.32*sh;r=(r*f)*(1-.1*sh)+dark[0]*.1*sh;g=(g*f)*(1-.1*sh)+dark[1]*.1*sh;bl=(bl*f)*(1-.1*sh)+dark[2]*.1*sh}
-  o[i]=r;o[i+1]=g;o[i+2]=bl;o[i+3]=a;
+  if(strength>.01){const up=fv>=128,col=up?lit:dark,w=strength*(up?.16*(1-sh):.2);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
+  if(sh>0){const f=1-.3*sh;r=(r*f)*(1-.14*sh)+dark[0]*.14*sh;g=(g*f)*(1-.14*sh)+dark[1]*.14*sh;bl=(bl*f)*(1-.14*sh)+dark[2]*.14*sh}
+ // Aerial perspective toward the sky in this column's direction, then the sun's glow,
+  // then a faint brush grain that moves with the land.
+  const vt=paint.veilAt(D/255),hz=hazeCol[px_];r+=(hz[0]-r)*vt;g+=(hz[1]-g)*vt;bl+=(hz[2]-bl)*vt;
+  if(gs>0){const dx=(px_-geo.sunX)/geo.degree,dy=(py_-geo.sunY)/geo.degree,q=gs*Math.exp(-(dx*dx+2.2*dy*dy)/(2*10*10))*Math.pow(D/255,2);if(q>.004){r+=(gc[0]-r)*q;g+=(gc[1]-g)*q;bl+=(gc[2]-bl)*q}}
+  const gn=1+.035*brush[((py_&127)<<8)|(((px_+brushShift)%256+256)%256)];
+  o[i]=r*gn;o[i+1]=g*gn;o[i+2]=bl*gn;o[i+3]=a;
  }
  // Gaps with no face (an interval seen on one ray only, a notch in a skyline) would show
  // the dark background as black wedges: below the measured skyline or the first land in a
@@ -200,6 +222,7 @@ function shadeLand(c,map,snowMap,coverMap,facetMap,softMap,waterMask,belowSky,sh
  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
   const i=(y*rw+x)*4;
   if(o[i+3]>=250){seen[x]=1;continue}
+  if(y<yTop&&sky[i+3]<=128)continue;
   if(!(seen[x]||sky[i+3]>128)||(water&&water[i+3]>0))continue;
   const from=x>0&&o[i-1]>=0&&o[i+3-4]>=250?i-4:y>0&&o[i-rw*4+3]>=250?i-rw*4:-1;
   if(from<0)continue;o[i]=o[from];o[i+1]=o[from+1];o[i+2]=o[from+2];o[i+3]=255;
@@ -310,7 +333,9 @@ export function connectBands(a,b,x0,x1){
 }
 // paint: a painterly.mjs paintContext, or null for the standard colours.
 export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=null,pixelRatio=1,step=.25,paint=null){
- const {width:rw,height:rh}=textureSize(w,h,pixelRatio),canvas=document.createElement('canvas');canvas.width=rw;canvas.height=rh;
+ // Painted: soft colour fields need no Retina resolution; 0.6 MP keeps a redraw fast
+ // (the measured skyline is drawn at full resolution by the ridge outline layer).
+ const {width:rw,height:rh}=textureSize(w,h,pixelRatio,paint?600000:undefined),canvas=document.createElement('canvas');canvas.width=rw;canvas.height=rh;
  const c=canvas.getContext('2d'),scale=w/view.fov,eye=profile.ground+profile.height;
  c.setTransform(rw/w,0,0,rh/h,0,0);
  const x=a=>w/2+(a-view.az)*scale,y=s=>h/2+(panoramaY(view.pitch)-panoramaY(angle(s)))*scale;
@@ -326,7 +351,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const drop=paint?1.5:0;
  // Painted: the same area (below the measured skyline) is also kept as a mask, so gaps
  // in it with no face can be filled with the colour beside them (shadeLand).
- const below=paint?document.createElement('canvas'):null,bm=below?.getContext('2d');if(bm){below.width=rw;below.height=rh;bm.setTransform(rw/w,0,0,rh/h,0,0);bm.fillStyle='#fff'}
+ const below=paint?document.createElement('canvas'):null,bm=below?.getContext('2d',{willReadFrequently:true});if(bm){below.width=rw;below.height=rh;bm.setTransform(rw/w,0,0,rh/h,0,0);bm.fillStyle='#fff'}
  function flush(){if(run.length>=2){const p=new Path2D();p.moveTo(run[0][0],h);for(const q of run)p.lineTo(q[0],q[1]+drop);p.lineTo(run.at(-1)[0],h);p.closePath();c.fill(p);bm?.fill(p)}run=[]}
  for(let i=start;i<=end;i++){const a=profile.total[idx(i)];if(a==null){flush();continue}run.push([x(i*step),h/2+(panoramaY(view.pitch)-panoramaY(a))*scale])}flush();
  // Build only visible angular strips. All polygons at a given depth/material
@@ -409,23 +434,21 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  // Painted land is shaded per pixel (deferred): the faces are drawn into a surface map
  // (R: which way and how strongly the face turns to the sun around 128, G: elevation in
  // 16 m steps, B: depth, alpha: land nearest here) and a snow map, then coloured at once.
- const mk=()=>{const cv=document.createElement('canvas');cv.width=rw;cv.height=rh;const g=cv.getContext('2d');g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
- const [surfaceMap,sm]=paint?mk():[],[snowMap,nm]=paint?mk():[],[coverMap,cm]=paint?mk():[],[facetMap,fm]=paint?mk():[],[shadowMap,hm]=paint?mk():[],[softMap,um]=paint?mk():[];
+ const mk=()=>{const cv=document.createElement('canvas');cv.width=rw;cv.height=rh;const g=cv.getContext('2d',{willReadFrequently:true});g.setTransform(rw/w,0,0,rh/h,0,0);g.lineWidth=.6;return [cv,g]};
+ const [surfaceMap,sm]=paint?mk():[],[coverMap,cm]=paint?mk():[],[facetMap,fm]=paint?mk():[],[softMap,um]=paint?mk():[];
  for(const group of [...groups.values()].sort((a,b)=>b.depth-a.depth)){
   if(group.painted?.length){
    const all=new Path2D();
    for(const f of group.painted){
-    const d=new Path2D('M'+f.pts.map(q=>q.join(' ')).join('L')+'Z');all.addPath(d);
+    const d=new Path2D();d.moveTo(f.pts[0][0],f.pts[0][1]);for(let k=1;k<f.pts.length;k++)d.lineTo(f.pts[k][0],f.pts[k][1]);d.closePath();all.addPath(d);
     if(group.kind!=='land')continue;
-    const v=128,e=Number.isFinite(f.elev)?Math.max(0,Math.min(255,Math.round(f.elev/16))):0;
-    sm.fillStyle=`rgb(${v},${e},${Math.round(255*paint.depthT(f.dist))})`;sm.fill(d);
-    nm.fillStyle=nm.strokeStyle=f.snow?'#fff':'#000';nm.fill(d);nm.stroke(d);
-    hm.fillStyle=hm.strokeStyle=f.shaded?'#fff':'#000';hm.fill(d);hm.stroke(d);
+    // One map for all per-face values: red snow, green cast shadow, blue depth.
+    sm.fillStyle=`rgb(${f.snow?255:0},${f.shaded?255:0},${Math.round(255*paint.depthT(f.dist))})`;sm.fill(d);
    }
    // Coverage from each layer's whole outline in one fill: no seams between its faces.
    cm.save();cm.globalCompositeOperation=group.kind==='land'?'source-over':'destination-out';cm.fillStyle='#fff';cm.fill(all);cm.restore();
    if(group.kind==='land'){um.save();um.clip(all);um.fillStyle='#fff';drawFacets(fm,um,all,group.painted,paint,paint.sideAt(group.depth),view,w,h,scale);um.restore()}else{fm.save();fm.globalCompositeOperation='destination-out';fm.fill(all);fm.restore()}
-   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore();nm.fillStyle='#000';nm.fill(all);hm.fillStyle='#000';hm.fill(all)}
+   if(group.kind==='water'){c.fillStyle='rgb('+paint.water(group.depth,view.az).join(',')+')';c.fill(all);sm.save();sm.globalCompositeOperation='destination-out';sm.fill(all);sm.restore()}
    if(m){m.globalCompositeOperation=group.kind==='water'?'source-over':'destination-out';m.fillStyle='#fff';m.fill(all)}
   }
   for(const [fill,faces] of group.faces){
@@ -435,7 +458,9 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   }
  }
  if(paint){
-  shadeLand(c,surfaceMap,snowMap,coverMap,facetMap,softMap,mask,below,shadowMap,rw,rh,paint);
+  // Screen geometry for the per-pixel painting: azimuth of a pixel column, the sun's place.
+  const sunSx=x(paint.sun.az+360*Math.round((view.az-paint.sun.az)/360)),sunSy=y(Math.tan(paint.sun.alt*DEG));
+  shadeLand(c,surfaceMap,coverMap,facetMap,softMap,mask,below,rw,rh,paint,{az0:view.az-w/2/scale,degPerPx:w/scale/rw,sunX:sunSx*rw/w,sunY:sunSy*rh/h,degree:scale*rw/w});
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }

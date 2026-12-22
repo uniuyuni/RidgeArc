@@ -7,7 +7,7 @@ const DEG=Math.PI/180,clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a.ma
 export const PAINT_STYLES={
  // Layered evening (owner's sample image): one colour ramp per depth layer, split into
  // sunlit and shaded sides by the ridges running down, a snow cap above the snow line.
- layers:{label:'夕景の層',land:[38,32,62],far:[92,74,132],veil:[124,96,168],veilMix:.68,snow:[236,230,246]}
+ layers:{label:'夕景の層',land:[22,22,54],far:[92,80,146],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
 };
 
 // Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
@@ -36,11 +36,12 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
  const depthT=distance=>clamp(Math.log1p(distance/500)/Math.log1p(60000/500),0,1);
  function tone(t){
-  // Far ranges clearly lighter than near ones, so neighbouring ridges separate.
-  const body=mix(style.land,mix(style.far,horizon,.55),Math.pow(t,1.6));
+  // Far ranges clearly lighter than near ones, so neighbouring ridges separate. The sky
+  // colour is laid over per direction afterwards (veilAt, haze), as aerial perspective.
+  const body=mix(style.land,style.far,Math.pow(t,1.3));
   const top=mix(body,light.map(v=>Math.max(v,1)),.18*up*(.4+.6*low)).map(v=>Math.min(255,v*1.12*dusk)),bottom=body.map(v=>v*.5*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
-  const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(style.snow,body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
+  const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(mix(style.snow,light.map(v=>Math.max(v,1)),.28*up*low),body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
   return {top,bottom,snow};
  }
  // Strength of the sunlit and shaded sides: stronger when the sun is to the side. Near
@@ -67,7 +68,13 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
   const a=shadow.margins[c*n+lo],b=shadow.margins[c*n+hi],f=(d-ds[lo])/(ds[hi]-ds[lo]);
   return Number.isFinite(a)&&Number.isFinite(b)?a+(b-a)*f:Number.isFinite(a)?a:b;
  }:null;
- return {style,haze,depthT,tone,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
+ // Aerial perspective (owner's sample): each layer fades into the sky just above the
+ // horizon in its own direction, far ranges almost into the sky, so they glow warm toward
+ // the sun and stay cool away from it.
+ const veilAt=t=>clamp(.02+.62*t*t*t,0,.7)*(.6+.4*low)*Math.max(.25,dusk);
+ // Glow of a low sun: the air and ranges around it brighten in the sunlight colour.
+ const glowStrength=up*low*.24,glowColor=light.map(v=>Math.max(v,1));
+ return {style,haze,depthT,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
