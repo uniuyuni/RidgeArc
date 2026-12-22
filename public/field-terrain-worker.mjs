@@ -103,6 +103,14 @@ async function resolveGround(ground,isCurrent,requests){
   const h=interpolatedHeight(stencil(ground,source),p=>lookup(p,loaded,source.id));
   if(h!=null){ground.h=h;ground.source=source.name}
  }
+ if(isCurrent())await seaGround(ground,requests);
+}
+// An observer with no DEM value on mapped water (the sea off the coast, a lake: on a
+// boat) stands at 0 m; elsewhere the ground stays unknown and the request fails.
+async function seaGround(ground,requests){
+ if(ground.h!=null)return;
+ const q=tilePixel(ground.lat,ground.lon,14);
+ if(isMappedWaterPixel(await getTile('pale/'+q.key,requests),q.i)){ground.h=0;ground.source='海面'}
 }
 // Coarse stage (design 4.3): the observer's final ground, mid and far DEM (kept for
 // the final result, which would fill them the same way), and 10 m near the observer
@@ -158,6 +166,7 @@ async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true,onCoars
  if(onCoarse){const coarseStart=now(),coarse=await coarseTerrain(target,rays,samples,distances,ground,stats,isCurrent,requests);addTime('stage','coarse',now()-coarseStart);if(!isCurrent())return null;if(coarse)await onCoarse(coarse)}
  for(const source of sourcePlan){if(!isCurrent())return null;await resolveSamples(samples,ground,source,stats,isCurrent,requests);}
  if(!isCurrent())return null;
+ if(isCurrent())await seaGround(ground,requests);
  if(ground.h==null)throw Error(firstTileError?'観測地点の標高が取得できません：'+firstTileError:'観測地点の標高が取得できません。DEM収録範囲外または欠損です。');
  const waterStart=now();
  const water=includeWater?await resolveWater(rays,ground,distances,isCurrent,requests):null;
@@ -284,7 +293,7 @@ let retainedBase=null,retained=null,lightRetained=null;
 // tile decoding itself is covered by the map-tile cache's own lifetime.
 // The model covers every path that makes a stored record: one worker and the direction
 // parts (a change there invalidates what earlier versions stored).
-const RAY_MODEL=rayModel(['v2',loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+const RAY_MODEL=rayModel(['v2',seaGround,loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
 // Opened on first use: the part workers import this module but never store.
 let store=null;const rays=()=>store??=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
 // Tests inject a memory backend.

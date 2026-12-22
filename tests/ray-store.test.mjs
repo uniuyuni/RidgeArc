@@ -109,3 +109,22 @@ test('after a small move the quick pictures are display only; the final, analysi
  assert.deepEqual(hit.map(m=>[m.stage,m.stored]),[['final',true]]);
  assert.deepEqual(strip(hit[0]),scratch);
 });
+
+test('an observer on mapped water with no DEM value stands at 0 m; elsewhere without DEM the request fails',async t=>{
+ const env=fakeTerrain(t);
+ // DEM tiles all no-data; the pale map either water (sea) or land colour.
+ const noData=new Uint8ClampedArray(256*256*4);for(let i=0;i<noData.length;i+=4){noData[i]=128;noData[i+3]=255}
+ let paleColour=[190,210,255];
+ const pale=()=>{const a=new Uint8ClampedArray(256*256*4);for(let i=0;i<a.length;i+=4){a[i]=paleColour[0];a[i+1]=paleColour[1];a[i+2]=paleColour[2];a[i+3]=255}return a};
+ globalThis.fetch=async url=>({ok:true,status:200,blob:async()=>({pale:String(url).includes('pale')})});
+ globalThis.createImageBitmap=async b=>({pale:b.pale,width:256,height:256,close(){}});
+ globalThis.OffscreenCanvas=class{getContext(){let src;return {drawImage(b){src=b},getImageData(){return {data:src.pale?pale():noData}}}}};
+ setRayStore(createRayStore(null));
+ await handleTerrainRequest({data:{id:++nextId,lat:36.83,lon:137.05,height:1.6}},8);
+ const final=env.messages.filter(m=>m.type==='profile'&&m.stage==='final').at(-1);
+ assert.ok(final,'a final profile on the sea');assert.equal(final.ground,0);assert.equal(final.source,'海面');
+ env.messages.length=0;paleColour=[240,240,230];
+ await handleTerrainRequest({data:{id:++nextId,lat:35.1,lon:136.2,height:1.6}},8);
+ assert.ok(env.messages.some(m=>m.type==='error'&&/観測地点の標高/.test(m.message)));
+ assert.ok(!env.messages.some(m=>m.type==='profile'&&m.stage==='final'));
+});
