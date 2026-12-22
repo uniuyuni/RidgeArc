@@ -101,8 +101,8 @@ function onTerrainShadow(m){if(m.sid!==shadowSid||m.missing)return;terrainShadow
 // for the current view, so what stays on screen is the full picture. A change of layers,
 // size or profile paints at once.
 let textureTimer=0,textureSettled=false,pointerHeld=false,movedAt=0,movedTimer=0;
-// The view, zoom or time is being moved: a moved picture was drawn in the last 200 ms.
-// The sky is then drawn cheaply; a redraw follows once moving stops.
+// The view, zoom or time is being moved: a moved picture was drawn in the last 200 ms
+// (the sun's paths are then kept coarser); a redraw follows once moving stops.
 const viewMoving=()=>performance.now()-movedAt<200;
 function noteMoved(){movedAt=performance.now();clearTimeout(movedTimer);movedTimer=setTimeout(()=>draw(),220)}
 // A drag keeps the moved picture for as long as the pointer is down, however slowly it
@@ -283,7 +283,7 @@ function drawNamedPeaks(c,w,h,reserved=[]){
  c.font='10px system-ui';c.textAlign='right';c.fillText('山名・標高：国土地理院1003山（加工・同定概算）',w-8,h-34);c.restore();
 }
 function drawSkyBackground(c,w,h,view,s){
- if(state.layers.has('薄明・空色')||paintStyle!=='standard'){drawClearSky(c,w,h,view,s,(state.ground??0)+state.height,viewMoving());if(paintStyle!=='standard'&&!viewMoving()){const k=w/view.fov;paintSky(c,w,h,h/2+(panoramaY(view.pitch)-panoramaY(0))*k,k,{az:s.az,alt:s.geo},view.az)}return}
+ if(state.layers.has('薄明・空色')||paintStyle!=='standard'){drawClearSky(c,w,h,view,s,(state.ground??0)+state.height);if(paintStyle!=='standard'){const k=w/view.fov;paintSky(c,w,h,h/2+(panoramaY(view.pitch)-panoramaY(0))*k,k,{az:s.az,alt:s.geo},view.az)}return}
  const light=clamp((s.geo+8)/20,0,1),g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,light>.5?'#627e94':'#293d55');g.addColorStop(1,light>.5?'#b4c5cc':'#8e9ba8');c.fillStyle=g;c.fillRect(0,0,w,h);
 }
 function drawLoupeScene(c,w,h){

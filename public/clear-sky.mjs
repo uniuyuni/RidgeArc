@@ -70,24 +70,11 @@ export function twilight(sunAltitude){
  return sunAltitude>=0?'昼間':sunAltitude>=-6?'市民薄明':sunAltitude>=-12?'航海薄明':sunAltitude>=-18?'天文薄明':'夜間';
 }
 const skyCache=new Map();
-// moving: the view or time is being dragged; the last sky drawn at this size is moved and
-// scaled to the new view instead of being computed again (the caller paints it again
-// once the drag stops).
-const lastSky=new Map();
+// moving: no longer changes the sky (it is the same while dragging as when still); kept
+// for callers.
 export function drawClearSky(ctx,w,h,view,sun,height,moving=false){
  const cols=Math.min(64,Math.max(16,Math.ceil(w/24))),rows=Math.min(40,Math.max(12,Math.ceil(h/24))),key=[cols,rows,w/h,view.az,view.pitch,view.fov,sun.az,sun.geo,height].join('/');
  let cached=skyCache.get(key);
- const last=lastSky.get(w+'x'+h);
- if(!cached&&moving&&last){
-  const k=last.view.fov/view.fov,s0=w/last.view.fov,dx=(((last.view.az-view.az)%360+540)%360-180)*s0,dy=(panoramaY(view.pitch)-panoramaY(last.view.pitch))*s0;
-  // Cheap while moving: the last sky's rows as one vertical gradient (scaling the sky up
-  // to the full canvas every frame cost more than the rest of a frame), shifted and
-  // stretched like the picture; the full sky comes back when the move stops.
-  if(!last.rows){const g=last.canvas.getContext('2d').getImageData(0,0,last.canvas.width,last.canvas.height).data,W=last.canvas.width;last.rows=Array.from({length:last.canvas.height},(_,y)=>{let r=0,gg=0,b=0;for(let x=0;x<W;x++){const i=(y*W+x)*4;r+=g[i];gg+=g[i+1];b+=g[i+2]}return [r/W,gg/W,b/W].map(Math.round)})}
-  const top=h/2+(-h/2+dy)*k,height=h*k,gr=ctx.createLinearGradient(0,top,0,top+height);
-  for(let k=0;k<6;k++){const i=Math.round(k/5*(last.rows.length-1));gr.addColorStop(i/(last.rows.length-1),'rgb('+last.rows[i].join(',')+')')}
-  ctx.save();ctx.fillStyle=gr;ctx.fillRect(0,0,w,h);ctx.restore();return;
- }
  if(!cached){
   const canvas=document.createElement('canvas');canvas.width=cols;canvas.height=rows;const c=canvas.getContext('2d'),im=c.createImageData(cols,rows);
   for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
@@ -96,6 +83,5 @@ export function drawClearSky(ctx,w,h,view,sun,height,moving=false){
   }
   c.putImageData(im,0,0);cached={canvas};skyCache.set(key,cached);if(skyCache.size>2)skyCache.delete(skyCache.keys().next().value);
  }
- lastSky.set(w+'x'+h,{view:{az:view.az,pitch:view.pitch,fov:view.fov},canvas:cached.canvas});
  ctx.save();ctx.imageSmoothingEnabled=true;ctx.drawImage(cached.canvas,0,0,w,h);ctx.restore();
 }
