@@ -105,24 +105,31 @@ async function resolveGround(ground,isCurrent,requests){
  }
  if(isCurrent())await seaGround(ground,requests);
 }
-// An observer with no DEM value on mapped water (on a boat). The DEM gives lakes their
-// water level, so a gap is normally the sea; to be sure, the water's level is taken from
-// the shore: the first valid 10 m DEM value in 16 directions out to 5 km. A shore at sea
-// level (lowest <= 5 m) means the sea: 0 m. A higher shore means an inland water body:
-// its lowest shore height. No water, or no shore value: the ground stays unknown and the
-// request fails as before.
+// An observer with no DEM value on mapped water (on a boat): the sea, at 0 m, when the
+// water's edge is at sea level. In 16 directions out to 12 km (4 km off a bay coast
+// needs more than 5 km) the first valid 10 m DEM
+// value is found, then the span back to the last empty point is halved down to a few
+// metres, so the height read is at the water's edge, not a cliff top or inland ground
+// that a coarse step lands on. Lowest edge <= 5 m: the sea. Otherwise (no edge, or a
+// higher one) nothing is guessed: the ground stays unknown and the request fails. Lakes
+// need none of this: the 10 m DEM carries their water level.
 const SHORE_10M=sourcePlan.find(s=>s.name==='10m');
 async function seaGround(ground,requests){
  if(ground.h!=null)return;
  const q=tilePixel(ground.lat,ground.lon,14);
  if(!isMappedWaterPixel(await getTile('pale/'+q.key,requests),q.i))return;
- let shore=Infinity;
- for(let k=0;k<16;k++)for(let d=50;d<=5000;d*=1.4){
-  const [lat,lon]=destination(ground.lat,ground.lon,k*22.5,d),p=tilePixel(lat,lon,SHORE_10M.z),a=await getTile(SHORE_10M.id+'/'+p.key,requests);
-  const h=a?decodeElevation(a[p.i],a[p.i+1],a[p.i+2]):null;if(h!=null){shore=Math.min(shore,h);break}
+ const at=async(az,d)=>{const [lat,lon]=destination(ground.lat,ground.lon,az,d),p=tilePixel(lat,lon,SHORE_10M.z),a=await getTile(SHORE_10M.id+'/'+p.key,requests);return a?decodeElevation(a[p.i],a[p.i+1],a[p.i+2]):null};
+ let edge=Infinity;
+ for(let k=0;k<16;k++){
+  const az=k*22.5;let empty=0;
+  for(let d=50;d<=12000;d*=1.4){
+   let h=await at(az,d);if(h==null){empty=d;continue}
+   let lo=empty,hi=d;
+   while(hi-lo>4){const mid=(lo+hi)/2,v=await at(az,mid);if(v==null)lo=mid;else{hi=mid;h=v}}
+   edge=Math.min(edge,h);break;
+  }
  }
- if(!Number.isFinite(shore))return;
- if(shore<=5){ground.h=0;ground.source='海面'}else{ground.h=shore;ground.source='湖面（岸の標高）'}
+ if(edge<=5){ground.h=0;ground.source='海面'}
 }
 // Coarse stage (design 4.3): the observer's final ground, mid and far DEM (kept for
 // the final result, which would fill them the same way), and 10 m near the observer

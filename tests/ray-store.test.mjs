@@ -110,25 +110,32 @@ test('after a small move the quick pictures are display only; the final, analysi
  assert.deepEqual(strip(hit[0]),scratch);
 });
 
-test('an observer on mapped water with no DEM value: sea level by a sea-level shore, the shore height for inland water, otherwise it fails',async t=>{
+test('an observer on mapped water with no DEM value: 0 m when the water\'s edge is at sea level, even under a cliff; otherwise it fails',async t=>{
  const env=fakeTerrain(t);
- // DEM no-data west of global pixel column X0 (z14 grid, scaled for other zooms), a shore
- // value V east of it; the pale map water or land.
- const lat0=36.83;let X0z14=0,V=2,paleWater=true;const near=lon=>{X0z14=(lon+180)/360*256*2**14+60};
+ // DEM no-data west of global pixel column X0 (z14 grid, scaled for other zooms); east
+ // of it a strip EDGE m high and EDGE_W columns wide, then CLIFF m. The pale map water or land.
+ const lat0=36.83;let X0z14=0,EDGE=2,EDGE_W=1000,CLIFF=2,paleWater=true;const near=lon=>{X0z14=(lon+180)/360*256*2**14+60};
+ const enc=(a,i,h)=>{const v=Math.round(h*100);a[i]=v>>16&255;a[i+1]=v>>8&255;a[i+2]=v&255};
  const tileArray=url=>{const m=String(url).match(/\/(\d+)\/(\d+)\/(\d+)\.png/),z=+m[1],tx=+m[2],a=new Uint8ClampedArray(256*256*4);
   for(let i=0;i<a.length;i+=4){const px=(i/4)%256,X=(tx*256+px)/2**(z-14);a[i+3]=255;
    if(String(url).includes('pale')){if(paleWater){a[i]=190;a[i+1]=210;a[i+2]=255}else{a[i]=240;a[i+1]=240;a[i+2]=230}}
-   else if(X<X0z14)a[i]=128;else{const v=Math.round(V*100);a[i]=v>>16&255;a[i+1]=v>>8&255;a[i+2]=v&255}}
+   else if(X<X0z14)a[i]=128;else enc(a,i,X<X0z14+EDGE_W?EDGE:CLIFF)}
   return a};
  globalThis.fetch=async url=>({ok:true,status:200,blob:async()=>({url})});
  globalThis.createImageBitmap=async b=>({url:b.url,width:256,height:256,close(){}});
  globalThis.OffscreenCanvas=class{getContext(){let src;return {drawImage(b){src=b},getImageData(){return {data:tileArray(src.url)}}}}};
  const finalAt=async(lat,lon)=>{env.messages.length=0;setRayStore(createRayStore(null));await handleTerrainRequest({data:{id:++nextId,lat,lon,height:1.6}},8);return env.messages.filter(m=>m.type==='profile'&&m.stage==='final').at(-1)};
+ const failed=()=>env.messages.some(m=>m.type==='error'&&/観測地点の標高/.test(m.message));
  // Points 0.3° apart, so no tile is shared through the tile cache.
  near(137.05);let f=await finalAt(lat0,137.05);
  assert.ok(f,'a final profile on the sea');assert.equal(f.ground,0);assert.equal(f.source,'海面');
- V=830;near(137.35);f=await finalAt(lat0,137.35);
- assert.ok(f,'a final profile on a lake');assert.equal(f.ground,830);assert.equal(f.source,'湖面（岸の標高）');
- paleWater=false;near(137.65);f=await finalAt(lat0,137.65);
- assert.equal(f,undefined);assert.ok(env.messages.some(m=>m.type==='error'&&/観測地点の標高/.test(m.message)));
+ // A cliff coast: a 3 m foot two columns (~20 m) wide, then 300 m. Coarse steps land on
+ // the cliff top; the water's edge is the foot: still the sea.
+ EDGE=3;EDGE_W=2;CLIFF=300;near(137.35);f=await finalAt(lat0,137.35);
+ assert.ok(f,'a final profile off a cliff coast');assert.equal(f.ground,0);
+ // Water whose edge is high (not known as the sea): nothing is guessed.
+ EDGE=830;EDGE_W=1000;near(137.65);f=await finalAt(lat0,137.65);
+ assert.equal(f,undefined);assert.ok(failed());
+ paleWater=false;EDGE=2;near(137.95);f=await finalAt(lat0,137.95);
+ assert.equal(f,undefined);assert.ok(failed());
 });
