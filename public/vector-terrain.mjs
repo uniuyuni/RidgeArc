@@ -2,7 +2,7 @@ import {R,DEG,panoramaY} from './core.mjs';
 import {surfaceColor,duplicateWaterSlopes} from './coast-surface.mjs';
 import {shadeColor} from './scene-light-engine.mjs';
 import {textureSize} from './terrain-render-policy.mjs';
-import {drawGlitter} from './painterly.mjs';
+import {drawGlitter,drawReflection} from './painterly.mjs';
 
 // Geometry is reconstructed only for display. No new terrain elevations or
 // visibility claims are returned to the analytical engine.
@@ -189,7 +189,7 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
  const lut=Array.from({length:256},(_,k)=>paint.tone(k/255));
  // Sunlit sides warm, shaded sides cool, as in the sample; strength stays low.
  const lit=mixc(paint.style.warm,paint.light.map(v=>Math.max(v,120)),.4),dark=paint.style.cool,out=b.createImageData(rw,rh),o=out.data;
- const hazeCol=Array.from({length:rw},(_,x)=>paint.haze(geo.az0+(x+.5)*geo.degPerPx)),gs=paint.glowStrength,gc=paint.glowColor;
+ const hazeCol=Array.from({length:rw},(_,x)=>paint.veilColor(geo.az0+(x+.5)*geo.degPerPx)),gs=paint.glowStrength,gc=paint.glowColor;
  const brush=brushTexture(),brushShift=Math.round(geo.az0/geo.degPerPx);
  for(let i=0;i<raw.length;i+=4){
   const a=cover[i+3];if(!a||!(raw[i+3]||fine[i+3]))continue;
@@ -462,6 +462,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
   const sunSx=x(paint.sun.az+360*Math.round((view.az-paint.sun.az)/360)),sunSy=y(Math.tan(paint.sun.alt*DEG));
   shadeLand(c,surfaceMap,coverMap,facetMap,softMap,mask,below,rw,rh,paint,{az0:view.az-w/2/scale,degPerPx:w/scale/rw,sunX:sunSx*rw/w,sunY:sunSy*rh/h,degree:scale*rw/w});
   const delta=((paint.sun.az-view.az)%360+540)%360-180;
+  drawReflection(c,mask,w,h,view.az-w/2/scale,degree,horizonY,paint.sun,w/2+delta*scale,sunSy,paint.light);
   if(paint.sun.alt>-1)drawGlitter(c,mask,w,h,w/2+delta*scale,horizonY,degree,paint.light);
  }
  return canvas;

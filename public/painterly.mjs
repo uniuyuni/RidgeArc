@@ -73,8 +73,31 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // the sun and stay cool away from it.
  const veilAt=t=>clamp(.02+.62*t*t*t,0,.7)*(.6+.4*low)*Math.max(.25,dusk);
  // Glow of a low sun: the air and ranges around it brighten in the sunlight colour.
- const glowStrength=up*low*.24,glowColor=light.map(v=>Math.max(v,1));
- return {style,haze,depthT,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
+ const glowStrength=up*low*.16,glowColor=light.map(v=>Math.max(v,1));
+ // What a layer fades into: the sky above the horizon in its direction, a step darker,
+ // and darker still toward a low sun, so backlit far ranges stay readable against the
+ // bright sky as in the sample (silhouettes in haze).
+ const veilColor=az=>{const back=Math.max(0,Math.cos((sun.az-az)*DEG)),k=.8-.28*back*low*up;return haze(az).map(v=>v*k)};
+ return {style,haze,veilColor,depthT,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
+}
+// Reflection on water (design: the sky and the sun mirrored, faint): the clear sky at
+// the mirrored altitude on a coarse grid, a soft mirrored sun, limited to visible water.
+export function drawReflection(c,waterMask,w,h,az0,degree,horizonY,sun,sunX,sunY,light){
+ if(!(horizonY<h))return;
+ const gw=48,gh=24,top=Math.max(0,horizonY),small=new OffscreenCanvas(gw,gh),sg=small.getContext('2d'),img=sg.createImageData(gw,gh);
+ for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){
+  const y=top+(j+.5)/gh*(h-top),x=(i+.5)/gw*w,alt=Math.max(.2,(y-horizonY)/degree),rgb=skyRGB({az:az0+x/degree,alt,sunAz:sun.az,sunAlt:sun.alt,height:0}),k=(j*gw+i)*4;
+  img.data[k]=rgb[0];img.data[k+1]=rgb[1];img.data[k+2]=rgb[2];img.data[k+3]=255;
+ }
+ sg.putImageData(img,0,0);
+ const layer=document.createElement('canvas');layer.width=c.canvas.width;layer.height=c.canvas.height;const g=layer.getContext('2d');
+ g.setTransform(c.getTransform());g.imageSmoothingEnabled=true;g.drawImage(small,0,top,w,h-top);
+ if(sun.alt>-1&&light.some(v=>v>20)){
+  const my=2*horizonY-sunY,r=1.6*degree,grad=g.createRadialGradient(sunX,my,0,sunX,my,r),rgb=light.map(Math.round).join(',');
+  grad.addColorStop(0,`rgba(${rgb},.9)`);grad.addColorStop(1,`rgba(${rgb},0)`);g.fillStyle=grad;g.fillRect(sunX-r,my-r,2*r,2*r);
+ }
+ g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='destination-in';g.drawImage(waterMask,0,0);
+ c.save();c.setTransform(1,0,0,1,0,0);c.globalAlpha=.35;c.drawImage(layer,0,0);c.restore();
 }
 // Sun glitter on water: a vertical streak below the sun, limited to visible water.
 export function drawGlitter(c,waterMask,w,h,sunX,horizonY,degree,light){
