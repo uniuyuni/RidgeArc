@@ -189,6 +189,7 @@ export async function handlePartRequest(d){
  generation=id;if(d.cancel)return null;
  const isCurrent=()=>id===generation,key=[lat,lon,from,to].join('/');
  let st=partStates.get(from);
+
  if(phase==='coarse'||st?.key!==key){st={key,failedTiles:0,firstTileError:null,stats:{},ground:{lat,lon,h:g.h,source:g.source},...partRays({lat,lon},from,to)};partStates.set(from,st)}
  const requests=partRequests(st,isCurrent),n=st.distances.length;
  if(phase==='coarse'){
@@ -201,13 +202,17 @@ export async function handlePartRequest(d){
  }
  // nearLimit (after a small move): only the rays' near part is sampled; the rest comes
  // from the previous grid, seen from the new point (main worker).
+ // A full pass after a near-only one reuses its samples; only failures are counted again
+ // (unresolved samples ask for their tiles again), as a pass from scratch would count them.
+ if(!d.nearLimit&&st.nearOnly){st.failedTiles=0;st.firstTileError=null;st.nearOnly=false}
+ if(d.nearLimit)st.nearOnly=true;
  const own=d.nearLimit?st.samples.filter(p=>p.d<=d.nearLimit):st.samples;
  for(const source of sourcePlan){await resolveSamples(own,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return null}
- const water=includeWater?await resolveWater(st.rays,st.ground,st.distances,isCurrent,requests):null;
+ const water=includeWater&&!d.nearLimit?await resolveWater(st.rays,st.ground,st.distances,isCurrent,requests):null;
  if(!isCurrent())return null;
  const heights=new Float64Array(st.rays.length*n),complete=new Uint8Array(st.rays.length);let valid=0,count=0;
  st.rays.forEach((row,r)=>{let rv=0,rc=0;row.forEach((p,i)=>{heights[r*n+i]=p.h??NaN;if(p.d<10&&p.h==null||d.nearLimit&&p.d>d.nearLimit)return;count++;rc++;if(p.h!=null){valid++;rv++}});complete[r]=rc>0&&rv===rc?1:0});
- partStates.delete(from);
+ if(!d.nearLimit)partStates.delete(from);
  return {heights,complete,water,valid,count,stats:st.stats,failedTiles:st.failedTiles,firstTileError:st.firstTileError};
 }
 let pool=null;
@@ -232,6 +237,8 @@ function callParts(req){
 }
 export function cancelParts(id){if(pool)for(const w of pool)w.postMessage({id,cancel:true})}
 // shift: {base, dx, dy, nearLimit} after a small move from base's point: only the near
+// part of each ray is sampled, the rest seen from base's grid. Display only (a 'coarse'
+// profile): never analysed or stored. The full pass that follows reuses the near samples.
 // part of each ray is sampled again.
 async function loadTerrainParts(target,id,rayCount,onCoarse,shift=null){
  const isCurrent=()=>id===generation,ground={lat:target.lat,lon:target.lon,h:null},main={failedTiles:0,firstTileError:null};
@@ -257,11 +264,11 @@ async function loadTerrainParts(target,id,rayCount,onCoarse,shift=null){
  const n=distances.length,heights=[],complete=[],water=[];let valid=0,count=0,failedTiles=main.failedTiles,firstTileError=main.firstTileError;
  for(const p of parts){
   for(let r=0;r*n<p.heights.length;r++){const row=p.heights.slice(r*n,(r+1)*n);if(far){const f=far.heights[heights.length];for(let k=0;k<n;k++)if(distances[k]>shift.nearLimit)row[k]=f[k]}heights.push(row);complete.push(p.complete[r]===1)}
-  water.push(...p.water);valid+=p.valid;count+=p.count;failedTiles+=p.failedTiles;firstTileError??=p.firstTileError;
+  if(p.water)water.push(...p.water);valid+=p.valid;count+=p.count;failedTiles+=p.failedTiles;firstTileError??=p.firstTileError;
  }
  const used=name=>parts.reduce((a,p)=>a+(p.stats[name]??0),0);
  const detail=sourcePlan.map(s=>s.name).filter(k=>['1m','5m A','5m B','5m C','10m'].includes(k)&&used(k)>0).join(' / ');
- return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError,anchor:shift?shift.base:null};
+ return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError};
 }
 async function refineTerrain(data,eyeHeight,isCurrent){
  let failedTiles=data.failedTiles,firstTileError=data.firstTileError;
@@ -275,7 +282,9 @@ async function refineTerrain(data,eyeHeight,isCurrent){
 let retainedBase=null,retained=null,lightRetained=null;
 // Stored rays (design 4.1). The model fingerprint covers what the result depends on;
 // tile decoding itself is covered by the map-tile cache's own lifetime.
-const RAY_MODEL=rayModel([bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+// The model covers every path that makes a stored record: one worker and the direction
+// parts (a change there invalidates what earlier versions stored).
+const RAY_MODEL=rayModel(['v2',loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
 // Opened on first use: the part workers import this module but never store.
 let store=null;const rays=()=>store??=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
 // Tests inject a memory backend.
@@ -379,7 +388,7 @@ export async function handleTerrainRequest(e,rayCount=N){
   if(force||!(retainedBase?.key===key&&retainedBase.heights.length===rayCount)){let onCoarse=e.data.coarse===false?null:coarse=>project(coarse,height,id,'coarse'),shift=null;
   // A small move (under 3 km) shows the rays already in memory, seen from the new point,
   // at once instead of waiting for the coarse pass; the real rays follow.
-  const prev=lastBase?.anchor??(lastBase?.target?lastBase:null),moved=prev&&!force&&prev.heights.length===rayCount&&onCoarse?metresBetween(prev.target,{lat,lon}):null;
+  const prev=lastBase?.target?lastBase:null,moved=prev&&!force&&prev.heights.length===rayCount&&onCoarse?metresBetween(prev.target,{lat,lon}):null;
   if(moved&&moved.d<3000){
    const t0=now(),distances=Float64Array.from(coarseIndex(prev.distances),i=>prev.distances[i]),g=shiftedGrid(prev,moved.dx,moved.dy,distances);
    addTime('stage','shift',now()-t0);
@@ -387,7 +396,13 @@ export async function handleTerrainRequest(e,rayCount=N){
    if(id!==generation)return;onCoarse=null;shift={base:prev,dx:moved.dx,dy:moved.dy,nearLimit:Math.max(2000,5*moved.d)};
   }
   // parts:false (tests) runs the single-worker path the parts must match.
-  const data=e.data.parts===false?await loadTerrain({lat,lon},()=>id===generation,rayCount,true,onCoarse):await loadTerrainParts({lat,lon},id,rayCount,onCoarse,shift);if(!data||id!==generation)return;retainedBase=data;retained=null;if(!data.failedTiles)rays().put(bk,packBase(data))}
+  if(shift){
+   // The near part sampled again, the rest still seen from the last point: shown at once,
+   // display only. The final rays below are all sampled for this point.
+   const preview=await loadTerrainParts({lat,lon},id,rayCount,null,shift);if(!preview||id!==generation)return;
+   await project({...preview,refined:preview.heights.map(()=>[]),water:null},height,id,'coarse');if(id!==generation)return;
+  }
+  const data=e.data.parts===false?await loadTerrain({lat,lon},()=>id===generation,rayCount,true,onCoarse):await loadTerrainParts({lat,lon},id,rayCount,onCoarse);if(!data||id!==generation)return;retainedBase=data;retained=null;if(!data.failedTiles)rays().put(bk,packBase(data))}
   if(!retained||retained.eyeHeight!==height){const refineStart=now();const data=await refineTerrain(retainedBase,height,()=>id===generation);if(!data||id!==generation)return;retained=data;addTime('stage','refine',now()-refineStart);}
   if(id===generation)postMessage({type:'progress',id,message:'稜線を計算中'});
  const profile=await project(retained,height,id);

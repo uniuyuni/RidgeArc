@@ -83,3 +83,29 @@ test('the coarse silhouette comes first; the final profile from direction parts 
  await handleTerrainRequest({data:{id:++nextId,lat:36.71,lon:137.19,height:1.6}},8);
  assert.deepEqual(env.messages.filter(m=>m.type==='profile').map(m=>[m.stage,m.stored]),[['final',true]]);
 });
+
+test('after a small move the quick pictures are display only; the final, analysis and store match computing from scratch',async t=>{
+ const env=fakeTerrain(t);
+ const B=[36.7109,137.19];
+ // From scratch at B.
+ setRayStore(createRayStore(null));
+ await handleTerrainRequest({data:{id:++nextId,lat:B[0],lon:B[1],height:1.6}},8);
+ const scratch=strip(env.messages.filter(m=>m.type==='profile'&&m.stage==='final').at(-1));
+ // At A, then a 100 m move to B in the same worker, with a store.
+ env.messages.length=0;const backend=memoryBackend();
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ await handleTerrainRequest({data:{id:++nextId,lat:36.71,lon:137.19,height:1.6}},8);
+ env.messages.length=0;
+ await handleTerrainRequest({data:{id:++nextId,lat:B[0],lon:B[1],height:1.6}},8);
+ const profiles=env.messages.filter(m=>m.type==='profile');
+ // Shifted grid, then near part sampled again: both 'coarse' (never analysed), then the final.
+ assert.deepEqual(profiles.map(m=>m.stage),['coarse','coarse','final']);
+ assert.deepEqual(strip(profiles.at(-1)),scratch);
+ // What was stored is the full result: a fresh worker answers B from the store with it.
+ setRayStore(createRayStore(backend,{model:RAY_MODEL}));
+ env.messages.length=0;
+ await handleTerrainRequest({data:{id:++nextId,lat:B[0],lon:B[1],height:1.6}},8);
+ const hit=env.messages.filter(m=>m.type==='profile');
+ assert.deepEqual(hit.map(m=>[m.stage,m.stored]),[['final',true]]);
+ assert.deepEqual(strip(hit[0]),scratch);
+});
