@@ -280,7 +280,7 @@ export function displayWater(ranges){
 // Distances of the land seen from this point, all directions: the 5th and 95th
 // percentile, once per profile (keyed by its surfaces, which stay the same object). Sets the painted depth scale.
 const depthRanges=new WeakMap();
-function depthRange(profile,eye){
+function depthRange(profile){
  let r=depthRanges.get(profile.surfaces);if(r)return r;
  const ds=[];
  for(let i=0;i<profile.surfaces.length;i+=2){let previous=-Infinity;for(const p of profile.surfaces[i].segments){if(p.hi>previous&&p.d>200)ds.push(p.d);previous=Math.max(previous,p.hi)}}
@@ -381,7 +381,7 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.
- if(paint){const [lo,hi]=depthRange(profile,eye);paint.setDepthRange(lo,hi)}
+ if(paint){const [lo,hi]=depthRange(profile);paint.setDepthRange(lo,hi)}
  const neutral=paint?paint.tone(paint.depthT(20000)).bottom.map(Math.round):shadeColor([76,87,95],shade,0,0,w,h,null);c.fillStyle='rgb('+neutral.join(',')+')';let run=[];
  // Painted: the neutral fill sits 1.5 px below the skyline so its antialiased edge never
  // shows as a dark outline above the painted layers.

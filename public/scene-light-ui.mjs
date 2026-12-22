@@ -5,13 +5,12 @@ export function createSceneLight(onChange,workerFactory=()=>new Worker(new URL('
  function stop(){
   clearTimeout(timer);if(pending){worker?.postMessage({id:++id,cancel:true});pending=false;}
  }
- // size: receiver grid {cols,rows}; the painted landscape asks for a finer one.
- function sync(profile,revision,view,w,h,date,enabled,size=null){
+ function sync(profile,revision,view,w,h,date,enabled){
   if(!enabled||!profile||!w||!h){
    if(key){stop();key='';geometry=null;result=null;ambient=null;status='';}
    return null;
   }
-  const gkey=[revision,view.lat,view.lon,view.az,view.pitch,view.fov,view.renderer,w,h,size?.cols,size?.rows].join('/');
+  const gkey=[revision,view.lat,view.lon,view.az,view.pitch,view.fov,view.renderer,w,h].join('/');
   const minute=Math.floor(view.time*60),next=[gkey,date,minute].join('/');
   if(next!==key){
    stop();key=next;result=null;ambient={key:next+'/ambient',ambient:ambientReference(sunPosition(date,minute,view.lat,view.lon),profile.ground+profile.height)};status='日照概算：計算準備中';pending=true;
@@ -36,7 +35,7 @@ export function createSceneLight(onChange,workerFactory=()=>new Worker(new URL('
       };
       worker.onerror=e=>{pending=false;status='日照Workerエラー';worker.terminate();worker=null;onChange();};
      }
-     if(geometry?.key!==gkey)geometry={key:gkey,grid:sceneReceivers(p,v,w,h,size?.cols,size?.rows)};
+     if(geometry?.key!==gkey)geometry={key:gkey,grid:sceneReceivers(p,v,w,h)};
      worker.postMessage({id:request,key:gkey,points:geometry.grid.points,date,minute});
     }catch(e){pending=false;status='日照計算失敗：'+e.message;onChange();}
    },400);

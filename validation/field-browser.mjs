@@ -205,6 +205,12 @@ try{
   assert.equal(await compass.getAttribute('aria-label'),beforeZoom);
   await page.locator('#ridge').dispatchEvent('wheel',{...centerWheel,deltaY:Math.log(95/9)/.002});
   await page.locator('[data-sheet=settings]').click();
+  // The scene-light receivers belong to the standard look; the painted look (default
+  // since 2026-12-19) shades with its own faces and cast shadows. Check them in the
+  // standard look, then go back.
+  const paintPick=async v=>{if(!await page.locator('#paintStyle').isVisible())await page.locator('[data-settings-tab=general]').click();await page.locator('#paintStyle').selectOption(v)};
+  const paintBefore=await (async()=>{if(!await page.locator('#paintStyle').isVisible())await page.locator('[data-settings-tab=general]').click();return page.locator('#paintStyle').inputValue()})();
+  await paintPick('standard');
   const layer=page.locator('[data-layer="日照・陰影"]');
   if(!await layer.isVisible())await page.locator('[data-settings-tab=layers]').click();
   if(!await layer.isVisible())await page.locator('details').filter({has:layer}).locator('summary').click();
@@ -212,7 +218,7 @@ try{
   await page.waitForFunction(()=>/^日照概算 \d+\//.test(document.querySelector('#sceneStatus')?.textContent),null,{timeout:90000});
   console.log('scene:',await page.locator('#sceneStatus').innerText());
   if(!live)assert.match(await page.locator('#sceneStatus').innerText(),/日照概算 [1-9]\d*\//);
-  await page.locator('[data-sheet=settings]').click();if(!await layer.isVisible())await page.locator('details').filter({has:layer}).locator('summary').click();await layer.uncheck();await page.locator('#close').click();
+  await page.locator('[data-sheet=settings]').click();if(!await layer.isVisible())await page.locator('[data-settings-tab=layers]').click();if(!await layer.isVisible())await page.locator('details').filter({has:layer}).locator('summary').click();await layer.uncheck();await paintPick(paintBefore);await page.locator('#close').click();
   await page.locator('#ridge').dispatchEvent('wheel',{...centerWheel,deltaY:Math.log(9/95)/.002});
  }
  console.log('coastal:',await page.locator('#fieldAcquisition').getAttribute('data-detail'),await page.locator('#ridgeDepth').innerText());
@@ -242,6 +248,10 @@ try{
  assert.equal(await peakLayer.isEnabled(),true);const peaksLoaded=page.waitForResponse(r=>r.url().endsWith('/data/gsi-mountains.json'),{timeout:10000});await peakLayer.check();
  assert.equal((await peaksLoaded).ok(),true);
  await peakLayer.uncheck();
+ // The 薄明・空色 layer switches the sky in the standard look; the painted look always
+ // paints its sky. Checked in the standard look, then back.
+ const pickPaint=async v=>{await page.locator('[data-settings-tab=general]').click();const before=await page.locator('#paintStyle').inputValue();await page.locator('#paintStyle').selectOption(v);await page.locator('[data-settings-tab=layers]').click();return before};
+ const paintWas=await pickPaint('standard');
  const skyLayer=page.locator('[data-layer="薄明・空色"]');
  if(!await skyLayer.isVisible())await page.locator('details').filter({has:skyLayer}).locator('summary').click();
  assert.equal(await skyLayer.isEnabled(),true);
@@ -250,6 +260,7 @@ try{
  const afterSky=await page.locator('#ridge').evaluate(c=>Array.from(c.getContext('2d').getImageData(20,20,1,1).data));
  assert.notDeepEqual(afterSky,beforeSky,'clear sky layer changes actual rendered sky');
  await skyLayer.uncheck();
+ await pickPaint(paintWas);
  const groups=await page.locator('[data-layer-group][open]').evaluateAll(es=>es.map(e=>e.dataset.layerGroup));
  assert.ok(groups.includes('地形')&&groups.includes('光・大気'));
  await page.locator('[data-settings-tab=general]').click();await page.locator('[data-settings-tab=layers]').click();
@@ -370,7 +381,9 @@ try{
  assert.equal(await page.locator('#labSearchbar').isVisible(),true);
  assert.deepEqual(await page.locator('#stage').boundingBox(),before);
  assert.ok(await page.locator('#labBodyMoon').isDisabled());
- assert.ok(await page.locator('#labRunSearch').isDisabled());
+ // Opening the search with the sun places an automatic target at the sun (861e89b),
+ // so the run button is ready before the user picks one.
+ assert.ok(await page.locator('#labRunSearch').isEnabled());
  const ridge=page.locator('#ridge'),rect=await ridge.boundingBox();
  const target=await page.evaluate(async({w,h})=>{const {solarAt,project}=await import('/field-engine.mjs');const sun=solarAt('2026-12-01',7+3/60,36.816525,137.0373667);return project(sun.az,sun.alt,{az:116.6,pitch:4.5,fov:9},w,h)},{w:rect.width,h:rect.height});
  assert.ok(target[0]>0&&target[0]<rect.width&&target[1]>0&&target[1]<rect.height);

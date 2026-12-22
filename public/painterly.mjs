@@ -57,13 +57,6 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // ranges (under ~2.5 km) stay one tone: their slopes vary faster than the picture can
  // show. The split fades in out to ~7.5 km.
  const sideAt=distance=>up*Math.min(1,dusk*1.5)*clamp((distance-2500)/5000,0,1);
- // How much more a face turns to the sun than level ground does (positive: the sunlit
- // side). Changes smoothly with the sun, so the divide moves gradually through the day.
- const sunVec=[Math.cos(sun.alt*DEG),Math.sin(sun.alt*DEG)];
- function facing(q,az){
-  const gx=q?.gx??0,gy=q?.gy??0,rel=(sun.az-az)*DEG,l=Math.hypot(gx,gy,1);
-  return (-gx*Math.sin(rel)*sunVec[0]-gy*Math.cos(rel)*sunVec[0]+sunVec[1])/l-sunVec[1];
- }
  function water(distance,az){
   // Water mirrors the sky above it, a little darker and bluer nearby.
   const sky=haze(az),deep=[38,58,78];
@@ -87,7 +80,7 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // and darker still toward a low sun, so backlit far ranges stay readable against the
  // bright sky as in the sample (silhouettes in haze).
  const veilColor=az=>{const back=Math.max(0,Math.cos((sun.az-az)*DEG)),k=.8-.28*back*low*up;return haze(az).map(v=>v*k)};
- return {style,haze,veilColor,depthT,setDepthRange,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,facing,water,light,sun,shading,shadowMargin,shadowKey:shadow?.key??''};
+ return {style,veilColor,depthT,setDepthRange,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,water,light,sun,shadowMargin,shadowKey:shadow?.key??''};
 }
 // Reflection on water (design: the sky and the sun mirrored, faint): the clear sky at
 // the mirrored altitude on a coarse grid, a soft mirrored sun, limited to visible water.
