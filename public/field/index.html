@@ -100,16 +100,16 @@ function onTerrainShadow(m){if(m.sid!==shadowSid||m.missing)return;terrainShadow
 // (a painted frame takes ~0.3 s). Once nothing has changed for 150 ms it is painted again
 // for the current view, so what stays on screen is the full picture. A change of layers,
 // size or profile paints at once.
-let textureTimer=0;
+let textureTimer=0,textureSettled=false;
 function drawTerrainTexture(c,w,h,key,compat,make){
  const t=textureCache,view={az:state.az,pitch:state.pitch,fov:state.fov};
  if(t?.key===key){c.drawImage(t.image,0,0,w,h);return}
- if(t&&t.compat===compat){
+ if(t&&t.compat===compat&&!textureSettled){
   const k=t.view.fov/view.fov,s0=w/t.view.fov,dx=angleDelta(t.view.az,view.az)*s0,dy=(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s0;
   c.save();c.setTransform(c.getTransform().multiply(new DOMMatrix([k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k])));c.drawImage(t.image,0,0,w,h);c.restore();
-  clearTimeout(textureTimer);textureTimer=setTimeout(()=>{textureTimer=0;draw()},150);return;
+  clearTimeout(textureTimer);textureTimer=setTimeout(()=>{textureTimer=0;textureSettled=true;draw()},150);return;
  }
- clearTimeout(textureTimer);textureTimer=0;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);
+ clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);
 }
 function requestTerrainShadow(s){
  if(!terrainWorker||!profile||profile.stage==='coarse')return null;
