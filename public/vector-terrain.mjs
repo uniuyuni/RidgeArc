@@ -370,6 +370,9 @@ export function connectBands(a,b,x0,x1){
    if(l.kind==='water'?bucket(l.distance)!==bucket(r.distance):ratio>1.65)continue;
    const overlap=Math.min(l.hi,r.hi)-Math.max(l.lo,r.lo);
    if(overlap<=0)continue;
+   // Distances 1.2x apart that touch only at an edge are two surfaces: a near ridge's
+   // end and the far range behind it (joined, they drew a spike up the far range).
+   if(ratio>1.2&&overlap<.3*Math.min(l.hi-l.lo,r.hi-r.lo))continue;
    const union=Math.max(l.hi,r.hi)-Math.min(l.lo,r.lo);
    const v=overlap/union-Math.log(ratio);
    if(v>score){score=v;best=i}
