@@ -164,6 +164,23 @@ function keepTile(t){
 // When the worker has nothing to do for the view, it paints ahead: first the all-round
 // coarse picture (8 px a degree, twice the view's height), then the views one width to
 // the side the view last moved to, then the other side.
+// How far the view may tilt (the owner, 2026-12-22): up until the day's highest sun is at
+// the centre, down until the horizon (0°) reaches the top edge. Applied on every draw, so
+// drags, zoom, keys, a new date or point and restored views all keep to it.
+function pitchLimits(w,h){
+ const lo=panoramaAltitude(panoramaY(0)-h/2*state.fov/w);
+ return [lo,Math.max(lo,highestSun())];
+}
+// The day's highest sun altitude at this exact point (not the coarser path drawn while
+// moving, so the limit does not shift during a drag): 10-minute steps, then refined.
+let highestSunCache=null;
+function highestSun(){
+ const k=[dateString(),state.lat,state.lon].join('/');if(highestSunCache?.k===k)return highestSunCache.v;
+ const alt=t=>solarAt(dateString(),t,state.lat,state.lon).alt;let bt=12,bv=-90;
+ for(let t=0;t<24;t+=1/6){const v=alt(t);if(v>bv){bv=v;bt=t}}
+ let a=bt-1/6,b=bt+1/6;for(let i=0;i<30;i++){const m1=a+(b-a)/3,m2=b-(b-a)/3;if(alt(m1)<alt(m2))a=m1;else b=m2}
+ bv=Math.max(bv,alt((a+b)/2));highestSunCache={k,v:bv};return bv;
+}
 function paintAhead(){
  const t=textureCache,m=paintLast;
  // Only once the final rays are in: painting ahead would slow the terrain calculation.
@@ -362,7 +379,7 @@ function drawLoupeScene(c,w,h){
   if(state.layers.has('稜線輪郭')){c.strokeStyle='#f16b70';c.lineWidth=1;c.beginPath();let last=false;for(let x=0;x<=w;x++){const y=yAt(x);if(!Number.isFinite(y)){last=false;continue}last?c.lineTo(x,y):c.moveTo(x,y);last=true}c.stroke()}
   if(state.layers.has('遮蔽中の太陽・軌跡')&&s.alt>=-3){c.save();c.beginPath();for(let x=0;x<w;x++){const y=yAt(x);if(Number.isFinite(y)&&y<h)c.rect(x,Math.max(0,y),1.2,h-Math.max(0,y))}c.clip();if(sunDiskPath(c,s,view,w,h)){c.strokeStyle='#f4dfb4';c.setLineDash([3,4]);c.stroke()}c.restore()}
  }
- function drawRidge(){let a=canvas($('ridge'));if(!a)return;let [c,w,h]=a,t=state.time,s=solar(t);drawSkyBackground(c,w,h,state,s);
+ function drawRidge(){let a=canvas($('ridge'));if(!a)return;let [c,w,h]=a,t=state.time,s=solar(t);{const [lo,hi]=pitchLimits(w,h);state.pitch=clamp(state.pitch,lo,hi);Object.assign(c.canvas.dataset,{pitch:state.pitch,pitchLimits:lo+','+hi})}drawSkyBackground(c,w,h,state,s);
  const coords=p=>project(p.az,p.alt,state,w,h),disk=()=>sunDiskPath(c,s,state,w,h,sunOptions.minimum);
  const path=(occluded)=>{c.strokeStyle='#ead1a3';c.lineWidth=1.2;c.setLineDash(occluded?[3,4]:[]);let prev=null;c.beginPath();for(let p of dayPath()){let q=coords(p),hor=horizon(profile,p.az),hidden=hor!=null&&p.alt<=hor;if(p.alt< -3||occluded!==hidden||q[0]<-w||q[0]>2*w){prev=null;continue}if(!prev||Math.abs(q[0]-prev[0])>w*.5)c.moveTo(...q);else c.lineTo(...q);prev=q}c.stroke();c.setLineDash([])};
  if(state.layers.has('太陽の軌跡'))path(false);
