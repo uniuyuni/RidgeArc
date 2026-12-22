@@ -35,7 +35,7 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  const month=+(String(date??'').slice(5,7))||0,snowLine=[0,2300,2300,2400,2800,3300,Infinity,Infinity,Infinity,Infinity,3300,2700,2400][month]??Infinity;
  // Colours by depth, as in a painting: near ranges dark, far ranges lighter and closer to
  // the sky; within the view, high ground lighter (top) and low ground darker (bottom).
- const horizon=haze(view.az),up=clamp((sun.alt+1)/3,0,1);
+ const up=clamp((sun.alt+1)/3,0,1);
  // Depth as a painting reads it: from the nearest to the farthest ranges seen from this
  // point (setDepthRange, from all directions, so it does not change as the view turns),
  // on a log scale; nearest range 0, farthest 1.

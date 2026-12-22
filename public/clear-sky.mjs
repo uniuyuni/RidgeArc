@@ -70,9 +70,20 @@ export function twilight(sunAltitude){
  return sunAltitude>=0?'昼間':sunAltitude>=-6?'市民薄明':sunAltitude>=-12?'航海薄明':sunAltitude>=-18?'天文薄明':'夜間';
 }
 const skyCache=new Map();
-export function drawClearSky(ctx,w,h,view,sun,height){
+// moving: the view or time is being dragged; the last sky drawn at this size is moved and
+// scaled to the new view instead of being computed again (the caller paints it again
+// once the drag stops).
+const lastSky=new Map();
+export function drawClearSky(ctx,w,h,view,sun,height,moving=false){
  const cols=Math.min(64,Math.max(16,Math.ceil(w/24))),rows=Math.min(40,Math.max(12,Math.ceil(h/24))),key=[cols,rows,w/h,view.az,view.pitch,view.fov,sun.az,sun.geo,height].join('/');
  let cached=skyCache.get(key);
+ const last=lastSky.get(w+'x'+h);
+ if(!cached&&moving&&last){
+  const k=last.view.fov/view.fov,s0=w/last.view.fov,dx=(((last.view.az-view.az)%360+540)%360-180)*s0,dy=(panoramaY(view.pitch)-panoramaY(last.view.pitch))*s0;
+  // The old sky first in place (so the edges uncovered by the move are not empty), then
+  // moved and scaled to the new view on top.
+  ctx.save();ctx.imageSmoothingEnabled=true;ctx.drawImage(last.canvas,0,0,w,h);ctx.transform(k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k);ctx.drawImage(last.canvas,0,0,w,h);ctx.restore();return;
+ }
  if(!cached){
   const canvas=document.createElement('canvas');canvas.width=cols;canvas.height=rows;const c=canvas.getContext('2d'),im=c.createImageData(cols,rows);
   for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
@@ -81,5 +92,6 @@ export function drawClearSky(ctx,w,h,view,sun,height){
   }
   c.putImageData(im,0,0);cached={canvas};skyCache.set(key,cached);if(skyCache.size>2)skyCache.delete(skyCache.keys().next().value);
  }
+ lastSky.set(w+'x'+h,{view:{az:view.az,pitch:view.pitch,fov:view.fov},canvas:cached.canvas});
  ctx.save();ctx.imageSmoothingEnabled=true;ctx.drawImage(cached.canvas,0,0,w,h);ctx.restore();
 }

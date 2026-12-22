@@ -94,7 +94,23 @@ let showMeshDebug=false;try{showMeshDebug=localStorage.getItem('ridgearc.uiLab.s
 // Shadows cast by terrain for the painted landscape (terrain-shadow.mjs in the terrain
 // worker): asked for the directions in view and the sun at this minute, kept per key.
 let terrainShadow=null,shadowAsked='',shadowSid=0;
-function onTerrainShadow(m){if(m.sid!==shadowSid||m.missing)return;terrainShadow={key:shadowAsked,...m};textureCache=null;draw()}
+function onTerrainShadow(m){if(m.sid!==shadowSid||m.missing)return;terrainShadow={key:shadowAsked,...m};if(textureCache)textureCache.key='';draw()}
+// While the view, zoom or time keeps changing (drag, wheel, timeline), the last terrain
+// picture is moved and scaled to the new view instead of being painted again every frame
+// (a painted frame takes ~0.3 s). Once nothing has changed for 150 ms it is painted again
+// for the current view, so what stays on screen is the full picture. A change of layers,
+// size or profile paints at once.
+let textureTimer=0;
+function drawTerrainTexture(c,w,h,key,compat,make){
+ const t=textureCache,view={az:state.az,pitch:state.pitch,fov:state.fov};
+ if(t?.key===key){c.drawImage(t.image,0,0,w,h);return}
+ if(t&&t.compat===compat){
+  const k=t.view.fov/view.fov,s0=w/t.view.fov,dx=angleDelta(t.view.az,view.az)*s0,dy=(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s0;
+  c.save();c.setTransform(c.getTransform().multiply(new DOMMatrix([k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k])));c.drawImage(t.image,0,0,w,h);c.restore();
+  clearTimeout(textureTimer);textureTimer=setTimeout(()=>{textureTimer=0;draw()},150);return;
+ }
+ clearTimeout(textureTimer);textureTimer=0;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);
+}
 function requestTerrainShadow(s){
  if(!terrainWorker||!profile||profile.stage==='coarse')return null;
  const N=profile.total.length,step=360/N,i0=Math.floor((state.az-state.fov)/step),count=Math.ceil(2*state.fov/step)+2;
@@ -221,7 +237,7 @@ function drawNamedPeaks(c,w,h,reserved=[]){
  c.font='10px system-ui';c.textAlign='right';c.fillText('山名・標高：国土地理院1003山（加工・同定概算）',w-8,h-34);c.restore();
 }
 function drawSkyBackground(c,w,h,view,s){
- if(state.layers.has('薄明・空色')||paintStyle!=='standard'){drawClearSky(c,w,h,view,s,(state.ground??0)+state.height);if(paintStyle!=='standard'){const k=w/view.fov;paintSky(c,w,h,h/2+(panoramaY(view.pitch)-panoramaY(0))*k,k,{az:s.az,alt:s.geo},view.az)}return}
+ if(state.layers.has('薄明・空色')||paintStyle!=='standard'){drawClearSky(c,w,h,view,s,(state.ground??0)+state.height,!!textureTimer);if(paintStyle!=='standard'){const k=w/view.fov;paintSky(c,w,h,h/2+(panoramaY(view.pitch)-panoramaY(0))*k,k,{az:s.az,alt:s.geo},view.az)}return}
  const light=clamp((s.geo+8)/20,0,1),g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,light>.5?'#627e94':'#293d55');g.addColorStop(1,light>.5?'#b4c5cc':'#8e9ba8');c.fillStyle=g;c.fillRect(0,0,w,h);
 }
 function drawLoupeScene(c,w,h){
@@ -241,7 +257,7 @@ function drawLoupeScene(c,w,h){
  if(state.layers.has('太陽の軌跡'))path(false);
  if(state.layers.has('太陽')&&s.alt>=-3){const [x,y]=coords(s),r=solarDisplayRadius(s,state,w,sunOptions),v=visibility(profile,s);if(sunOptions.glow)drawSolarGlow(c,x,y,r,solarGlowOpacity(v));if(disk()){c.fillStyle=sunOptions.glow?'#ffffed':'#fff0c7';c.fill()}}
  let shade=sceneLight.sync(profile?.stage==='coarse'?null:profile,profileRevision,state,w,h,dateString(),state.renderer!=='mesh'&&state.layers.has('日照・陰影')&&paintStyle==='standard'),sceneStatus=$('sceneStatus');const meshActive=state.renderer==='mesh';meshPreview.setLodStep(meshSettings.meshStep);meshPreview.sync({lat:state.lat,lon:state.lon},state.az,meshActive,!!profile||isSearchLab,state.subject,isSearchLab?'allAround':meshSettings.coverage,isSearchLab,!!searchLab?.dragging?.());const meshDrawn=meshActive&&meshPreview.paint(c,w,h,state,profile,{...meshSettings,distanceColor:state.layers.has('距離色'),date:dateString(),minute:state.time*60});if(meshDrawn){const link=meshPreview.comparison(state);if(link)$('meshCompare').href=link}$('ridge').dataset.activeRenderer=meshDrawn?'mesh':state.renderer==='ray'?'ray':'vector';sceneStatus.hidden=!meshActive&&!sceneLight.status();sceneStatus.textContent=meshActive?meshPreview.status()+' / '+(meshDrawn?'3D表示':'従来表示')+(isSearchLab&&labSearch.active&&searchLab?.kind()==='location'&&!profile?'・稜線詳細は撮影情報で計算':'・探索/稜線判定は既存DEM')+(meshDrawn&&meshPreview.seaMode(meshSettings.seaMode)==='continuous'?' / 海面背景補完（表示のみ）':'')+(meshDrawn?' / 視点は3D標高（探索は既存標高）':'')+(isSearchLab?' / 試用：影の再計算なし':'')+(sceneLight.status()?' / '+sceneLight.status():''):sceneLight.status();
- if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??''):''].join('/');if(textureCache?.key!==key)textureCache={key,image:makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint)};c.drawImage(textureCache.image,0,0,w,h);if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
+ if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??''):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint));if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
  if(state.layers.has('稜線輪郭')){c.strokeStyle='#f16b70';c.lineWidth=1;c.beginPath();let last=false;for(let x=0;x<=w;x+=1){let y=terrainY(x,w,h);if(!Number.isFinite(y)){last=false;continue}last?c.lineTo(x,y):c.moveTo(x,y);last=true}c.stroke()}
  if(state.layers.has('遮蔽中の太陽・軌跡')){if(state.layers.has('太陽の軌跡'))path(true);if(state.layers.has('太陽')&&s.alt>=-3){c.save();c.beginPath();for(let x=0;x<w;x+=1){let y=terrainY(x,w,h);if(Number.isFinite(y)&&y<h)c.rect(x,Math.max(0,y),1.2,h-Math.max(0,y))}c.clip();if(disk()){c.strokeStyle='#f4dfb4';c.setLineDash([3,4]);c.stroke()}c.restore()}}
  }
