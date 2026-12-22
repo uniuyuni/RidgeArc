@@ -165,13 +165,23 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
  // edges a few px wide, and a full-size blur is several times slower.
  const w2=Math.ceil(rw/2),h2=Math.ceil(rh/2),half=document.createElement('canvas');half.width=w2;half.height=h2;const hg=half.getContext('2d',{willReadFrequently:true});
  const blurOf=(src,px)=>{hg.clearRect(0,0,w2,h2);hg.filter=`blur(${Math.max(1,px/2)}px)`;hg.drawImage(src,0,0,w2,h2);hg.filter='none';return hg.getImageData(0,0,w2,h2).data};
- const cast=blurOf(map,Math.max(2,Math.round(rw/220)));
+ // Cast shadows keep their projected edge; islands of shadow and lit holes smaller than
+ // about 0.2 deg across are dropped (blur, then cut back at half). The size is an angle,
+ // so zooming or turning the view does not make small ones appear or vanish suddenly.
+ // Worked at a quarter of the size: only shapes of about 0.2 deg matter here, and a
+ // wide blur at full or half size is several times slower.
+ const w4=Math.ceil(rw/4),h4=Math.ceil(rh/4),qc=document.createElement('canvas');qc.width=w4;qc.height=h4;const qg=qc.getContext('2d',{willReadFrequently:true});
+ qg.filter=`blur(${Math.max(.5,Math.min(8,.1*geo.degree/4))}px)`;qg.drawImage(map,0,0,w4,h4);qg.filter='none';
+ const cast=qg.getImageData(0,0,w4,h4).data;
  // Bilinear read of a half-size map at a full-size pixel: value (premultiplied → 0..1
  // of white) and coverage, so edges stay smooth rather than stepping every 2 px.
  const bil=(d,x,y,out,ch=0)=>{const fx=Math.max(0,Math.min(w2-1.001,x/2-.25)),fy=Math.max(0,Math.min(h2-1.001,y/2-.25)),x0=fx|0,y0=fy|0,u=fx-x0,v=fy-y0;
   const q=(y0*w2+x0)*4,q2=q+w2*4,a00=(1-u)*(1-v),a10=u*(1-v),a01=(1-u)*v,a11=u*v;
   out[0]=d[q+ch]*a00+d[q+4+ch]*a10+d[q2+ch]*a01+d[q2+4+ch]*a11;out[1]=d[q+3]*a00+d[q+7]*a10+d[q2+3]*a01+d[q2+7]*a11;return out};
  const tmp=[0,0];
+ // Bilinear read of the quarter-size shadow map (green channel) at a full-size pixel.
+ const bil4=(d,x,y)=>{const fx=Math.max(0,Math.min(w4-1.001,x/4-.375)),fy=Math.max(0,Math.min(h4-1.001,y/4-.375)),x0=fx|0,y0=fy|0,u=fx-x0,v=fy-y0,q=(y0*w4+x0)*4+1,q2=q+w4*4;
+  return d[q]*(1-u)*(1-v)+d[q+4]*u*(1-v)+d[q2]*(1-u)*v+d[q2+4]*u*v};
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
  const facetSoft=blurOf(facetMap,Math.max(4,Math.round(rw/90))),soft=blurOf(softMap,Math.max(3,Math.round(rw/150)));
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d',{willReadFrequently:true});
@@ -203,7 +213,7 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
   // (crisp edge, terrain-shadow.mjs), a constant darkening, cool; the sunlit side of a
   // face loses its light inside it.
   const pix=i>>2,px_=pix%rw,py_=pix/rw|0;
-  const sv=bil(cast,px_,py_,tmp,1)[0]/255,sh=Math.max(0,Math.min(1,(sv-.45)/.1));
+  const sv=bil4(cast,px_,py_)/255,sh=Math.max(0,Math.min(1,(sv-.47)/.06));
   let fv=128;if(facet[i+3]){bil(soft,px_,py_,tmp);const u=tmp[1]/255;if(u>.002){bil(facetSoft,px_,py_,tmp);fv=facet[i]*(1-u)+(tmp[1]?tmp[0]/tmp[1]*255:128)*u}else fv=facet[i]}
   const strength=facet[i+3]?Math.abs(fv-128)/127:0;
   if(strength>.01){const up=fv>=128,col=up?lit:dark,w=strength*(up?.16*(1-sh):.2);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
