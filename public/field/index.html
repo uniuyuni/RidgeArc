@@ -112,11 +112,15 @@ function drawTerrainTexture(c,w,h,key,compat,make){
  clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,image:make()};c.drawImage(textureCache.image,0,0,w,h);
 }
 function requestTerrainShadow(s){
- if(!terrainWorker||!profile||profile.stage==='coarse')return null;
+ if(!terrainWorker||!profile)return null;
  const N=profile.total.length,step=360/N,i0=Math.floor((state.az-state.fov)/step),count=Math.ceil(2*state.fov/step)+2;
  const key=[state.lat,state.lon,profileRevision,Math.round(s.az*20),Math.round(s.geo*20),i0,count].join('/');
  if(key!==shadowAsked){shadowAsked=key;terrainWorker.postMessage({mode:'shadow',sid:++shadowSid,lat:state.lat,lon:state.lon,sunAz:s.az,sunAlt:s.geo,i0,count})}
- return terrainShadow&&terrainShadow.key.split('/').slice(0,3).join('/')===key.split('/').slice(0,3).join('/')?terrainShadow:null;
+ // Shown while the next answer is on its way only for the same point and the same sun
+ // (an older profile of the same point is fine: no gap when the final rays come in; an
+ // older time is not).
+ const k=key.split('/'),t=terrainShadow?.key.split('/');
+ return t&&t[0]===k[0]&&t[1]===k[1]&&t[3]===k[3]&&t[4]===k[4]?terrainShadow:null;
 }
 let paintStyle='layers';try{paintStyle=new URLSearchParams(location.search).get('paint')??localStorage.getItem('ridgearc.uiLab.paintStyle')??'layers'}catch{}
 if(paintStyle!=='standard'&&!PAINT_STYLES[paintStyle])paintStyle='layers';

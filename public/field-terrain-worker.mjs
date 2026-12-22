@@ -357,8 +357,11 @@ async function handleLight({id,lat,lon,date,force},rayCount){
  const analysis=lightDay(lightRetained,date,lat,lon);
  if(id===generation)postMessage({type:'light',id,profile:lightRetained,analysis,date});
 }
+// The latest coarse heights, so cast shadows can be drawn before the final rays arrive.
+let coarseShadowBase=null;
 async function project(data,height,id,stage='final'){
  const projectStart=now();
+ if(stage==='coarse'&&data.target)coarseShadowBase={key:pointKey(data.target),distances:data.distances,heights:data.heights};
  const surfaces=[];
  for(let i=0;i<data.heights.length;i++){
   const ray=mergeRaySamples(data.distances,data.heights[i],data.refined[i]);const s=projectTerrainRay(ray.distances,ray.heights,data.ground,height,true);
@@ -385,10 +388,11 @@ async function project(data,height,id,stage='final'){
 // Cast-shadow request from the painted landscape: answered from the rays already in
 // memory, without touching the terrain request in progress (its own id space).
 function handleShadow(d){
- const base=retainedBase;
- if(!base||base.key!==pointKey(d)){postMessage({type:'shadow',sid:d.sid,missing:true});return}
+ // The final rays when they are in; until then the coarse ones (display only either way).
+ const key=pointKey(d),base=retainedBase?.key===key?retainedBase:coarseShadowBase?.key===key?coarseShadowBase:null;
+ if(!base){postMessage({type:'shadow',sid:d.sid,missing:true});return}
  const margins=shadowMargins(base,d.sunAz,d.sunAlt,d.i0,d.count);
- postMessage({type:'shadow',sid:d.sid,i0:d.i0,count:d.count,rays:base.heights.length,distances:base.distances.slice(),margins,sunAz:d.sunAz,sunAlt:d.sunAlt},[margins.buffer]);
+ postMessage({type:'shadow',sid:d.sid,final:base===retainedBase,i0:d.i0,count:d.count,rays:base.heights.length,distances:base.distances.slice(),margins,sunAz:d.sunAz,sunAlt:d.sunAlt},[margins.buffer]);
 }
 export async function handleTerrainRequest(e,rayCount=N){
  if(e.data.mode==='shadow'){handleShadow(e.data);return}
