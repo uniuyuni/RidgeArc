@@ -569,11 +569,20 @@ try{
   await ready();await p2.waitForTimeout(1000);
   const keyOf=()=>p2.locator('#ridge').evaluate(c=>c.dataset.terrainKey);
   const r2=await p2.locator('#ridge').boundingBox(),before=await keyOf();
-  await p2.mouse.move(r2.x+r2.width/2,r2.y+r2.height/2);await p2.mouse.down();
-  for(let i=1;i<=15;i++){await p2.mouse.move(r2.x+r2.width/2-i*6,r2.y+r2.height/2);await p2.waitForTimeout(16)}
+  // While the view is dragged no pixel is left without a picture (window.__uncovered, per
+  // frame), and the sky is the same as when still.
+  await p2.waitForTimeout(3000);
+  await p2.evaluate(()=>{window.__trackCover=true;window.__cov=[];window.__covOn=true;const loop=()=>{if(window.__uncovered!=null)window.__cov.push(window.__uncovered);window.__uncovered=null;if(window.__covOn)requestAnimationFrame(loop)};requestAnimationFrame(loop)});
+  const skyRows=()=>p2.locator('#ridge').evaluate(c=>{const g=c.getContext('2d'),d=g.getImageData(0,0,c.width,Math.round(c.height*.12)).data;let h=0;for(let i=0;i<d.length;i++)h=(h*31+d[i])>>>0;return h});
+  const y2=r2.y+r2.height*.86;
+  await p2.mouse.move(r2.x+r2.width/2,y2);await p2.mouse.down();
+  for(let i=1;i<=30;i++){await p2.mouse.move(r2.x+r2.width/2-i*20,y2);await p2.waitForTimeout(16)}
   // Held still for longer than the settle delay: still the moved picture or a finished one, never a stall.
-  await p2.waitForTimeout(600);await p2.mouse.up();
+  await p2.waitForTimeout(600);const skyHeld=await skyRows();await p2.mouse.up();
+  const cov=await p2.evaluate(()=>{window.__covOn=false;return window.__cov});
+  assert.ok(cov.length>10&&cov.every(v=>v===0),'no pixel without a picture while dragging: '+JSON.stringify(cov.filter(v=>v>0).slice(0,5)));
   await ready();const afterPan=await keyOf();assert.notEqual(afterPan,before,'a new view gets its own picture after the drag');
+  await p2.waitForTimeout(500);assert.equal(await skyRows(),skyHeld,'the sky while dragging is the sky when still');
   const tc=await p2.locator('#timeCanvas').boundingBox();
   await p2.mouse.move(tc.x+tc.width/2,tc.y+tc.height/2);await p2.mouse.down();
   for(let i=1;i<=15;i++){await p2.mouse.move(tc.x+tc.width/2+i*8,tc.y+tc.height/2);await p2.waitForTimeout(16)}
@@ -585,9 +594,9 @@ try{
   await setLayer('日照・陰影',false);await ready();const flat=await keyOf();assert.notEqual(flat,afterTime,'turning shading off gets its own picture');
   await setLayer('日照・陰影',true);await ready();assert.equal(await keyOf(),afterTime,'turning it on again shows the shaded picture');
   await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('standard');await p2.locator('#close').click();
-  await ready();const standard=await keyOf();assert.ok(!standard.includes('layers'),'the standard look gets its own picture');
+  await p2.waitForFunction(()=>{const k=document.querySelector('#ridge').dataset.terrainKey;return k&&!/pending|moved|layers/.test(k)},null,{timeout:120000}).catch(()=>{});const standard=await keyOf();assert.ok(!standard.includes('layers'),'the standard look gets its own picture');
   await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('layers');await p2.locator('#close').click();
-  await ready();assert.equal(await keyOf(),afterTime,'back to the painted look');
+  await p2.waitForFunction(k=>document.querySelector('#ridge').dataset.terrainKey===k,afterTime,{timeout:120000}).catch(()=>{});assert.equal(await keyOf(),afterTime,'back to the painted look');
   await p2.close();
  }
  assert.deepEqual(errors,[]);

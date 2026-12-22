@@ -392,7 +392,8 @@ export function vectorTerrainTexture(profile,view,w,h,distanceColor=true,shade=n
  const x=a=>w/2+(a-view.az)*scale,y=s=>h/2+(panoramaY(view.pitch)-panoramaY(angle(s)))*scale;
  // Painted: faces are built half a view past each edge, so a layer's summits and cols
  // do not depend on where the view's edges fall.
- const margin=paint?view.fov/2:0,start=Math.floor((view.az-view.fov/2-margin)/step),end=Math.ceil((view.az+view.fov/2+margin)/step),N=profile.surfaces.length;
+ // (An all-round picture, fov 360, needs none.)
+ const margin=paint?Math.min(view.fov/2,Math.max(0,(360-view.fov)/2)):0,start=Math.floor((view.az-view.fov/2-margin)/step),end=Math.ceil((view.az+view.fov/2+margin)/step),N=profile.surfaces.length;
  const idx=i=>((i%N)+N)%N;
  // Unresolved spans beneath the analytical skyline are a neutral background.
  // Draw the continuous measured skyline as a polygon, never nearest-ray columns.

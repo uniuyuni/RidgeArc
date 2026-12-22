@@ -109,24 +109,85 @@ function noteMoved(){movedAt=performance.now();clearTimeout(movedTimer);movedTim
 // moves; the full picture follows its release.
 addEventListener('pointerdown',()=>{pointerHeld=true},true);
 addEventListener('pointerup',()=>{pointerHeld=false},true);addEventListener('pointercancel',()=>{pointerHeld=false},true);
+// A picture t (made for view t.view at t.tw x t.th px) drawn where it falls in the view;
+// an all-round one (t.pano) also one turn to either side.
+function drawTile(c,w,h,t,view){
+ const s=w/view.fov,k=s/(t.tw/t.view.fov),W=t.tw*k,H=t.th*k,y0=h/2+(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s-H/2;
+ for(const turn of t.pano?[-360,0,360]:[0]){const x0=w/2+(angleDelta(t.view.az,view.az)+turn)*s-W/2;if(x0<w&&x0+W>0)c.drawImage(t.image,x0,y0,W,H)}
+}
+let movedView='';
 function drawMovedTexture(c,w,h,t,view){
- noteMoved();
- const k=t.view.fov/view.fov,s0=w/t.view.fov,dx=angleDelta(t.view.az,view.az)*s0,dy=(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s0;
- c.save();c.setTransform(c.getTransform().multiply(new DOMMatrix([k,0,0,k,w/2+(dx-w/2)*k,h/2+(dy-h/2)*k])));c.drawImage(t.image,0,0,w,h);c.restore();
+ // Moving only if the view or time changed since the last moved picture (a redraw while
+ // the worker paints must not keep the page redrawing).
+ const mv=[view.az,view.pitch,view.fov,state.time,state.lat,state.lon].join('/');if(mv!==movedView){movedView=mv;noteMoved()}
+ // Painted: the all-round picture underneath (coarse, but the right terrain), then the
+ // pictures made beside this one, the farthest first, then this one on top.
+ const same=paintTiles.filter(q=>q!==t&&q.point===t.point&&q.size===t.size);
+ const pano=same.filter(q=>q.pano).sort((a,b)=>(b.scene===t.scene)-(a.scene===t.scene))[0];
+ if(pano)drawTile(c,w,h,pano,view);else if(profile?.total)drawSilhouette(c,w,h,view,t.fill);
+ for(const q of same.filter(q=>!q.pano&&q.scene===t.scene).sort((a,b)=>Math.abs(angleDelta(b.view.az,view.az))-Math.abs(angleDelta(a.view.az,view.az))))drawTile(c,w,h,q,view);
+ drawTile(c,w,h,t,view);
+ if(window.__trackCover)window.__uncovered=!pano&&profile?.total?0:uncoveredPixels(w,h,view,[pano,...same.filter(q=>!q.pano&&q.scene===t.scene),t].filter(Boolean));
+}
+// Before the all-round picture is in (the first second at a new place): the measured
+// skyline filled with the picture's mean land colour, so a fast drag never shows sky
+// where the land is.
+function drawSilhouette(c,w,h,view,fill){
+ const N=profile.total.length,step=360/N,i0=Math.floor((view.az-view.fov)/step),i1=Math.ceil((view.az+view.fov)/step);
+ c.beginPath();c.moveTo(-w,h*2);
+ for(let i=i0;i<=i1;i++){const v=profile.total[((i%N)+N)%N];if(v==null)continue;const [x,y]=project(i*step,v,view,w,h);c.lineTo(x,y)}
+ c.lineTo(2*w,h*2);c.closePath();c.fillStyle=fill??'#3a3550';c.fill();
+}
+// Checks only (validation/field-browser.mjs): pixels of the view, counted at 2 px steps,
+// under no picture while moving.
+function uncoveredPixels(w,h,view,tiles){
+ const s=w/view.fov,rects=[];
+ for(const t of tiles){const k=s/(t.tw/t.view.fov),W=t.tw*k,H=t.th*k,y0=h/2+(panoramaY(view.pitch)-panoramaY(t.view.pitch))*s-H/2;for(const turn of t.pano?[-360,0,360]:[0]){const x0=w/2+(angleDelta(t.view.az,view.az)+turn)*s-W/2;rects.push([x0,y0,x0+W,y0+H])}}
+ let n=0;for(let y=1;y<h;y+=2)for(let x=1;x<w;x+=2)if(!rects.some(r=>x>=r[0]&&x<r[2]&&y>=r[1]&&y<r[3]))n+=4;return n;
 }
 function settleLater(){clearTimeout(textureTimer);textureTimer=setTimeout(function settle(){if(pointerHeld){textureTimer=setTimeout(settle,150);return}textureTimer=0;textureSettled=true;draw()},150)}
 // The painted picture is made in a worker (terrain-paint-worker.mjs): the page shows the
 // last picture moved to the current view and never waits; one request is in flight at a
 // time, and when it comes back for an older view the current one is asked for next.
-let paintWorker=null,paintWorkerRevision=-1,paintPending=null,paintWanted=null,paintId=0;
+let paintWorker=null,paintWorkerRevision=-1,paintPending=null,paintWanted=null,paintId=0,paintTiles=[],paintLast=null,panDir=1;
+// Pictures kept for moving: the latest ones (the view's and those beside it) and an
+// all-round coarse one, for this point and canvas size only.
+function keepTile(t){
+ if(!t.pano){try{const g=document.createElement('canvas').getContext('2d',{willReadFrequently:true});g.canvas.width=g.canvas.height=1;g.drawImage(t.image,0,t.image.height/2,t.image.width,t.image.height/2,0,0,1,1);const d=g.getImageData(0,0,1,1).data;if(d[3]>0)t.fill='rgb('+[0,1,2].map(i=>Math.round(d[i]*255/d[3])).join(',')+')'}catch{}}
+ paintTiles=paintTiles.filter(q=>q.point===t.point&&q.size===t.size&&!(q.pano&&t.pano&&q.scene===t.scene));
+ paintTiles.push(t);
+ const plain=paintTiles.filter(q=>!q.pano),panos=paintTiles.filter(q=>q.pano);
+ const drop=[...plain.slice(0,Math.max(0,plain.length-10)),...panos.slice(0,Math.max(0,panos.length-2))];
+ for(const q of drop)if(q!==textureCache)q.image?.close?.();
+ paintTiles=paintTiles.filter(q=>!drop.includes(q));
+}
+// When the worker has nothing to do for the view, it paints ahead: first the all-round
+// coarse picture (8 px a degree, twice the view's height), then the views one width to
+// the side the view last moved to, then the other side.
+function paintAhead(){
+ const t=textureCache,m=paintLast;
+ // Only once the final rays are in: painting ahead would slow the terrain calculation.
+ if(paintPending||!t?.scene||!m||m.scene!==t.scene||t.point!==state.lat+'/'+state.lon||!profile||profile.stage==='coarse')return;
+ const base={key:null,compat:t.compat,point:t.point,scene:t.scene,size:t.size,background:true};
+ if(!paintTiles.some(q=>q.pano&&q.scene===t.scene&&q.point===t.point&&q.size===t.size)){
+  const s=t.tw/t.view.fov,ph=Math.round(2*t.th/s*8);
+  requestPaint({...base,pano:true,view:{az:t.view.az,pitch:t.view.pitch,fov:360},tw:2880,th:ph,msg:{...m.msg,view:{az:t.view.az,pitch:t.view.pitch,fov:360},w:2880,h:ph,pixelRatio:1}});return;
+ }
+ for(const dir of [panDir,-panDir]){
+  const az=wrap(t.view.az+dir*t.view.fov);
+  if(paintTiles.some(q=>!q.pano&&q.scene===t.scene&&q.point===t.point&&q.view.pitch===t.view.pitch&&q.view.fov===t.view.fov&&Math.abs(angleDelta(q.view.az,az))<t.view.fov*.3))continue;
+  const view={az,pitch:t.view.pitch,fov:t.view.fov};
+  requestPaint({...base,view,tw:t.tw,th:t.th,msg:{...m.msg,view}});return;
+ }
+}
 function requestPaint(req){
- paintWanted=req;
+ if(!req.background){paintWanted=req;paintLast=req}
  if(paintPending)return;
  try{
   if(!paintWorker){paintWorker=new Worker(new URL('../terrain-paint-worker.mjs',import.meta.url),{type:'module'});paintWorker.onmessage=e=>{const m=e.data;if(m.id!==paintPending?.id)return;const done=paintPending;paintPending=null;
-   if(!m.missing&&m.image){textureCache?.image?.close?.();textureCache={key:done.key,compat:done.compat,view:done.view,point:done.point,image:m.image}}
-   if(paintWanted&&paintWanted.key!==done.key)requestPaint(paintWanted);draw()};paintWorker.onerror=()=>{paintWorker=null;paintPending=null}}
-  if(paintWorkerRevision!==profileRevision){paintWorker.postMessage({type:'profile',revision:profileRevision,profile:{packed:profile.packed,total:profile.total,ground:profile.ground,height:profile.height}});paintWorkerRevision=profileRevision}
+   if(!m.missing&&m.image){if(window.__trackCover)(window.__paintLog??=[]).push({pano:!!done.pano,background:!!done.background,ms:Math.round(m.ms)});const tile={key:done.key,compat:done.compat,view:done.view,point:done.point,scene:done.scene,size:done.size,tw:done.tw,th:done.th,pano:!!done.pano,image:m.image};keepTile(tile);if(!done.background)textureCache=tile}
+   if(paintWanted&&paintWanted.key!==textureCache?.key)requestPaint(paintWanted);else paintAhead();draw()};paintWorker.onerror=e=>{console.error('paint worker: '+(e.message||e));paintWorker=null;paintPending=null;setTimeout(draw)}}
+  if(paintWorkerRevision!==profileRevision){paintWorker.postMessage({type:'profile',revision:profileRevision,profile:{packed:profile.packed,total:profile.total,ground:profile.ground,height:profile.height}});paintWorkerRevision=profileRevision;paintTiles=paintTiles.filter(q=>q===textureCache)}
   paintPending={...req,id:++paintId};paintWorker.postMessage({...req.msg,type:'paint',id:paintId,key:req.key,revision:profileRevision});
  }catch(e){paintWorker=null;paintPending=null;paintWanted=null}
 }
@@ -141,19 +202,23 @@ function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
  // view (also across a change of layers or style); for a new point, or before the first
  // picture, only the sky shows ('pending'): never a picture of another place.
  if(paintReq&&profile?.packed){
-  const point=state.lat+'/'+state.lon;
-  if(t&&t.point===point&&t.compat.split('/')[1]===String(w)&&t.compat.split('/')[2]===String(h)){drawMovedTexture(c,w,h,t,view);mark('moved')}else mark('pending');
-  requestPaint({key,compat,view,point,msg:paintReq});return;
+  const point=state.lat+'/'+state.lon,size=w+'x'+h;
+  if(t&&t.point===point&&t.size===size){if(Math.abs(angleDelta(t.view.az,view.az))>.01)panDir=Math.sign(angleDelta(view.az,t.view.az));drawMovedTexture(c,w,h,t,view);mark('moved')}else mark('pending');
+  requestPaint({key,compat,view,point,scene:paintReq.scene,size,tw:w,th:h,msg:paintReq});return;
  }
  if(t&&t.compat===compat&&!textureSettled){drawMovedTexture(c,w,h,t,view);mark('moved');settleLater();return}
- clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,point:state.lat+'/'+state.lon,image:make()};c.drawImage(textureCache.image,0,0,w,h);mark(key);
+ clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,point:state.lat+'/'+state.lon,size:w+'x'+h,tw:w,th:h,image:make()};c.drawImage(textureCache.image,0,0,w,h);mark(key);
 }
 // The shadow answer as plain data for the paint worker (the same one paintContext uses).
 function paintShadowData(){const t=lastShadowUsed;return t?{key:t.key,i0:t.i0,count:t.count,rays:t.rays,distances:t.distances,margins:t.margins}:null}
 let lastShadowUsed=null;
+// Whether the cast shadows for this sun are in (a picture without them is another picture).
+const shadowSun=s=>lastShadowUsed?'sh':'nosh';
 function requestTerrainShadow(s){
  if(!terrainWorker||!profile)return null;
- const N=profile.total.length,step=360/N,i0=Math.floor((state.az-state.fov)/step),count=Math.ceil(2*state.fov/step)+2;
+ // Two widths either side: the pictures painted beside the view (paintAhead) need them too.
+ // (One width while the terrain is still coming in: the wider answer slows it.)
+ const N=profile.total.length,step=360/N,reach=profile.stage==='coarse'?1:2,i0=Math.floor((state.az-reach*state.fov)/step),count=Math.min(N,Math.ceil(2*reach*state.fov/step)+2);
  const key=[state.lat,state.lon,profileRevision,Math.round(s.az*20),Math.round(s.geo*20),i0,count].join('/');
  if(key!==shadowAsked){shadowAsked=key;terrainWorker.postMessage({mode:'shadow',sid:++shadowSid,lat:state.lat,lon:state.lon,sunAz:s.az,sunAlt:s.geo,i0,count})}
  // Shown while the next answer is on its way only for the same point and the same sun
@@ -303,7 +368,7 @@ function drawLoupeScene(c,w,h){
  if(state.layers.has('太陽の軌跡'))path(false);
  if(state.layers.has('太陽')&&s.alt>=-3){const [x,y]=coords(s),r=solarDisplayRadius(s,state,w,sunOptions),v=visibility(profile,s);if(sunOptions.glow)drawSolarGlow(c,x,y,r,solarGlowOpacity(v));if(disk()){c.fillStyle=sunOptions.glow?'#ffffed':'#fff0c7';c.fill()}}
  let shade=sceneLight.sync(profile?.stage==='coarse'?null:profile,profileRevision,state,w,h,dateString(),state.renderer!=='mesh'&&state.layers.has('日照・陰影')&&paintStyle==='standard'),sceneStatus=$('sceneStatus');const meshActive=state.renderer==='mesh';meshPreview.setLodStep(meshSettings.meshStep);meshPreview.sync({lat:state.lat,lon:state.lon},state.az,meshActive,!!profile||isSearchLab,state.subject,isSearchLab?'allAround':meshSettings.coverage,isSearchLab,!!searchLab?.dragging?.());const meshDrawn=meshActive&&meshPreview.paint(c,w,h,state,profile,{...meshSettings,distanceColor:state.layers.has('距離色'),date:dateString(),minute:state.time*60});if(meshDrawn){const link=meshPreview.comparison(state);if(link)$('meshCompare').href=link}$('ridge').dataset.activeRenderer=meshDrawn?'mesh':state.renderer==='ray'?'ray':'vector';sceneStatus.hidden=!meshActive&&!sceneLight.status();sceneStatus.textContent=meshActive?meshPreview.status()+' / '+(meshDrawn?'3D表示':'従来表示')+(isSearchLab&&labSearch.active&&searchLab?.kind()==='location'&&!profile?'・稜線詳細は撮影情報で計算':'・探索/稜線判定は既存DEM')+(meshDrawn&&meshPreview.seaMode(meshSettings.seaMode)==='continuous'?' / 海面背景補完（表示のみ）':'')+(meshDrawn?' / 視点は3D標高（探索は既存標高）':'')+(isSearchLab?' / 試用：影の再計算なし':'')+(sceneLight.status()?' / '+sceneLight.status():''):sceneLight.status();
- if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??'')+'/'+(state.layers.has('日照・陰影')?'lit':'flat'):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint),paint&&state.renderer!=='ray'?{style:paintStyle,view:{az:state.az,pitch:state.pitch,fov:state.fov},sun:{az:s.az,alt:s.geo},eye:(state.ground??0)+state.height,date:dateString(),shading:state.layers.has('日照・陰影'),shadow:state.layers.has('日照・陰影')?paintShadowData():null,w,h,distanceColor:state.layers.has('距離色'),pixelRatio:Math.min(devicePixelRatio||1,2),step:360/profile.total.length}:null);if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
+ if(profile){if(!meshDrawn){const paint=paintStyle==='standard'?null:paintContext(paintStyle,state,{az:s.az,alt:s.geo},(state.ground??0)+state.height,dateString(),state.layers.has('日照・陰影'),state.layers.has('日照・陰影')?requestTerrainShadow(s):null);let key=[profileRevision,state.az,state.pitch,state.fov,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle,paint?Math.round(s.az*4)+'/'+Math.round(s.geo*4)+'/'+dateString().slice(5,7)+'/'+(paint.shadowKey??'')+'/'+(state.layers.has('日照・陰影')?'lit':'flat'):''].join('/');drawTerrainTexture(c,w,h,key,[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),shade?.key??'base',paintStyle].join('/'),()=>makeTerrainTexture(profile,state,w,h,state.layers.has('距離色'),shade,Math.min(devicePixelRatio||1,2),paint),paint&&state.renderer!=='ray'?{style:paintStyle,view:{az:state.az,pitch:state.pitch,fov:state.fov},sun:{az:s.az,alt:s.geo},eye:(state.ground??0)+state.height,date:dateString(),shading:state.layers.has('日照・陰影'),shadow:state.layers.has('日照・陰影')?paintShadowData():null,w,h,distanceColor:state.layers.has('距離色'),pixelRatio:Math.min(devicePixelRatio||1,2),step:360/profile.total.length,scene:[profileRevision,w,h,state.layers.has('距離色'),Math.min(devicePixelRatio||1,2),paintStyle,Math.round(s.az*4),Math.round(s.geo*4),dateString().slice(5,7),state.layers.has('日照・陰影')?'lit':'flat',shadowSun(s)].join('/')}:null);if(state.renderer==='ray')$('ridge').dataset.renderMs=textureCache.image.dataset.renderMs;}
  if(state.layers.has('稜線輪郭')){c.strokeStyle='#f16b70';c.lineWidth=1;c.beginPath();let last=false;for(let x=0;x<=w;x+=1){let y=terrainY(x,w,h);if(!Number.isFinite(y)){last=false;continue}last?c.lineTo(x,y):c.moveTo(x,y);last=true}c.stroke()}
  if(state.layers.has('遮蔽中の太陽・軌跡')){if(state.layers.has('太陽の軌跡'))path(true);if(state.layers.has('太陽')&&s.alt>=-3){c.save();c.beginPath();for(let x=0;x<w;x+=1){let y=terrainY(x,w,h);if(Number.isFinite(y)&&y<h)c.rect(x,Math.max(0,y),1.2,h-Math.max(0,y))}c.clip();if(disk()){c.strokeStyle='#f4dfb4';c.setLineDash([3,4]);c.stroke()}c.restore()}}
  }
