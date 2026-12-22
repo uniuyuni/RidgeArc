@@ -183,7 +183,7 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
  const bil4=(d,x,y)=>{const fx=Math.max(0,Math.min(w4-1.001,x/4-.375)),fy=Math.max(0,Math.min(h4-1.001,y/4-.375)),x0=fx|0,y0=fy|0,u=fx-x0,v=fy-y0,q=(y0*w4+x0)*4+1,q2=q+w4*4;
   return d[q]*(1-u)*(1-v)+d[q+4]*u*(1-v)+d[q2]*(1-u)*v+d[q2+4]*u*v};
  const facet=facetMap.getContext('2d').getImageData(0,0,rw,rh).data;
- const facetSoft=blurOf(facetMap,Math.max(4,Math.round(rw/90))),soft=blurOf(softMap,Math.max(3,Math.round(rw/150)));
+ const soft=blurOf(softMap,Math.max(3,Math.round(rw/150)));
  const blurred=document.createElement('canvas');blurred.width=rw;blurred.height=rh;const b=blurred.getContext('2d',{willReadFrequently:true});
  // Colour uses a light blur only: enough to hide the steps between slices, not the layers.
  b.filter='blur(2px)';b.drawImage(map,0,0);b.filter='none';
@@ -214,7 +214,9 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
   // face loses its light inside it.
   const pix=i>>2,px_=pix%rw,py_=pix/rw|0;
   const sv=bil4(cast,px_,py_)/255,sh=Math.max(0,Math.min(1,(sv-.47)/.06));
-  let fv=128;if(facet[i+3]){bil(soft,px_,py_,tmp);const u=tmp[1]/255;if(u>.002){bil(facetSoft,px_,py_,tmp);fv=facet[i]*(1-u)+(tmp[1]?tmp[0]/tmp[1]*255:128)*u}else fv=facet[i]}
+  // Where a dividing line was only carried on (not traced), the faces' light and shade
+  // fade out to even light: blending them instead left triangular glows and streaks.
+  let fv=128;if(facet[i+3]){bil(soft,px_,py_,tmp);const u=tmp[1]/255;fv=facet[i]*(1-u)+128*u}
   const strength=facet[i+3]?Math.abs(fv-128)/127:0;
   if(strength>.01){const up=fv>=128,col=up?lit:dark,w=strength*(up?.16*(1-sh):.2);r+=(col[0]-r)*w;g+=(col[1]-g)*w;bl+=(col[2]-bl)*w}
   // Far shadows are lighter: the air between softens them, as in the sample's backlit ranges.
