@@ -230,20 +230,27 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
  }
  // Gaps with no face (an interval seen on one ray only, a notch in a skyline) would show
  // the dark background as black wedges: below the measured skyline or the first land in a
- // column, a pixel with no land and no water takes the colour on its left (or above).
+ // column, a run of pixels with no land and no water takes one neighbour's colour. Of the
+ // land on its left and right, the farther one: a gap in a skyline is the far range
+ // going on behind (Fuji's foot), not the near ridge rising. Water beside it gives the
+ // water's colour (gaps between water faces); with neither, the colour above.
  const base=c.getImageData(0,0,rw,rh).data,water=waterMask?waterMask.getContext('2d').getImageData(0,0,rw,rh).data:null,sky=belowSky.getContext('2d').getImageData(0,0,rw,rh).data,seen=new Uint8Array(rw);
- for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-  const i=(y*rw+x)*4;
-  if(o[i+3]>=250){seen[x]=1;continue}
-  if(y<yTop&&sky[i+3]<=128)continue;
-  if(!(seen[x]||sky[i+3]>128)||(water&&water[i+3]>0))continue;
-  // Take the colour on the left, else above: land already painted here, or water from
-  // the canvas (a gap between water faces would otherwise show the dark background as a
-  // band across the water).
-  const src=j=>o[j+3]>=250?o:water&&water[j+3]>0?base:null;
-  let from=-1,arr=null;
-  if(x>0&&(arr=src(i-4)))from=i-4;else if(y>0&&(arr=src(i-rw*4)))from=i-rw*4;
-  if(from<0)continue;o[i]=arr[from];o[i+1]=arr[from+1];o[i+2]=arr[from+2];o[i+3]=255;
+ const isGap=(x,y,i)=>!(o[i+3]>=250)&&!(y<yTop&&sky[i+3]<=128)&&(seen[x]||sky[i+3]>128)&&!(water&&water[i+3]>0);
+ for(let y=0;y<rh;y++){
+  for(let x=0;x<rw;x++){
+   const i=(y*rw+x)*4;
+   if(o[i+3]>=250&&raw[i+3]){seen[x]=1;continue}
+   if(!isGap(x,y,i))continue;
+   let x1=x;while(x1+1<rw&&isGap(x1+1,y,(y*rw+x1+1)*4))x1++;
+   const L=x>0?i-4:-1,Rr=x1+1<rw?(y*rw+x1+1)*4:-1,land=j=>j>=0&&o[j+3]>=250&&raw[j+3]>0,wet=j=>j>=0&&water&&water[j+3]>0;
+   let arr=null,from=-1;
+   if(land(L)&&land(Rr)){from=raw[Rr+2]>raw[L+2]?Rr:L;arr=o}
+   else if(land(L)||land(Rr)){from=land(L)?L:Rr;arr=o}
+   else if(wet(L)||wet(Rr)){from=wet(L)?L:Rr;arr=base}
+   else if(y>0&&o[i-rw*4+3]>=250){from=i-rw*4;arr=o}
+   if(from>=0)for(let xx=x;xx<=x1;xx++){const k=(y*rw+xx)*4;o[k]=arr[from];o[k+1]=arr[from+1];o[k+2]=arr[from+2];o[k+3]=255;seen[xx]=1}
+   x=x1;
+  }
  }
  b.putImageData(out,0,0);
  c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(blurred,0,0);c.restore();
