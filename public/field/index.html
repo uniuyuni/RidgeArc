@@ -132,12 +132,15 @@ function drawMovedTexture(c,w,h,t,view){
  const mv=[view.az,view.pitch,view.fov,state.time,state.lat,state.lon].join('/');if(mv!==movedView){movedView=mv;noteMoved()}
  // Painted: the all-round picture underneath (coarse, but the right terrain), then the
  // pictures made beside this one, the farthest first, then this one on top.
- const same=paintTiles.filter(q=>q!==t&&q.point===t.point&&q.size===t.size);
+ const same=paintTiles.filter(q=>q!==t&&q.point===t.point);
  const pano=same.filter(q=>q.pano).sort((a,b)=>(b.scene===t.scene)-(a.scene===t.scene))[0];
- if(pano)drawTile(c,w,h,pano,view);else if(profile?.total)drawSilhouette(c,w,h,view,t.fill);
+ // Underneath all: the measured skyline filled flat, so no gap (a zoom out past the
+ // pictures, a resize) ever shows sky where the land is.
+ if(profile?.total)drawSilhouette(c,w,h,view,t.fill);
+ if(pano)drawTile(c,w,h,pano,view);
  for(const q of same.filter(q=>!q.pano&&q.scene===t.scene).sort((a,b)=>Math.abs(angleDelta(b.view.az,view.az))-Math.abs(angleDelta(a.view.az,view.az))))drawTile(c,w,h,q,view);
  // The picture this one replaced, under it while it fades in.
- if(fadeAlpha(t)<1&&prevMain&&prevMain!==t&&prevMain.point===t.point&&prevMain.size===t.size&&prevMain.image)drawTileAt(c,w,h,prevMain,view);
+ if(fadeAlpha(t)<1&&prevMain&&prevMain!==t&&standIn(prevMain)&&prevMain.image)drawTileAt(c,w,h,prevMain,view);
  drawTile(c,w,h,t,view);
  if(window.__trackCover)window.__uncovered=!pano&&profile?.total?0:uncoveredPixels(w,h,view,[pano,...same.filter(q=>!q.pano&&q.scene===t.scene),t].filter(Boolean));
 }
@@ -234,18 +237,37 @@ function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
  // data-terrain-key: the key of the full picture on screen, or 'moved' while a moved
  // one stands in (checked by validation/field-browser.mjs).
  const mark=v=>{if(c.canvas.dataset)c.canvas.dataset.terrainKey=v};
- if(t?.key===key){if(fadeAlpha(t)<1){if(prevMain&&prevMain!==t&&prevMain.point===t.point&&prevMain.size===t.size&&prevMain.image)drawTileAt(c,w,h,prevMain,view);drawTile(c,w,h,t,view)}else c.drawImage(t.image,0,0,w,h);mark(key);return}
+ // window.__terrainGaps (checks only): frames where land had nothing drawn on it.
+ const gap=()=>{window.__terrainGaps=(window.__terrainGaps||0)+1};
+ if(t?.key===key){
+  // Fading in: what was shown before stays fully drawn underneath (never two half-faded
+  // pictures with the sky showing through).
+  if(fadeAlpha(t)<1){if(profile?.total)drawMovedTexture(c,w,h,t,view);else{gap();drawTile(c,w,h,t,view)}}
+  else c.drawImage(t.image,0,0,w,h);
+  mark(key);return;
+ }
  // Painted: always made by the worker, never here (a picture takes ~0.3 s). Until it
- // answers, the last picture of the same point and size stands in, moved to the current
- // view (also across a change of layers or style); for a new point, or before the first
- // picture, only the sky shows ('pending'): never a picture of another place.
+ // answers, the last picture stands in, moved to the current view: across a change of
+ // layers, style, canvas size or time, and after the observer moved up to 5 km (the
+ // acquisition status says the new terrain is coming). Otherwise (a new place far away,
+ // or before any picture) the measured skyline filled with a flat colour: the land is
+ // never left as sky.
  if(paintReq&&profile?.packed){
   const point=state.lat+'/'+state.lon,size=w+'x'+h;
-  if(t&&t.point===point&&t.size===size){if(Math.abs(angleDelta(t.view.az,view.az))>.01)panDir=Math.sign(angleDelta(view.az,t.view.az));drawMovedTexture(c,w,h,t,view);mark('moved')}else mark('pending');
+  if(t&&standIn(t)){if(t.point===point&&Math.abs(angleDelta(t.view.az,view.az))>.01)panDir=Math.sign(angleDelta(view.az,t.view.az));drawMovedTexture(c,w,h,t,view);mark(t.point===point?'moved':'pending')}
+  else{if(profile.total)drawSilhouette(c,w,h,view,t?.fill);else gap();mark('pending')}
   requestPaint({key,compat,view,point,scene:paintReq.scene,size,tw:w,th:h,msg:paintReq});return;
  }
  if(t&&t.compat===compat&&!textureSettled){drawMovedTexture(c,w,h,t,view);mark('moved');settleLater();return}
  clearTimeout(textureTimer);textureTimer=0;textureSettled=false;textureCache={key,compat,view,point:state.lat+'/'+state.lon,size:w+'x'+h,tw:w,th:h,image:make()};c.drawImage(textureCache.image,0,0,w,h);mark(key);
+}
+// For the browser checks (validation/field-browser.mjs): what the land check needs.
+window.__fieldLandCheck=()=>({profile,sun:solar(state.time),state});
+// A picture may stand in for this view: made here, or within 5 km of here.
+function standIn(t){
+ const point=state.lat+'/'+state.lon;if(t.point===point)return true;
+ const [la,lo]=String(t.point).split('/').map(Number);if(!Number.isFinite(la))return false;
+ const dy=(la-state.lat)*111320,dx=(lo-state.lon)*111320*Math.cos(state.lat*Math.PI/180);return dx*dx+dy*dy<5000*5000;
 }
 // The shadow answer as plain data for the paint worker (the same one paintContext uses).
 function paintShadowData(){const t=lastShadowUsed;return t?{key:t.key,i0:t.i0,count:t.count,rays:t.rays,distances:t.distances,margins:t.margins}:null}
@@ -400,7 +422,7 @@ function drawLoupeScene(c,w,h){
   if(state.layers.has('稜線輪郭')){c.strokeStyle='#f16b70';c.lineWidth=1;c.beginPath();let last=false;for(let x=0;x<=w;x++){const y=yAt(x);if(!Number.isFinite(y)){last=false;continue}last?c.lineTo(x,y):c.moveTo(x,y);last=true}c.stroke()}
   if(state.layers.has('遮蔽中の太陽・軌跡')&&s.alt>=-3){c.save();c.beginPath();for(let x=0;x<w;x++){const y=yAt(x);if(Number.isFinite(y)&&y<h)c.rect(x,Math.max(0,y),1.2,h-Math.max(0,y))}c.clip();if(sunDiskPath(c,s,view,w,h)){c.strokeStyle='#f4dfb4';c.setLineDash([3,4]);c.stroke()}c.restore()}
  }
- function drawRidge(){let a=canvas($('ridge'));if(!a)return;let [c,w,h]=a,t=state.time,s=solar(t);{const [lo,hi]=pitchLimits(w,h);state.pitch=clamp(state.pitch,lo,hi);Object.assign(c.canvas.dataset,{pitch:state.pitch,pitchLimits:lo+','+hi})}drawSkyBackground(c,w,h,state,s);
+ function drawRidge(){let a=canvas($('ridge'));if(!a)return;let [c,w,h]=a,t=state.time,s=solar(t);{const [lo,hi]=pitchLimits(w,h);state.pitch=clamp(state.pitch,lo,hi);Object.assign(c.canvas.dataset,{pitch:state.pitch,pitchLimits:lo+','+hi,drawn:[state.az,state.pitch,state.fov,w,h].join(',')})}drawSkyBackground(c,w,h,state,s);
  const coords=p=>project(p.az,p.alt,state,w,h),disk=()=>sunDiskPath(c,s,state,w,h,sunOptions.minimum);
  const path=(occluded)=>{c.strokeStyle='#ead1a3';c.lineWidth=1.2;c.setLineDash(occluded?[3,4]:[]);let prev=null;c.beginPath();for(let p of dayPath()){let q=coords(p),hor=horizon(profile,p.az),hidden=hor!=null&&p.alt<=hor;if(p.alt< -3||occluded!==hidden||q[0]<-w||q[0]>2*w){prev=null;continue}if(!prev||Math.abs(q[0]-prev[0])>w*.5)c.moveTo(...q);else c.lineTo(...q);prev=q}c.stroke();c.setLineDash([])};
  if(state.layers.has('太陽の軌跡'))path(false);

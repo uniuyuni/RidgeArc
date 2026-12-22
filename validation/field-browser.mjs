@@ -605,15 +605,32 @@ try{
   for(let i=1;i<=15;i++){await p2.mouse.move(tc.x+tc.width/2+i*8,tc.y+tc.height/2);await p2.waitForTimeout(16)}
   await p2.mouse.up();
   await ready();const afterTime=await keyOf();assert.notEqual(afterTime,afterPan,'a new time gets its own picture after the drag');
+  // No frame shows the sky where the land is (the owner, 2026-12-22: the sky flickered
+  // before the next picture): every frame, points on a 64x58 grid at least 4 px below
+  // the measured skyline must not have the clear sky's colour; through a view drag, a
+  // zoom out and in, a timeline drag, a window resize and a layer switch.
+  await p2.evaluate(async()=>{const cs=await import('/clear-sky.mjs'),fe=await import('/field-engine.mjs');
+   const c=document.getElementById('ridge'),W=64,H=58,small=document.createElement('canvas');small.width=W;small.height=H;const g=small.getContext('2d',{willReadFrequently:true});
+   const sky=document.createElement('canvas');sky.width=W;sky.height=H;const sg=sky.getContext('2d',{willReadFrequently:true});window.__skyPix=[];window.__skyOn=true;
+   const loop=()=>{const d=window.__fieldLandCheck(),p=d.profile;if(p?.total&&c.dataset.drawn){const [az,pitch,fov,cw,ch]=c.dataset.drawn.split(',').map(Number),v={...d.state,az,pitch,fov};g.drawImage(c,0,0,W,H);const a=g.getImageData(0,0,W,H).data;cs.drawClearSky(sg,W,H,v,d.sun,(d.state.ground??0)+d.state.height);const b=sg.getImageData(0,0,W,H).data;let n=0;
+    for(let x=0;x<W;x++){const az2=az+((x+.5)/W-.5)*fov,hor=fe.horizon(p,az2);if(hor==null)continue;const yh=fe.project(az2,hor,v,cw,ch)[1]*H/ch;for(let y=Math.max(0,Math.ceil(yh+4*H/ch));y<H;y++){const i=(y*W+x)*4;if(Math.abs(a[i]-b[i])<10&&Math.abs(a[i+1]-b[i+1])<10&&Math.abs(a[i+2]-b[i+2])<10)n++}}window.__skyPix.push(n)}if(window.__skyOn)requestAnimationFrame(loop)};requestAnimationFrame(loop)});
+  {const y3=r2.y+r2.height*.86;await p2.mouse.move(r2.x+r2.width/2,y3);await p2.mouse.down();for(let i=1;i<=20;i++){await p2.mouse.move(r2.x+r2.width/2+i*15,y3);await p2.waitForTimeout(16)}await p2.mouse.up();await p2.waitForTimeout(1500);
+   for(let i=0;i<8;i++){await p2.mouse.wheel(0,i<4?120:-120);await p2.waitForTimeout(60)}await p2.waitForTimeout(1500);
+   await p2.mouse.move(tc.x+tc.width/2,tc.y+tc.height/2);await p2.mouse.down();for(let i=1;i<=15;i++){await p2.mouse.move(tc.x+tc.width/2-i*8,tc.y+tc.height/2);await p2.waitForTimeout(16)}await p2.mouse.up();await p2.waitForTimeout(1500);
+   const vs=p2.viewportSize();await p2.setViewportSize({width:vs.width-180,height:vs.height-80});await p2.waitForTimeout(1500);await p2.setViewportSize(vs);await p2.waitForTimeout(1500);}
+  const skyFrames=await p2.evaluate(()=>window.__skyPix.filter(v=>v>3).length);
+  await ready();await p2.waitForTimeout(500);const beforeSwitch=await keyOf();
   // A settings switch ends with a picture for the new setting, never the old one kept.
   const setLayer=async(name,on)=>{await p2.locator('[data-sheet=settings]').click();if(!await p2.locator('[data-layer="'+name+'"]').isVisible())await p2.locator('[data-settings-tab=layers]').click();const box=p2.locator('[data-layer="'+name+'"]');if(!await box.isVisible())await p2.locator('details').filter({has:box}).locator('summary').click();if(on)await box.check();else await box.uncheck();await p2.locator('#close').click()};
   // Shading is on by default.
-  await setLayer('日照・陰影',false);await ready();const flat=await keyOf();assert.notEqual(flat,afterTime,'turning shading off gets its own picture');
-  await setLayer('日照・陰影',true);await ready();assert.equal(await keyOf(),afterTime,'turning it on again shows the shaded picture');
+  await setLayer('日照・陰影',false);await ready();const flat=await keyOf();assert.notEqual(flat,beforeSwitch,'turning shading off gets its own picture');
+  await setLayer('日照・陰影',true);await ready();assert.equal(await keyOf(),beforeSwitch,'turning it on again shows the shaded picture');
   await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('standard');await p2.locator('#close').click();
   await p2.waitForFunction(()=>{const k=document.querySelector('#ridge').dataset.terrainKey;return k&&!/pending|moved|layers/.test(k)},null,{timeout:120000}).catch(()=>{});const standard=await keyOf();assert.ok(!standard.includes('layers'),'the standard look gets its own picture');
   await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('layers');await p2.locator('#close').click();
-  await p2.waitForFunction(k=>document.querySelector('#ridge').dataset.terrainKey===k,afterTime,{timeout:120000}).catch(()=>{});assert.equal(await keyOf(),afterTime,'back to the painted look');
+  await p2.waitForFunction(k=>document.querySelector('#ridge').dataset.terrainKey===k,beforeSwitch,{timeout:120000}).catch(()=>{});assert.equal(await keyOf(),beforeSwitch,'back to the painted look');
+  const skyAll=await p2.evaluate(()=>{window.__skyOn=false;return {frames:window.__skyPix.length,sky:window.__skyPix.filter(v=>v>3).length}});
+  assert.ok(skyAll.frames>50&&skyAll.sky===0&&skyFrames===0,'no frame shows the sky where the land is: '+JSON.stringify(skyAll));
   await p2.close();
  }
  assert.deepEqual(errors,[]);
