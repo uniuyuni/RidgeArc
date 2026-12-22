@@ -50,3 +50,26 @@ export function shadowMargins({distances,heights},sunAz,sunAlt,i0,count){
  }
  return out;
 }
+
+// The same margins for receivers on other rays (the fine rays of the picture): rows[c]
+// heights on the base's distances along azimuth azs[c]; occluders from the base grid.
+export function shadowMarginsAt(base,rows,azs,sunAz,sunAlt){
+ const {distances,heights}=base,n=distances.length,far=distances[n-1],out=new Float32Array(rows.length*n).fill(NaN);
+ let top=-Infinity;for(const row of heights)for(const h of row)if(h>top)top=h;
+ const sx=Math.sin(sunAz*DEG),sy=Math.cos(sunAz*DEG),tanSun=Math.tan(sunAlt*DEG),height=gridHeight({distances,heights});
+ for(let c=0;c<rows.length;c++){
+  const row=rows[c],az=azs[c]*DEG,ex=Math.sin(az),ey=Math.cos(az);if(!row)continue;
+  for(let k=0;k<n;k++){
+   const e=row[k];if(!Number.isFinite(e))continue;
+   const px=ex*distances[k],py=ey*distances[k];let best=-Infinity;
+   for(let t=300;t<far;t*=1.06){
+    if((top-e)/t-t/(2*R)<Math.max(tanSun,best))break;
+    const h=height(px+sx*t,py+sy*t);if(!Number.isFinite(h))continue;
+    const s=(h-e)/t-t/(2*R);if(s>best)best=s;
+    if(best>tanSun+.02)break;
+   }
+   out[c*n+k]=best===-Infinity?-5:Math.atan(best)/DEG-sunAlt;
+  }
+ }
+ return out;
+}

@@ -13,7 +13,7 @@ const angle=s=>Math.atan(s)/DEG;
 const bucket=d=>Math.floor(Math.log(Math.max(2,d)/2)/Math.log(1.65));
 const representative=k=>2*1.65**(k+.5);
 // Mean slope of the parts whose height (s) lies in [lo,hi]; the nearest part if none.
-function sliceSlope(parts,lo,hi){
+export function sliceSlope(parts,lo,hi){
  let w=0,gx=0,gy=0,e=0,ew=0,dist=0,best=null,gap=Infinity;
  for(const p of parts){
   if(p.s>=lo&&p.s<=hi){w+=p.w;gx+=p.gx*p.w;gy+=p.gy*p.w;dist+=p.dist*p.w;if(Number.isFinite(p.elev)){e+=p.elev*p.w;ew+=p.w}}
@@ -292,7 +292,7 @@ export function displayWater(ranges){
 // Distances of the land seen from this point, all directions: the 5th and 95th
 // percentile, once per profile (keyed by its surfaces, which stay the same object). Sets the painted depth scale.
 const depthRanges=new WeakMap();
-function depthRange(profile){
+export function depthRange(profile){
  let r=depthRanges.get(profile.surfaces);if(r)return r;
  const ds=[];
  for(let i=0;i<profile.surfaces.length;i+=2){let previous=-Infinity;for(const p of profile.surfaces[i].segments){if(p.hi>previous&&p.d>200)ds.push(p.d);previous=Math.max(previous,p.hi)}}

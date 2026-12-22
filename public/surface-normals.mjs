@@ -30,3 +30,22 @@ export function faceSlopes(segments,ray,distances,rows,i,step){
  }
  return segments;
 }
+// The same for the picture's fine rays (0.05 deg apart, gl-terrain.mjs): the lateral
+// slope still spans at least 1.5 deg either side, as for the 0.25 deg rays, so the
+// finer rays do not bring DEM noise into the faces.
+export function faceSlopesFine(segments,ray,distances,rows,i,step){
+ const n=rows.length,row=r=>rows[((r%n)+n)%n],r=SMOOTH_M/2;
+ for(const s of segments){
+  const far=s.d,near=s.near>1?s.near:far,x=Math.max((near+far)/2,r+1);
+  const k=Math.min(60,Math.max(Math.ceil(1.5/step-1e-9),Math.ceil(Math.atan2(r,x)/DEG/step)));
+  const at=(rr,xx)=>{const h=row(rr);return mean3(heightAt(distances,h,xx-r/2),heightAt(distances,h,xx),heightAt(distances,h,xx+r/2))};
+  const a=at(i-k,x),b=at(i+k,x);
+  const lateral=Number.isFinite(a)&&Number.isFinite(b)?(b-a)/(2*x*k*step*DEG):0;
+  const rad=rr=>{const h=row(rr);return (heightAt(distances,h,x+r)-heightAt(distances,h,x-r))/(2*r)};
+  const radial=mean3(rad(i-k),rad(i),rad(i+k));
+  s.gx=clamp(lateral);s.gy=Number.isFinite(radial)?clamp(radial):0;
+  const e0=heightAt(ray.distances,ray.heights,near),e1=heightAt(ray.distances,ray.heights,far);
+  s.elev=Number.isFinite(e0)&&Number.isFinite(e1)?(e0+e1)/2:Number.isFinite(e1)?e1:NaN;
+ }
+ return segments;
+}

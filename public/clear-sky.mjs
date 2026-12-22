@@ -84,4 +84,6 @@ export function drawClearSky(ctx,w,h,view,sun,height,moving=false){
   c.putImageData(im,0,0);cached={canvas};skyCache.set(key,cached);if(skyCache.size>2)skyCache.delete(skyCache.keys().next().value);
  }
  ctx.save();ctx.imageSmoothingEnabled=true;ctx.drawImage(cached.canvas,0,0,w,h);ctx.restore();
+ // The small sky grid (the GPU terrain mirrors it in water).
+ return cached.canvas;
 }

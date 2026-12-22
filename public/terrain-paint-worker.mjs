@@ -5,10 +5,19 @@
 import {vectorTerrainTexture} from './vector-terrain.mjs';
 import {paintContext} from './painterly.mjs';
 import {unpackSurfaces} from './profile-flat.mjs';
-let profile=null,revision=-1;
+import {buildGeometry} from './gl-terrain.mjs';
+let profile=null,revision=-1,fine=new Map();
+// The GPU picture's geometry (gl-terrain.mjs) is built here too, off the page.
 self.onmessage=e=>{
  const m=e.data;
- if(m.type==='profile'){revision=m.revision;profile={...m.profile,surfaces:unpackSurfaces(m.profile.packed)};return}
+ if(m.type==='profile'){if(m.point!==profile?.point)fine=new Map();revision=m.revision;profile={...m.profile,point:m.point,surfaces:unpackSurfaces(m.profile.packed)};return}
+ // Fine rays k0.. for this point (kept until the point changes; at most 3000).
+ if(m.type==='fine'){if(m.point!==profile?.point)return;const s=unpackSurfaces(m.packed);for(let j=0;j<m.count;j++)fine.set((((m.k0+j)%7200)+7200)%7200,s[j]);for(const k of fine.keys()){if(fine.size<=3000)break;fine.delete(k)}return}
+ if(m.type==='geom'){
+  if(m.revision!==revision||!profile){postMessage({type:'geom',id:m.id,missing:true});return}
+  const g=buildGeometry(profile.surfaces,fine,m.eye);
+  postMessage({type:'geom',id:m.id,data:g.data,runs:g.runs,ms:g.ms},[g.data.buffer]);return;
+ }
  if(m.type!=='paint')return;
  if(m.revision!==revision||!profile){postMessage({type:'painted',id:m.id,missing:true});return}
  const t0=performance.now();

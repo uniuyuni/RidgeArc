@@ -1,12 +1,12 @@
 import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers,concatPacked} from './profile-flat.mjs';
-import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
+import {faceSlopes,faceSlopesFine,SMOOTH_M} from './surface-normals.mjs';
 import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
 import {DEG,clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
-import {shadowMargins,shiftedGrid} from './terrain-shadow.mjs';
+import {shadowMargins,shadowMarginsAt,shiftedGrid} from './terrain-shadow.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
 // Local east/north offset in metres from a to b (fine for a few km).
@@ -245,6 +245,108 @@ export async function handlePartRequest(d){
  if(!d.nearLimit)partStates.delete(from);
  return {heights,complete,water,valid,count,stats:st.stats,failedTiles:st.failedTiles,firstTileError:st.firstTileError};
 }
+// ---- Fine rays for the picture only (owner, 2026-12-23): directions every 0.05 deg over
+// the view and its surroundings, so layer ends, face directions and cast shadows fall
+// where the terrain is. Never analysed or stored.
+export const FINE=.05,FINE_N=Math.round(360/FINE);
+// Mid and far only (from 2 km): nearer, the 0.25 deg rays are already a few metres
+// apart and their heights are interpolated (handleFine), so no 1 m / 5 m tiles are read.
+const FINE_PLAN=sourcePlan.filter(s=>s.groups.some(g=>g==='mid'||g==='far')).map(s=>({...s,smooth:true})),FINE_FROM=2000;
+export async function fineHeights(d){
+ generation=d.id;const isCurrent=()=>d.id===generation;
+ const target={lat:d.lat,lon:d.lon},ground={lat:d.lat,lon:d.lon,h:d.ground.h,source:d.ground.source};
+ const dist=[];for(const band of bands)for(let x=band.start;x<=band.end;x+=band.inc)dist.push([x,band.quality]);
+ const n=dist.length,heights=new Float64Array(d.idx.length*n).fill(NaN),st={failedTiles:0,firstTileError:null},requests=partRequests(st,isCurrent);
+ // 24 rays at a time, so the sample objects of a whole request are never all alive.
+ for(let r0=0;r0<d.idx.length;r0+=24){
+  const samples=[],slot=[];
+  for(let r=r0;r<Math.min(d.idx.length,r0+24);r++){const az=d.idx[r]*FINE;dist.forEach(([x,q],i)=>{if(x<FINE_FROM)return;const [lat,lon]=destination(target.lat,target.lon,az,x);samples.push({lat,lon,d:x,group:q,h:null});slot.push(r*n+i)})}
+  for(const source of FINE_PLAN){await resolveSamples(samples,ground,source,{},isCurrent,requests);if(!isCurrent())return null}
+  samples.forEach((p,k)=>{heights[slot[k]]=p.h??NaN});
+ }
+ return {heights};
+}
+// Fine rays k0..k1 (indices of FINE, may run past 0/360): heights from the part workers
+// (kept for the shadows and the neighbours' slopes, up to 3000 rays), ridges refined as
+// for the 0.25 deg rays, projected with face slopes over the same 1.5 deg either side.
+let fineRows=new Map(),fineKey='';
+const fineMod=k=>((k%FINE_N)+FINE_N)%FINE_N;
+async function handleFine(d){
+ const base=retainedBase,id=generation,isCurrent=()=>id===generation;
+ if(!base||base.key!==pointKey(d)){postMessage({type:'fine',fid:d.fid,missing:true});return}
+ if(fineKey!==base.key){fineRows=new Map();fineKey=base.key}
+ const t0=now(),M=60,k0=d.k0,k1=d.k1,distances=base.distances,n=distances.length,need=[];
+ for(let k=k0-M;k<=k1+M;k++)if(!fineRows.has(fineMod(k)))need.push(k);
+ if(need.length){
+  // Two part workers: the fine rays of one window read the same tiles, and each worker
+  // keeps its own decoded tiles (terrain-store.mjs), so more workers would hold copies.
+  const parts=await callParts({id,phase:'fineHeights',lat:d.lat,lon:d.lon,rayCount:need.length,ground:{h:base.ground,source:base.source}},(from,to)=>({idx:need.slice(from,to)}),2);
+  if(!isCurrent()||parts.some(p=>!p)){postMessage({type:'fine',fid:d.fid,missing:true});return}
+  // Nearer than 2 km: interpolated between the two 0.25 deg rays either side.
+  const N0=base.heights.length,st=360/N0;
+  let j=0;for(const p of parts)for(let r=0;r*n<p.heights.length;r++){const k=need[j++],row=Float32Array.from(p.heights.subarray(r*n,(r+1)*n)),f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];
+   for(let x=0;x<n&&distances[x]<FINE_FROM;x++){const ha=A[x],hb=B[x];row[x]=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)?ha:hb}
+   fineRows.set(fineMod(k),row)}
+  // Oldest out past 1500 rays (a Map keeps insertion order); 32-bit heights.
+  for(const k of fineRows.keys()){if(fineRows.size<=1500)break;fineRows.delete(k)}
+ }
+ const tHeights=now(),O=FINE_N,rows=new Array(3*FINE_N);
+ for(let k=k0-M;k<=k1+M;k++)rows[k+O]=fineRows.get(fineMod(k));
+ // A height on one fine ray standing more than 30 m (+0.2% of the distance) above or
+ // below both neighbours at the same distance is a DEM blip, not a feature 0.05 deg wide:
+ // it is replaced by their mean (display only).
+ for(let k=k0;k<=k1;k++){const a=rows[k-1+O],b=rows[k+O],c=rows[k+1+O];if(!a||!b||!c)continue;const fixed=b.slice();
+  for(let x=0;x<n;x++){const m=(a[x]+c[x])/2,lim=30+.002*distances[x];if(Number.isFinite(m)&&Number.isFinite(b[x])&&Math.abs(b[x]-m)>lim&&Math.sign(b[x]-a[x])===Math.sign(b[x]-c[x]))fixed[x]=m}
+  rows[k+O]=fixed}
+ const interior=[];for(let k=k0;k<=k1;k++)interior.push(rows[k+O]);
+ const requests={onFailure:()=>{},onRetry:()=>{}};
+ const plan=await planRidgeRays({target:base.target,distances,rows:interior,from:k0+O,ground:base.ground,step:FINE,eyeHeight:d.height,isCurrent});
+ const refined=plan&&await refineRidges({target:base.target,distances,heights:rows,ground:base.ground,step:FINE,eyeHeight:d.height,isCurrent,fetchTile:key=>getTile(key,requests),plans:[plan]});
+ if(!refined||!isCurrent()){postMessage({type:'fine',fid:d.fid,missing:true});return}
+ const tRefine=now(),surfaces=[];
+ for(let k=k0;k<=k1;k++){
+  const i=k+O,ray=mergeRaySamples(distances,rows[i],refined.rows[i]),s=projectTerrainRay(ray.distances,ray.heights,base.ground,d.height,true);
+  faceSlopesFine(s.segments,ray,distances,rows,i,FINE);s.water=[];s.peak=null;
+  surfaces.push(s);
+ }
+ const packed=packSurfaces(surfaces);
+ postMessage({type:'fine',fid:d.fid,k0,count:k1-k0+1,packed,ms:{heights:tHeights-t0,refine:tRefine-tHeights,project:now()-tRefine,computed:need.length}},packedBuffers(packed));
+}
+// ---- Heights around the point for the GPU's cast shadows (gl-terrain.mjs) ----
+// Three square levels centred on the point, in metres east/north (row 0 north):
+// ±5 km at ~10 m (z14), ±20 km at ~40 m (z12), ±80 km at ~160 m (z12). Bilinear on the
+// DEM pixels; no data (the sea) is 0 m. Display only.
+export const HM_LEVELS=[{half:5000,z:14},{half:20000,z:12},{half:80000,z:12}],HM_N=1024;
+async function heightLevel(lat,lon,{half,z},isCurrent){
+ const n=HM_N,out=new Float32Array(n*n),mPerLat=111320,mPerLon=111320*Math.cos(lat*DEG),W=256*2**z;
+ const px=new Float64Array(n),py=new Float64Array(n);
+ for(let i=0;i<n;i++){const x=-half+(i+.5)*2*half/n;px[i]=((lon+x/mPerLon)+180)/360*W-.5}
+ for(let j=0;j<n;j++){const y=half-(j+.5)*2*half/n,la=lat+y/mPerLat;py[j]=(1-Math.asinh(Math.tan(la*DEG))/Math.PI)/2*W-.5}
+ const tiles=new Map(),keys=new Set();
+ const tx0=Math.floor(Math.min(px[0],px[n-1])/256),tx1=Math.floor((Math.max(px[0],px[n-1])+1)/256),ty0=Math.floor(Math.min(py[0],py[n-1])/256),ty1=Math.floor((Math.max(py[0],py[n-1])+1)/256);
+ for(let tx=tx0;tx<=tx1;tx++)for(let ty=ty0;ty<=ty1;ty++)keys.add(tx+'/'+ty);
+ const requests={onFailure:()=>{},onRetry:()=>{}},queue=[...keys];
+ await Promise.all(Array.from({length:6},async()=>{while(queue.length&&isCurrent()){const k=queue.pop();tiles.set(k,await getTile('dem_png/'+z+'/'+k,requests))}}));
+ if(!isCurrent())return null;
+ const h=(ix,iy)=>{const a=tiles.get((ix>>8)+'/'+(iy>>8));if(!a)return 0;const q=(((iy&255)*256)+(ix&255))*4,v=decodeElevation(a[q],a[q+1],a[q+2]);return v==null?0:v};
+ for(let j=0;j<n;j++){const fy=py[j],iy=Math.floor(fy),v=fy-iy;
+  for(let i=0;i<n;i++){const fx=px[i],ix=Math.floor(fx),u=fx-ix;
+   out[j*n+i]=h(ix,iy)*(1-u)*(1-v)+h(ix+1,iy)*u*(1-v)+h(ix,iy+1)*(1-u)*v+h(ix+1,iy+1)*u*v}}
+ return out;
+}
+async function handleHeightmap(d){
+ const id=generation,isCurrent=()=>id===generation,t0=now(),levels=[];
+ for(const L of HM_LEVELS){const a=await heightLevel(d.lat,d.lon,L,isCurrent);if(!a){postMessage({type:'heightmap',hid:d.hid,missing:true});return}levels.push(a)}
+ let top=-Infinity;for(const a of levels)for(let i=0;i<a.length;i++)if(a[i]>top)top=a[i];
+ postMessage({type:'heightmap',hid:d.hid,lat:d.lat,lon:d.lon,n:HM_N,levels,halves:HM_LEVELS.map(L=>L.half),top,ms:now()-t0},levels.map(a=>a.buffer));
+}
+// Cast-shadow margins for fine rays k0..k1 that are in (rows NaN where not).
+function handleFineShadow(d){
+ if(!retainedBase||fineKey!==pointKey(d)){postMessage({type:'fineShadow',sid:d.sid,missing:true});return}
+ const azs=[],rows=[];for(let k=d.k0;k<=d.k1;k++){azs.push(k*FINE);rows.push(fineRows.get(fineMod(k)))}
+ const t0=now(),margins=shadowMarginsAt(retainedBase,rows,azs,d.sunAz,d.sunAlt);
+ postMessage({type:'fineShadow',sid:d.sid,k0:d.k0,count:rows.length,margins,sunAz:d.sunAz,sunAlt:d.sunAlt,ms:now()-t0},[margins.buffer]);
+}
 let pool=null;
 function partPool(){
  if(typeof Worker==='undefined')return null;
@@ -424,6 +526,9 @@ function handleShadow(d){
 }
 export async function handleTerrainRequest(e,rayCount=N){
  if(e.data.mode==='shadow'){handleShadow(e.data);return}
+ if(e.data.mode==='fine'){handleFine(e.data).catch(err=>postMessage({type:'fine',fid:e.data.fid,missing:true,error:String(err.stack||err)}));return}
+ if(e.data.mode==='fineShadow'){handleFineShadow(e.data);return}
+ if(e.data.mode==='heightmap'){handleHeightmap(e.data).catch(err=>postMessage({type:'heightmap',hid:e.data.hid,missing:true,error:String(err)}));return}
  const {id,lat,lon,height,mode,force,cancel}=e.data;
  generation=id;if(cancel){cancelParts(id);return}
  if(mode!=='light')resetTiming();
