@@ -4,6 +4,7 @@ import {resolve,extname,sep} from 'node:path';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
+const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 const live=process.argv.includes('--live');
 const root=resolve('public');
 const server=createServer(async(req,res)=>{
@@ -20,6 +21,10 @@ let browser;
 try{
  browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
  const context=await browser.newContext({viewport:{width:1280,height:900}});
+ // VALIDATION_TIMEOUT_SCALE (default 1) stretches every wait on a loaded machine; what is
+ // checked does not change. VALIDATION_DRAW=2d runs it with the previous drawing setting.
+ context.setDefaultTimeout(30000*TS);
+ if(process.env.VALIDATION_DRAW)await context.addInitScript(v=>{try{localStorage.setItem('ridgearc.uiLab.terrainDraw',v)}catch{}},process.env.VALIDATION_DRAW);
  const pixels=new PNG({width:256,height:256});
  for(let i=0;i<pixels.data.length;i+=4){pixels.data[i+2]=100;pixels.data[i+3]=255;}
  const tile=PNG.sync.write(pixels);
@@ -43,7 +48,7 @@ try{
    };
   });
   await meshPage.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi&renderer=mesh');
-  await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000});
+  await meshPage.waitForFunction(()=>document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:90000*TS});
   assert.match(await meshPage.locator('#sceneStatus').textContent(),/3D表示・探索/);
   assert.deepEqual(await meshPage.evaluate(()=>window.__fieldMeshRequest.subject),{lat:36.81457,lon:137.04533});
   assert.equal(await meshPage.evaluate(()=>window.__fieldMeshRequest.bearing),null);assert.equal(await meshPage.evaluate(()=>window.__fieldMeshRequest.allAround),false);
@@ -177,7 +182,7 @@ try{
  await page.locator('#date').fill('2026-12-01');
  await page.locator('#date').dispatchEvent('change');
  await page.locator('[data-sheet=info]').click();
- await page.waitForFunction(()=>/^裸地DEM /.test(document.querySelector('[data-status]')?.textContent),null,{timeout:30000});
+ await page.waitForFunction(()=>/^裸地DEM /.test(document.querySelector('[data-status]')?.textContent),null,{timeout:30000*TS});
  assert.equal(await page.locator('[data-result]').isVisible(),true);
  // Exercise coastal viewpoint at rain/sea boundary with actual FIELD UI.
  await page.locator('#detailReturn').click();
@@ -215,7 +220,7 @@ try{
   if(!await layer.isVisible())await page.locator('[data-settings-tab=layers]').click();
   if(!await layer.isVisible())await page.locator('details').filter({has:layer}).locator('summary').click();
   await layer.check();await page.locator('#close').click();
-  await page.waitForFunction(()=>/^日照概算 \d+\//.test(document.querySelector('#sceneStatus')?.textContent),null,{timeout:90000});
+  await page.waitForFunction(()=>/^日照概算 \d+\//.test(document.querySelector('#sceneStatus')?.textContent),null,{timeout:90000*TS});
   console.log('scene:',await page.locator('#sceneStatus').innerText());
   if(!live)assert.match(await page.locator('#sceneStatus').innerText(),/日照概算 [1-9]\d*\//);
   await page.locator('[data-sheet=settings]').click();if(!await layer.isVisible())await page.locator('[data-settings-tab=layers]').click();if(!await layer.isVisible())await page.locator('details').filter({has:layer}).locator('summary').click();await layer.uncheck();await paintPick(paintBefore);await page.locator('#close').click();
@@ -245,7 +250,7 @@ try{
  assert.equal(await countRed(),off);
  const peakLayer=page.locator('[data-layer="山名・標高"]');
  if(!await peakLayer.isVisible())await page.locator('details').filter({has:peakLayer}).locator('summary').click();
- assert.equal(await peakLayer.isEnabled(),true);const peaksLoaded=page.waitForResponse(r=>r.url().endsWith('/data/gsi-mountains.json'),{timeout:10000});await peakLayer.check();
+ assert.equal(await peakLayer.isEnabled(),true);const peaksLoaded=page.waitForResponse(r=>r.url().endsWith('/data/gsi-mountains.json'),{timeout:10000*TS});await peakLayer.check();
  assert.equal((await peaksLoaded).ok(),true);
  await peakLayer.uncheck();
  // The 薄明・空色 layer switches the sky in the standard look; the painted look always
@@ -355,7 +360,7 @@ try{
  const morning=await page.evaluate(async({w,h})=>{const {solarAt,project}=await import('/field-engine.mjs');const sun=solarAt('2026-12-01',7+3/60,36.816525,137.0373667);return project(sun.az,sun.alt,{az:116.6,pitch:4.5,fov:9},w,h)},{w:currentRect.width,h:currentRect.height});
  await currentRidge.click({position:{x:morning[0],y:morning[1]}});
  await currentRidge.dblclick({position:{x:morning[0],y:morning[1]}});
- await page.locator('#solarLoupe').waitFor({state:'visible',timeout:5000});
+ await page.locator('#solarLoupe').waitFor({state:'visible',timeout:5000*TS});
  assert.match(await page.locator('#loupeTitle').innerText(),/2°/);
  assert.ok((await page.locator('#solarLoupe').boundingBox()).width>=120,'larger desktop loupe');
  await page.locator('#closeLoupe').click();
@@ -391,7 +396,7 @@ try{
  await page.locator('#labSearchPeriod').selectOption('f31');
  await page.locator('#labSearchDate').fill('2026-12-01');await page.locator('#labSearchDate').dispatchEvent('change');
  await page.locator('#labRunSearch').click();
- await page.waitForFunction(()=>document.querySelector('#labRunSearch').getAttribute('aria-label')==='探索済み',null,{timeout:60000});
+ await page.waitForFunction(()=>document.querySelector('#labRunSearch').getAttribute('aria-label')==='探索済み',null,{timeout:60000*TS});
  assert.match(await page.locator('#labCandidates').getAttribute('aria-label'),/候補 [1-9]\d*件/);
  await page.locator('#labCandidates').click();
  const candidates=page.locator('#sheetBody .eventRow button');
@@ -413,7 +418,7 @@ try{
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>getComputedStyle(el).position),'absolute');
  assert.equal(await page.locator('#stage #acquisitionOverlay .acquisitionTask').count(),3);
  assert.match(await page.locator('header .demo').innerText(),/0\.11/);
- await page.waitForFunction(()=>document.querySelector('#fieldAcquisition').hidden||['partial','failed'].includes(document.querySelector('#fieldAcquisition').dataset.phase),null,{timeout:5000});
+ await page.waitForFunction(()=>document.querySelector('#fieldAcquisition').hidden||['partial','failed'].includes(document.querySelector('#fieldAcquisition').dataset.phase),null,{timeout:5000*TS});
  // Exercise a different actual result through the canvas (not just the list).
  const otherLabel=labels.find(l=>l.slice(0,10)!==label.slice(0,10));
  assert.ok(otherLabel,'fixture must contain two distinct dates');
@@ -505,13 +510,13 @@ try{
   await lab.locator('#goalG4').click();await lab.locator('#centerFields details').last().locator('summary').click();
   await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('100');
   await lab.locator('#run').click();
-  await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000});
+  await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000*TS});
   assert.equal(await lab.locator('#results article').count(),5);
   assert.equal(await lab.locator('#run').isEnabled(),true);
   await lab.locator('#goalG5').click();await lab.locator('#subjectFields details summary').click();
   const targetHeight=await lab.evaluate(async()=>{const {sunPosition,R,DEG}=await import('/core.mjs');const s=sunPosition('2026-11-30',423,36.81457,137.04533),d=500;return Math.max(0,1.6+Math.tan(s.alt*DEG)*d+d*d/(2*R))});
   await lab.locator('#subjectHeight').fill(String(targetHeight));await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');
-  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000});
+  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:90000*TS});
   assert.ok(await lab.locator('#results article').count()>0,'synthetic G5 must return geometry-matched candidates');
   const popupPromise=context.waitForEvent('page');await lab.locator('#results article').first().getByText('FIELDで確認').click();const fromLab=await popupPromise;
   await fromLab.locator('#date').waitFor();assert.equal(await fromLab.locator('#date').inputValue(),'2026-11-30');
@@ -545,17 +550,17 @@ try{
   const lab=await context.newPage();
   await lab.goto('http://127.0.0.1:'+server.address().port+'/ui-lab/location-search.html');
   await lab.locator('#minM').fill('500');await lab.locator('#maxM').fill('500');await lab.locator('#g5 details').last().locator('summary').click();await lab.locator('#tolerance').fill('2');await lab.locator('#subjectFields details summary').click();
-  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
+  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000*TS});
   const subjectStatus=await lab.locator('#status').innerText();console.log('LIVE G5:',subjectStatus,await lab.locator('#results').innerText());
   assert.match(subjectStatus,/候補 5点/);
   // Inland fixture: a deliberately elevated target, not a real named structure.
   await lab.locator('#subjectLat').fill('35.68');await lab.locator('#subjectLon').fill('139.75');
   await lab.locator('#subjectHeight').fill('35');
-  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
+  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000*TS});
   console.log('LIVE inland G5:',await lab.locator('#status').innerText(),await lab.locator('#results').innerText());
   assert.ok(await lab.locator('#results article').count()>0,'real inland candidate elevations must reach the verification path');
   await lab.locator('#goalG4').click();await lab.locator('#centerFields details').last().locator('summary').click();await lab.locator('#radius').fill('100');await lab.locator('#gridStep').fill('250');
-  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000});
+  await lab.locator('#run').click();await lab.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('探索完了'),null,{timeout:180000*TS});
   console.log('LIVE G4:',await lab.locator('#status').innerText(),await lab.locator('#results').innerText());
   assert.equal(await lab.locator('#results article').count(),1);
   await lab.close();
@@ -565,7 +570,7 @@ try{
   // moved picture stands in only while things change; 185e8f7 kept it for good).
   const p2=await context.newPage();
   await p2.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');
-  const ready=()=>p2.waitForFunction(()=>{const k=document.querySelector('#ridge')?.dataset.terrainKey;return k&&k!=='moved'},null,{timeout:120000});
+  const ready=()=>p2.waitForFunction(()=>{const k=document.querySelector('#ridge')?.dataset.terrainKey;return k&&k!=='moved'},null,{timeout:120000*TS});
   await ready();await p2.waitForTimeout(1000);
   const keyOf=()=>p2.locator('#ridge').evaluate(c=>c.dataset.terrainKey);
   const r2=await p2.locator('#ridge').boundingBox(),before=await keyOf();
@@ -626,9 +631,9 @@ try{
   await setLayer('日照・陰影',false);await ready();const flat=await keyOf();assert.notEqual(flat,beforeSwitch,'turning shading off gets its own picture');
   await setLayer('日照・陰影',true);await ready();assert.equal(await keyOf(),beforeSwitch,'turning it on again shows the shaded picture');
   await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('standard');await p2.locator('#close').click();
-  await p2.waitForFunction(()=>{const k=document.querySelector('#ridge').dataset.terrainKey;return k&&!/pending|moved|layers/.test(k)},null,{timeout:120000}).catch(()=>{});const standard=await keyOf();assert.ok(!standard.includes('layers'),'the standard look gets its own picture');
+  await p2.waitForFunction(()=>{const k=document.querySelector('#ridge').dataset.terrainKey;return k&&!/pending|moved|layers/.test(k)},null,{timeout:120000*TS}).catch(()=>{});const standard=await keyOf();assert.ok(!standard.includes('layers'),'the standard look gets its own picture');
   await p2.locator('[data-sheet=settings]').click();await p2.locator('[data-settings-tab=general]').click();await p2.locator('#paintStyle').selectOption('layers');await p2.locator('#close').click();
-  await p2.waitForFunction(k=>document.querySelector('#ridge').dataset.terrainKey===k,beforeSwitch,{timeout:120000}).catch(()=>{});assert.equal(await keyOf(),beforeSwitch,'back to the painted look');
+  await p2.waitForFunction(k=>document.querySelector('#ridge').dataset.terrainKey===k,beforeSwitch,{timeout:120000*TS}).catch(()=>{});assert.equal(await keyOf(),beforeSwitch,'back to the painted look');
   const skyAll=await p2.evaluate(()=>{window.__skyOn=false;return {frames:window.__skyPix.length,sky:window.__skyPix.filter(v=>v>3).length}});
   assert.ok(skyAll.frames>50&&skyAll.sky===0&&skyFrames===0,'no frame shows the sky where the land is: '+JSON.stringify(skyAll));
   await p2.close();
