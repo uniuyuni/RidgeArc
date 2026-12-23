@@ -352,7 +352,7 @@ async function handleHeightmap(d){
 // ones only the large ridges. Display only.
 async function handleUnits(d){
  const id=generation,isCurrent=()=>id===generation,t0=now(),grads=[];let tl=0;
- for(const L of HM_LEVELS){const a0=now(),h=await heightLevel(d.lat,d.lon,L,isCurrent);tl+=now()-a0;if(!h){postMessage({type:'units',uid:d.uid,missing:true});return}grads.push(slopeUnits(h,L.n,2*L.half/L.n))}
+ for(const L of HM_LEVELS){const a0=now(),h=await heightLevel(d.lat,d.lon,L,isCurrent);tl+=now()-a0;if(!h){postMessage({type:'units',uid:d.uid,missing:true});return}const g=slopeUnits(h,L.n,2*L.half/L.n);grads.push(typeof Float16Array==='function'?Float16Array.from(g):g)}
  postMessage({type:'units',uid:d.uid,lat:d.lat,lon:d.lon,ns:HM_LEVELS.map(L=>L.n),grads,halves:HM_LEVELS.map(L=>L.half),ms:{load:tl,units:now()-t0-tl}},grads.map(a=>a.buffer));
 }
 // Cast-shadow margins for fine rays k0..k1 that are in (rows NaN where not).

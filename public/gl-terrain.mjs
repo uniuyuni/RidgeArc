@@ -56,11 +56,29 @@ void main(){
 }`;
 const FS=`#version 300 es
 precision highp float;
+precision highp sampler2D;
 in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vShade;
-uniform sampler2D uU0,uU1,uU2;uniform vec3 uUHalf;uniform float uCrisp,uSunAz;
+uniform sampler2D uU0,uU1,uU2;uniform vec3 uUHalf,uUN;uniform float uCrisp,uSunAz;
+
 uniform sampler2D uLut;uniform sampler2D uHaze;uniform sampler2D uShadow;uniform sampler2D uSky;
 uniform float uShadeK,uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uRows,uHorizonY,uSunAlt,uSunLit;
 uniform vec3 uDark,uGlow,uDeep,uLight;
+const float DEG_=0.017453292519943295;
+// The face under uv: of the four cells around it, the bilinear weights of cells with the
+// same face (same mean slope) added up; g1 the heaviest face, g2 the next, d half their
+// difference (0 on the edge between them). Faces are never blended.
+void faceAt(sampler2D t,float n,vec2 uv,out vec2 g1,out vec2 g2,out float d){
+ // 3 x 3 cells around, Gaussian weights (0.75 cell): the edge is the smoothed outline of
+ // the cells, not their steps
+ vec2 f=uv*n,c=floor(f);
+ vec2 v[9];float w[9],tw=0.0;
+ for(int k=0;k<9;k++){vec2 o=vec2(float(k%3-1),float(k/3-1)),q=c+o;v[k]=texelFetch(t,ivec2(clamp(q,0.0,n-1.0)),0).rg;vec2 p=q+0.5-f;w[k]=exp(-dot(p,p)/(2.0*0.75*0.75));tw+=w[k];}
+ float s[9];for(int k=0;k<9;k++){s[k]=0.0;for(int j=0;j<9;j++)if(all(lessThan(abs(v[j]-v[k]),vec2(1e-4))))s[k]+=w[j];}
+ int b=0;for(int k=1;k<9;k++)if(s[k]>s[b])b=k;
+ int cc=-1;for(int k=0;k<9;k++)if(any(greaterThanEqual(abs(v[k]-v[b]),vec2(1e-4)))&&(cc<0||s[k]>s[cc]))cc=k;
+ g1=v[b];g2=cc<0?v[b]:v[cc];d=cc<0?1.0:0.5*(s[b]-s[cc])/tw;
+}
+float faceShade(vec2 g){vec3 nn=normalize(vec3(-g,1.0)),sun=vec3(cos(uSunAlt*DEG_)*sin(uSunAz*DEG_),cos(uSunAlt*DEG_)*cos(uSunAz*DEG_),sin(uSunAlt*DEG_));return clamp(1.6*(dot(nn,sun)-sun.z),-0.6,0.6);}
 out vec4 o;
 const float DEG=0.017453292519943295;
 float distIndex(float d){
@@ -98,14 +116,19 @@ void main(){
   if(uShadeK>0.0){float sh=vShade;
    // crisp: the mean slope of the face (slope unit) under this point, from the level
    // that covers it (blended over the outer part of a level, so no line where they meet)
-   if(uCrisp>0.5){float a=vAz*DEG;vec2 w=vec2(sin(a),cos(a))*vDist;float m=max(abs(w.x),abs(w.y));
-    vec2 g=vec2(0.0);float tw=0.0;
-    vec3 hs=uUHalf;
-    float w0=1.0-smoothstep(0.8*hs.x,0.95*hs.x,m),w1=(1.0-w0)*(1.0-smoothstep(0.8*hs.y,0.95*hs.y,m)),w2=(1.0-w0-w1)*(1.0-smoothstep(0.8*hs.z,0.95*hs.z,m));
-    if(w0>0.0){g+=w0*texture(uU0,vec2((w.x+hs.x)/(2.0*hs.x),(hs.x-w.y)/(2.0*hs.x))).rg;tw+=w0;}
-    if(w1>0.0){g+=w1*texture(uU1,vec2((w.x+hs.y)/(2.0*hs.y),(hs.y-w.y)/(2.0*hs.y))).rg;tw+=w1;}
-    if(w2>0.0){g+=w2*texture(uU2,vec2((w.x+hs.z)/(2.0*hs.z),(hs.z-w.y)/(2.0*hs.z))).rg;tw+=w2;}
-    if(tw>0.0){g/=tw;vec3 nn=normalize(vec3(-g,1.0)),sun=vec3(cos(uSunAlt*DEG)*sin(uSunAz*DEG),cos(uSunAlt*DEG)*cos(uSunAz*DEG),sin(uSunAlt*DEG));sh=mix(sh,clamp(1.6*(dot(nn,sun)-sun.z),-0.6,0.6),tw);}
+   if(uCrisp>0.5){float a=vAz*DEG;vec2 w=vec2(sin(a),cos(a))*vDist;float m=max(abs(w.x),abs(w.y));vec3 hs=uUHalf;
+    // the level covering the point (the finest), switched over a narrow band
+    vec2 g1,g2;float d;
+    if(m<0.9*hs.x)faceAt(uU0,uUN.x,vec2((w.x+hs.x)/(2.0*hs.x),(hs.x-w.y)/(2.0*hs.x)),g1,g2,d);
+    else if(m<0.9*hs.y)faceAt(uU1,uUN.y,vec2((w.x+hs.y)/(2.0*hs.y),(hs.y-w.y)/(2.0*hs.y)),g1,g2,d);
+    else if(m<0.95*hs.z)faceAt(uU2,uUN.z,vec2((w.x+hs.z)/(2.0*hs.z),(hs.z-w.y)/(2.0*hs.z)),g1,g2,d);
+    else d=-1.0;
+    if(d>=0.0){
+     // one face's brightness; the edge (where the two heaviest faces weigh the same)
+     // antialiased over about one screen pixel
+     float e=max(fwidth(d),1e-4),k=smoothstep(-e,e,d);
+     sh=mix(faceShade(g2),faceShade(g1),0.5+0.5*k);
+    }
    }
    float f=uShadeK*sh*(1.0-(uCrisp>0.5?0.35:0.7)*D);c*=1.0+f;}
   if(uDebug>2.5&&uCrisp>0.5){float a=vAz*DEG;vec2 w=vec2(sin(a),cos(a))*vDist;vec3 hs=uUHalf;float m=max(abs(w.x),abs(w.y));vec2 g=m<hs.x?texture(uU0,vec2((w.x+hs.x)/(2.0*hs.x),(hs.x-w.y)/(2.0*hs.x))).rg:m<hs.y?texture(uU1,vec2((w.x+hs.y)/(2.0*hs.y),(hs.y-w.y)/(2.0*hs.y))).rg:texture(uU2,vec2((w.x+hs.z)/(2.0*hs.z),(hs.z-w.y)/(2.0*hs.z))).rg;c=vec3(fract(g.x*37.1+0.5)*255.0,fract(g.y*53.7+0.5)*255.0,fract((g.x+g.y)*11.3)*255.0);}
@@ -178,7 +201,7 @@ export function createGLTerrain(){
   // The height table: nRows rays of SHADOW_COLS heights (m; water -20000, NaN unknown).
   resetHeights(nRows){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,null)},
   // Slope units (slope-units.mjs): per level a grid n x n of the face's mean slope.
-  setUnits(m){units=m;m.grads.forEach((a,i)=>{gl.bindTexture(gl.TEXTURE_2D,uT[i]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,m.ns[i],m.ns[i],0,gl.RG,gl.FLOAT,a)})},hasUnits:()=>!!units,
+  setUnits(m){units=m;m.grads.forEach((a,i)=>{gl.bindTexture(gl.TEXTURE_2D,uT[i]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,m.ns[i],m.ns[i],0,gl.RG,a instanceof Float32Array?gl.FLOAT:gl.HALF_FLOAT,a instanceof Float32Array?a:new Uint16Array(a.buffer,a.byteOffset,a.length))})},hasUnits:()=>!!units,
   setHeightRows(row0,heights){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,row0,SHADOW_COLS,heights.length/SHADOW_COLS,gl.RED,gl.FLOAT,heights)},
   // The shadow table: nRows rows (rays) of SHADOW_COLS margins (deg, NaN unknown).
   resetShadow(nRows){rows=nRows;gl.bindTexture(gl.TEXTURE_2D,shadowT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R16F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,new Float32Array(SHADOW_COLS*nRows).fill(-5))},
@@ -211,7 +234,7 @@ export function createGLTerrain(){
    if(p.sky){gl.bindTexture(gl.TEXTURE_2D,skyT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,p.sky)}
    [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky'],[heightsT,'uHeights'],[uT[0],'uU0'],[uT[1],'uU1'],[uT[2],'uU2']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
    const f=(n,v)=>gl.uniform1f(u(n),v),v3=(n,v)=>gl.uniform3f(u(n),v[0],v[1],v[2]);
-   f('uViewAz',p.view.az);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp&&units?1:0);if(units)gl.uniform3f(u('uUHalf'),units.halves[0],units.halves[1],units.halves[2]);f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
+   f('uViewAz',p.view.az);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp&&units?1:0);if(units){gl.uniform3f(u('uUHalf'),units.halves[0],units.halves[1],units.halves[2]);gl.uniform3f(u('uUN'),units.ns[0],units.ns[1],units.ns[2])}f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
    f('uDLo',p.dLo);f('uDHi',p.dHi);f('uYTop',p.yTop*p.dpr);f('uSpan',Math.max(1,H-p.yTop*p.dpr));
    f('uDusk',p.dusk);f('uDebug',p.debug||0);f('uSnowLine',Number.isFinite(pa.snowLine)?pa.snowLine:1e9);f('uGs',pa.glowStrength);
    f('uSunX',p.sunX*p.dpr);f('uSunY',p.sunY*p.dpr);f('uDegree',scale);f('uShadowOn',p.shadowOn?1:0);f('uHorizonY',p.horizonY*p.dpr);
