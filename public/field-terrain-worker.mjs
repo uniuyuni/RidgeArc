@@ -1,5 +1,6 @@
 import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers,concatPacked} from './profile-flat.mjs';
+import {slopeUnits} from './slope-units.mjs';
 import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
 import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
@@ -322,9 +323,9 @@ function handleGridBase(d){
 // Three square levels centred on the point, in metres east/north (row 0 north):
 // ±5 km at ~10 m (z14), ±20 km at ~40 m (z12), ±80 km at ~160 m (z12). Bilinear on the
 // DEM pixels; no data (the sea) is 0 m. Display only.
-export const HM_LEVELS=[{half:5000,z:14},{half:20000,z:12},{half:80000,z:12}],HM_N=1024;
-async function heightLevel(lat,lon,{half,z},isCurrent){
- const n=HM_N,out=new Float32Array(n*n),mPerLat=111320,mPerLon=111320*Math.cos(lat*DEG),W=256*2**z;
+export const HM_LEVELS=[{half:5000,z:14,n:1024},{half:20000,z:12,n:1024},{half:80000,z:12,n:2048}];
+async function heightLevel(lat,lon,{half,z,n},isCurrent){
+ const out=new Float32Array(n*n),mPerLat=111320,mPerLon=111320*Math.cos(lat*DEG),W=256*2**z;
  const px=new Float64Array(n),py=new Float64Array(n);
  for(let i=0;i<n;i++){const x=-half+(i+.5)*2*half/n;px[i]=((lon+x/mPerLon)+180)/360*W-.5}
  for(let j=0;j<n;j++){const y=half-(j+.5)*2*half/n,la=lat+y/mPerLat;py[j]=(1-Math.asinh(Math.tan(la*DEG))/Math.PI)/2*W-.5}
@@ -344,7 +345,15 @@ async function handleHeightmap(d){
  const id=generation,isCurrent=()=>id===generation,t0=now(),levels=[];
  for(const L of HM_LEVELS){const a=await heightLevel(d.lat,d.lon,L,isCurrent);if(!a){postMessage({type:'heightmap',hid:d.hid,missing:true});return}levels.push(a)}
  let top=-Infinity;for(const a of levels)for(let i=0;i<a.length;i++)if(a[i]>top)top=a[i];
- postMessage({type:'heightmap',hid:d.hid,lat:d.lat,lon:d.lon,n:HM_N,levels,halves:HM_LEVELS.map(L=>L.half),top,ms:now()-t0},levels.map(a=>a.buffer));
+ postMessage({type:'heightmap',hid:d.hid,lat:d.lat,lon:d.lon,ns:HM_LEVELS.map(L=>L.n),levels,halves:HM_LEVELS.map(L=>L.half),top,ms:now()-t0},levels.map(a=>a.buffer));
+}
+// Slope units (slope-units.mjs) on the same three levels, for the crisp light and shade:
+// each level's faces scale with its cells, so near faces follow small ridges and far
+// ones only the large ridges. Display only.
+async function handleUnits(d){
+ const id=generation,isCurrent=()=>id===generation,t0=now(),grads=[];let tl=0;
+ for(const L of HM_LEVELS){const a0=now(),h=await heightLevel(d.lat,d.lon,L,isCurrent);tl+=now()-a0;if(!h){postMessage({type:'units',uid:d.uid,missing:true});return}grads.push(slopeUnits(h,L.n,2*L.half/L.n))}
+ postMessage({type:'units',uid:d.uid,lat:d.lat,lon:d.lon,ns:HM_LEVELS.map(L=>L.n),grads,halves:HM_LEVELS.map(L=>L.half),ms:{load:tl,units:now()-t0-tl}},grads.map(a=>a.buffer));
 }
 // Cast-shadow margins for fine rays k0..k1 that are in (rows NaN where not).
 function handleFineShadow(d){
@@ -535,6 +544,7 @@ export async function handleTerrainRequest(e,rayCount=N){
  if(e.data.mode==='fine'){handleFine(e.data).catch(err=>postMessage({type:'fine',fid:e.data.fid,missing:true,error:String(err.stack||err)}));return}
  if(e.data.mode==='fineShadow'){handleFineShadow(e.data);return}
  if(e.data.mode==='gridBase'){handleGridBase(e.data);return}
+ if(e.data.mode==='units'){handleUnits(e.data).catch(err=>postMessage({type:'units',uid:e.data.uid,missing:true,error:String(err)}));return}
  if(e.data.mode==='heightmap'){handleHeightmap(e.data).catch(err=>postMessage({type:'heightmap',hid:e.data.hid,missing:true,error:String(err)}));return}
  const {id,lat,lon,height,mode,force,cancel}=e.data;
  generation=id;if(cancel){cancelParts(id);return}

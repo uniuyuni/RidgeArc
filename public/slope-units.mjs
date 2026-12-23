@@ -1,0 +1,64 @@
+// Slope units for the crisp light and shade of the GPU picture (gl-terrain.mjs): the
+// terrain of a square height grid split into faces bounded by valley lines (channels)
+// and the divides between them, each side of a valley a face of its own, and each face
+// given its mean slope. A face is then one brightness, changing with the sun; its edges
+// are fixed on the map, so turning the view never moves them. Display only.
+//
+// heights: Float32Array n*n, row 0 north, cell size c metres. Returns Float32Array n*n*2:
+// the face's mean slope east and north (dz/dx, dz/dy) at each cell.
+export function slopeUnits(heights,n,c,{channelCells=1500,maxRun=160,minCells=400}={}){
+ const N=n*n,z=smooth(heights,n,2);
+ // D8 steepest descent (receiver -1: a pit or a flat, or the grid's edge)
+ const rcv=new Int32Array(N).fill(-1),DX=[1,1,0,-1,-1,-1,0,1],DY=[0,1,1,1,0,-1,-1,-1];
+ for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x;let best=0,r=-1;
+  for(let k=0;k<8;k++){const j=i+DY[k]*n+DX[k],s=(z[i]-z[j])/((k&1)?1.4142:1);if(s>best){best=s;r=j}}rcv[i]=r}
+ // upstream area (cells), in topological order (every donor before its receiver)
+ const indeg=new Int32Array(N);for(let i=0;i<N;i++)if(rcv[i]>=0)indeg[rcv[i]]++;
+ const order=new Int32Array(N);let h=0,t=0;for(let i=0;i<N;i++)if(!indeg[i])order[t++]=i;
+ const acc=new Float32Array(N).fill(1);
+ while(h<t){const i=order[h++],r=rcv[i];if(r<0)continue;acc[r]+=acc[i];if(!--indeg[r])order[t++]=r}
+ // channels, cut into segments at heads, confluences and every maxRun cells
+ const ch=i=>acc[i]>=channelCells,chDon=new Int32Array(N),lastDon=new Int32Array(N).fill(-1);
+ for(let i=0;i<N;i++){const r=rcv[i];if(r>=0&&ch(i)&&ch(r)){chDon[r]++;lastDon[r]=i}}
+ const seg=new Int32Array(N).fill(-1),run=new Int32Array(N);let segs=0;
+ for(let q=0;q<t;q++){const i=order[q];if(!ch(i))continue;const d=lastDon[i];
+  if(chDon[i]===1&&run[d]<maxRun){seg[i]=seg[d];run[i]=run[d]+1}else{seg[i]=segs++;run[i]=0}}
+ // every other cell: the channel cell it drains to, and which side of the channel it is
+ // on; cells draining to a pit without a channel: the pit's own face
+ const entry=new Int32Array(N).fill(-1),unit=new Int32Array(N);
+ for(let q=t-1;q>=0;q--){const i=order[q],r=rcv[i];entry[i]=ch(i)?i:r<0?i:entry[r]}
+ for(let i=0;i<N;i++){const e=entry[i];
+  if(seg[e]<0){unit[i]=2*segs+e;continue}
+  const r=rcv[e];let side=0;if(r>=0&&i!==e){const dx=(r%n)-(e%n),dy=((r/n)|0)-((e/n)|0),vx=(i%n)-(e%n),vy=((i/n)|0)-((e/n)|0);side=dx*vy-dy*vx>0?1:0}
+  unit[i]=2*seg[e]+side}
+ // the edges straightened: each cell takes the face most common around it (5 x 5, twice),
+ // so the steps of the 8-direction flow paths do not show as zigzags
+ for(let p=0;p<2;p++)modeFilter(unit,n,2);
+ // mean slope per face (central differences on the smoothed heights)
+ const sum=new Map();
+ for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x,gx=(z[i+1]-z[i-1])/(2*c),gy=(z[i-n]-z[i+n])/(2*c);let s=sum.get(unit[i]);if(!s)sum.set(unit[i],s=[0,0,0]);s[0]+=gx;s[1]+=gy;s[2]++}
+ // a small face takes the other side of its valley, or failing that keeps its own
+ const pick=u=>{const s=sum.get(u);if(s&&s[2]>=minCells)return s;if(u<2*segs){const o=sum.get(u^1);if(o&&o[2]>=minCells)return o}return s};
+ const out=new Float32Array(N*2),mean=new Map();
+ for(let i=0;i<N;i++){let m=mean.get(unit[i]);if(!m){const s=pick(unit[i]);m=s&&s[2]?[s[0]/s[2],s[1]/s[2]]:[0,0];mean.set(unit[i],m)}out[2*i]=m[0];out[2*i+1]=m[1]}
+ return out;
+}
+// Box blur of radius r, twice (close to a Gaussian).
+function smooth(a,n,r){
+ let src=a,dst;
+ for(let pass=0;pass<2;pass++){
+  const tmp=new Float32Array(n*n);dst=new Float32Array(n*n);
+  for(let y=0;y<n;y++){let s=0,c=0;for(let x=-r;x<n+r;x++){if(x+r<n){s+=src[y*n+x+r];c++}if(x-r-1>=0){s-=src[y*n+x-r-1];c--}if(x>=0)tmp[y*n+x]=s/c}}
+  for(let x=0;x<n;x++){let s=0,c=0;for(let y=-r;y<n+r;y++){if(y+r<n){s+=tmp[(y+r)*n+x];c++}if(y-r-1>=0){s-=tmp[(y-r-1)*n+x];c--}if(y>=0)dst[y*n+x]=s/c}}
+  src=dst;
+ }
+ return dst;
+}
+// Most common label within radius r (a square), in place via a copy.
+function modeFilter(u,n,r){
+ const src=Int32Array.from(u),cnt=new Map();
+ for(let y=r;y<n-r;y++)for(let x=r;x<n-r;x++){const c0=src[y*n+x];let same=true;for(let dy=-r;dy<=r&&same;dy++)for(let dx=-r;dx<=r;dx++)if(src[(y+dy)*n+x+dx]!==c0){same=false;break}if(same)continue;
+  cnt.clear();let best=c0,bc=0;
+  for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){const v=src[(y+dy)*n+x+dx],c=(cnt.get(v)??0)+1;cnt.set(v,c);if(c>bc){bc=c;best=v}}
+  u[y*n+x]=best}
+}
