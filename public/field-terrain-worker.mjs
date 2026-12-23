@@ -1,6 +1,6 @@
 import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers,concatPacked} from './profile-flat.mjs';
-import {faceSlopes,faceSlopesFine,SMOOTH_M} from './surface-normals.mjs';
+import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
 import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
 import {DEG,clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
@@ -287,8 +287,8 @@ async function handleFine(d){
   let j=0;for(const p of parts)for(let r=0;r*n<p.heights.length;r++){const k=need[j++],row=Float32Array.from(p.heights.subarray(r*n,(r+1)*n)),f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];
    for(let x=0;x<n&&distances[x]<FINE_FROM;x++){const ha=A[x],hb=B[x];row[x]=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)?ha:hb}
    fineRows.set(fineMod(k),row)}
-  // Oldest out past 1500 rays (a Map keeps insertion order); 32-bit heights.
-  for(const k of fineRows.keys()){if(fineRows.size<=1500)break;fineRows.delete(k)}
+  // Oldest out past 1500 rays (a Map keeps insertion order; never this request's); 32-bit heights.
+  for(const k of fineRows.keys()){if(fineRows.size<=Math.max(1500,k1-k0+1+2*M))break;fineRows.delete(k)}
  }
  const tHeights=now(),O=FINE_N,rows=new Array(3*FINE_N);
  for(let k=k0-M;k<=k1+M;k++)rows[k+O]=fineRows.get(fineMod(k));
@@ -298,19 +298,25 @@ async function handleFine(d){
  for(let k=k0;k<=k1;k++){const a=rows[k-1+O],b=rows[k+O],c=rows[k+1+O];if(!a||!b||!c)continue;const fixed=b.slice();
   for(let x=0;x<n;x++){const m=(a[x]+c[x])/2,lim=30+.002*distances[x];if(Number.isFinite(m)&&Number.isFinite(b[x])&&Math.abs(b[x]-m)>lim&&Math.sign(b[x]-a[x])===Math.sign(b[x]-c[x]))fixed[x]=m}
   rows[k+O]=fixed}
- const interior=[];for(let k=k0;k<=k1;k++)interior.push(rows[k+O]);
- const requests={onFailure:()=>{},onRetry:()=>{}};
- const plan=await planRidgeRays({target:base.target,distances,rows:interior,from:k0+O,ground:base.ground,step:FINE,eyeHeight:d.height,isCurrent});
- const refined=plan&&await refineRidges({target:base.target,distances,heights:rows,ground:base.ground,step:FINE,eyeHeight:d.height,isCurrent,fetchTile:key=>getTile(key,requests),plans:[plan]});
- if(!refined||!isCurrent()){postMessage({type:'fine',fid:d.fid,missing:true});return}
- const tRefine=now(),surfaces=[];
- for(let k=k0;k<=k1;k++){
-  const i=k+O,ray=mergeRaySamples(distances,rows[i],refined.rows[i]),s=projectTerrainRay(ray.distances,ray.heights,base.ground,d.height,true);
-  faceSlopesFine(s.segments,ray,distances,rows,i,FINE);s.water=[];s.peak=null;
-  surfaces.push(s);
- }
- const packed=packSurfaces(surfaces);
- postMessage({type:'fine',fid:d.fid,k0,count:k1-k0+1,packed,ms:{heights:tHeights-t0,refine:tRefine-tHeights,project:now()-tRefine,computed:need.length}},packedBuffers(packed));
+ // The rows as they are (heights in metres along each ray, water marked), for the GPU's
+ // grid (gl-terrain.mjs): rays k0-M..k1+M, so the slopes at the run's ends have neighbours.
+ const count=k1-k0+1+2*M,heights=new Float32Array(count*n);
+ for(let r=0;r<count;r++){const k=k0-M+r,row=rows[k+O];if(row)heights.set(row,r*n);else heights.fill(NaN,r*n,(r+1)*n);markWater(base,heights,r*n,k*FINE)}
+ postMessage({type:'fine',fid:d.fid,k0:k0-M,count,heights,ms:{heights:tHeights-t0,computed:need.length}},[heights.buffer]);
+}
+// Water on a ray (the nearest 0.25 deg ray's mapped water): heights -20000, so the GPU
+// draws it as water at sea level. No DEM value (NaN) is water too, there.
+const WATER=-20000;
+function markWater(base,out,o,az){
+ const N0=base.heights.length,i=Math.round(az/(360/N0))%N0,ranges=base.water?.[(i+N0)%N0];if(!ranges?.length)return;
+ const dist=base.distances;for(let x=0;x<dist.length;x++){const d=dist[x];for(const [a,b] of ranges)if(d>=a&&d<=b){out[o+x]=WATER;break}}
+}
+// The 0.25 deg rays all round, as the fine rows above.
+function handleGridBase(d){
+ const base=retainedBase;if(!base||base.key!==pointKey(d)){postMessage({type:'gridBase',gid:d.gid,missing:true});return}
+ const N0=base.heights.length,n=base.distances.length,heights=new Float32Array(N0*n);
+ for(let i=0;i<N0;i++){heights.set(base.heights[i],i*n);markWater(base,heights,i*n,i*360/N0)}
+ postMessage({type:'gridBase',gid:d.gid,key:base.key,rays:N0,cols:n,heights},[heights.buffer]);
 }
 // ---- Heights around the point for the GPU's cast shadows (gl-terrain.mjs) ----
 // Three square levels centred on the point, in metres east/north (row 0 north):
@@ -528,6 +534,7 @@ export async function handleTerrainRequest(e,rayCount=N){
  if(e.data.mode==='shadow'){handleShadow(e.data);return}
  if(e.data.mode==='fine'){handleFine(e.data).catch(err=>postMessage({type:'fine',fid:e.data.fid,missing:true,error:String(err.stack||err)}));return}
  if(e.data.mode==='fineShadow'){handleFineShadow(e.data);return}
+ if(e.data.mode==='gridBase'){handleGridBase(e.data);return}
  if(e.data.mode==='heightmap'){handleHeightmap(e.data).catch(err=>postMessage({type:'heightmap',hid:e.data.hid,missing:true,error:String(err)}));return}
  const {id,lat,lon,height,mode,force,cancel}=e.data;
  generation=id;if(cancel){cancelParts(id);return}
