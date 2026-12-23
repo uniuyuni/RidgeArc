@@ -1,104 +1,64 @@
-// Painted terrain drawn by the GPU (WebGL2) — the owner's choice (2026-12-23): fine
-// directions drawn by the GPU, first without the sunlit/shaded split of the faces.
+// Painted terrain drawn by the GPU (WebGL2) — the owner's choice (2026-12-23); for now
+// only with ?gl=1.
 //
-// The faces between neighbouring rays (rayBands/connectBands, as the 2D painter builds
-// them) become triangles in azimuth/slope space with per-vertex distance and elevation
-// (buildGeometry, run in terrain-paint-worker.mjs). Every frame the GPU places them for
-// the view and colours each pixel: the layer's depth colour with the top-to-bottom ramp,
-// cast shadows from a margin table (one row per ray, one column per distance sample),
-// snow, aerial perspective, the low sun's glow, and on water the mirrored sky, the sun's
-// reflection and glitter. Rays are 0.05 deg apart where the fine rays are in, 0.25 deg
-// elsewhere. Display only: nothing here is analysed or stored.
-import {rayBands,connectBands,sliceSlope} from './vector-terrain.mjs';
+// The terrain is one continuous surface: a grid of rays (azimuth) by distance samples,
+// with each ray's heights as the terrain worker samples them (a height table on the GPU,
+// one row per ray, one column per distance). The GPU places every grid vertex for the
+// view (azimuth, angle above the horizon with the earth's curvature) and the depth test
+// keeps the nearest terrain in front, so nothing is matched between neighbouring rays
+// and no face can be joined to the wrong one. Rays are 0.05 deg apart where the fine
+// rays are in, 0.25 deg elsewhere. Each pixel is coloured with the depth colour of its
+// distance group and the top-to-bottom ramp, snow, aerial perspective, the low sun's
+// glow, cast shadows (trial) and on water the mirrored sky, the sun's reflection and
+// glitter. Display only: nothing here is analysed or stored.
 
 const DEG=Math.PI/180;
-export const GL_STRIDE=8;           // az, slope, distance, elevation, shadow row, pair az, kind, colour distance
 export const SHADOW_COLS=1035;      // distance samples of the terrain rays
 export const FINE=.05,FINE_N=7200;  // fine ray spacing (deg) and count all round
 
-// A growable Float32Array.
-function sink(){let a=new Float32Array(1<<20),n=0;return {push(...v){if(n+v.length>a.length){const b=new Float32Array(a.length*2);b.set(a);a=b}for(const x of v)a[n++]=x},done:()=>a.slice(0,n)}}
-
-// Triangles between rays from..to-1 and their right neighbours. ray(i): the surface of
-// ray i; az(i): its azimuth; row(i): its row in the shadow table.
-function buildPairs(out,ray,az,row,from,to,eye,fine=false){
- let left=rayBands(ray(from),eye);
- for(let i=from;i<to;i++){
-  const right=rayBands(ray(i+1),eye),aL=az(i),aR=az(i+1),rL=row(i),rR=row(i+1);
-  for(const poly of connectBands(left,right,aL,aR)){
-   const kind=poly.kind==='water'?1:0,L=poly.left,R=poly.right,bk=+poly.key.split(':')[1],rep=2*1.65**(bk+.5);
-   // Colour by a distance halfway (on a log scale) between the point's own and its layer's:
-   // neighbouring rays then differ little (no vertical streaks), and the layer still
-   // darkens and lightens with the terrain within it.
-   const cd=d=>Math.sqrt(Math.max(1,d)*rep);
-   let NS=1;
-   // Values at height fraction t of an interval: slope, distance, elevation.
-   const at=(iv,t)=>{const e=iv.hi-iv.lo,c=iv.hi-e*t,q=iv.parts?sliceSlope(iv.parts,c-e/(2*NS),c+e/(2*NS)):null;return [c,q?.dist??iv.distance,q?.elev??iv.slope?.elev??NaN]};
-   if(L&&R){
-    // Slices up the face, so distance (shadows, depth colour) and elevation (snow)
-    // follow the terrain within it.
-    // (The 0.25 deg rays, away from the view, are not sliced: fewer vertices.)
-    const hA=Math.max(Math.atan(L.hi)-Math.atan(L.lo),Math.atan(R.hi)-Math.atan(R.lo))/DEG;NS=fine?Math.max(1,Math.min(8,Math.ceil(hA/.15))):1;
-    for(let j=0;j<NS;j++){
-     const a0=at(L,j/NS),a1=at(L,(j+1)/NS),b0=at(R,j/NS),b1=at(R,(j+1)/NS);
-     const v=[[aL,a0,rL],[aR,b0,rR],[aR,b1,rR],[aL,a1,rL]];
-     for(const k of [0,1,2,0,2,3]){const [x,q,r]=v[k];out.push(x,q[0],q[1],q[2],r,aL,kind,cd(q[1]))}
-    }
-   }else{
-    // Seen on one ray only: closes at the midpoint, land as a wedge, water as a block.
-    const iv=L??R,isL=!!L,ax=isL?aL:aR,mid=(aL+aR)/2,r=isL?rL:rR,top=at(iv,0),bot=at(iv,1);
-    // Between fine rays a land interval missing on the next ray (one ray's gap, or a
-    // layer's end) is carried across the whole step as a block: two wedges meeting at the
-    // midpoint would leave a V-shaped hole down to the neutral fill.
-    const ox=fine?(isL?aR:aL):mid;
-    const pts=kind||fine?[[ax,top],[ox,top],[ox,bot],[ax,bot]]:isL?[[ax,top],[mid,bot],[ax,bot]]:[[mid,bot],[ax,top],[ax,bot]];
-    for(const k of pts.length===4?[0,1,2,0,2,3]:[0,1,2]){const [x,q]=pts[k];out.push(x,q[0],q[1],q[2],r,aL,kind,cd(q[1]))}
-   }
-  }
-  left=right;
- }
-}
-// Geometry for the 0.25 deg rays all round (surfaces, N of them) with the fine rays
-// where they are in: fine: Map(k -> surface) of fine ray indices (k*FINE degrees, k in
-// 0..FINE_N-1). Runs of consecutive fine rays replace the 0.25 deg pairs they cover.
-export function buildGeometry(surfaces,fine,eye){
- const t0=performance.now(),out=sink(),N=surfaces.length,step=360/N,r=FINE_N/N,mod=(i,n)=>((i%n)+n)%n;
- // Fine runs, each from a 0.25 deg ray to a 0.25 deg ray.
- const has=k=>fine?.has(mod(k,FINE_N)),runs=[];
- if(fine?.size){
-  for(let i=0;i<N;i++){
-   const k=i*r;if(!has(k))continue;
-   let j=i;while(j-i<N&&[...Array(r)].every((_,u)=>has((j*r)+u+1)))j++;
-   if(j>i){runs.push([i,j]);i=j-1}
-  }
- }
- const covered=new Uint8Array(N);for(const [a,b] of runs)for(let i=a;i<b;i++)covered[mod(i,N)]=1;
- const coarse=i=>surfaces[mod(i,N)];
- // 0.25 deg pairs not covered by a fine run.
- for(let i=0;i<N;){if(covered[i]){i++;continue}let j=i;while(j<N&&!covered[j])j++;buildPairs(out,coarse,i2=>i2*step,i2=>mod(i2,N),i,j,eye);i=j}
- for(const [a,b] of runs){const k0=a*r,k1=b*r;buildPairs(out,k=>fine.get(mod(k,FINE_N)),k=>k*FINE,k=>N+mod(k,FINE_N),k0,k1,eye,true)}
- return {data:out.done(),runs,ms:performance.now()-t0};
-}
-
+// One strip per pair of neighbouring rays (instance), two vertices per distance sample
+// (gl_VertexID). Rays: idx = uIdx0 + instance (+1 for the right one), table row
+// uBase + idx mod uCount, azimuth uAz0 + (idx - uIdx0) * uStep (unwrapped near the view).
 const VS=`#version 300 es
 precision highp float;
-in float aAz;in float aS;in float aDist;in float aElev;in float aRow;in float aPair;in float aKind;in float aCD;
-uniform float uViewAz,uPitchY,uScale,uW,uH;
-out float vDist;out float vElev;out float vRow;out float vKind;out float vAz;out float vCD;
-const float DEG=0.017453292519943295;
+precision highp sampler2D;
+uniform sampler2D uHeights;
+uniform float uViewAz,uPitchY,uScale,uW,uH,uEye,uStep,uAz0,uShadeOn,uSunAz,uSunAlt;
+uniform int uBase,uCount,uIdx0;
+out float vDist;out float vElev;out float vRow;out float vKind;out float vAz;out float vShade;
+const float DEG=0.017453292519943295,R=6371000.0;
+float distAt(int c){float x=float(c);return c<400?2.0+2.0*x:c<440?805.0+5.0*(x-400.0):c<540?1010.0+10.0*(x-440.0):c<690?2025.0+40.0*(x-540.0):8080.0+180.0*(x-690.0);}
+float stepAt(int c){return c<400?2.0:c<440?5.0:c<540?10.0:c<690?40.0:180.0;}
+int rowOf(int idx){return uBase+((idx%uCount)+uCount)%uCount;}
+float hAt(int c,int row){float h=texelFetch(uHeights,ivec2(c,row),0).r;return h==h&&h>-9000.0?h:0.0;}
 void main(){
- float k=floor((aPair-uViewAz)/360.0+0.5);
- float x=uW*0.5+(aAz-uViewAz-360.0*k)*uScale;
- float y=uH*0.5+(uPitchY-asinh(aS)/DEG)*uScale;
- float z=clamp(log(max(aDist,1.0))/log(200000.0),0.0,1.0);
+ int c=gl_VertexID>>1,side=gl_VertexID&1,idx=uIdx0+gl_InstanceID+side,row=rowOf(idx);
+ float d=distAt(c),h=texelFetch(uHeights,ivec2(c,row),0).r,az=uAz0+float(gl_InstanceID+side)*uStep;
+ float water=h==h&&h>-9000.0?0.0:1.0;if(water>0.5)h=0.0;
+ float s=(h-uEye-d*d/(2.0*R))/d;
+ float x=uW*0.5+(az-uViewAz)*uScale,y=uH*0.5+(uPitchY-asinh(s)/DEG)*uScale;
+ float z=clamp(log(max(d,1.0))/log(200000.0),0.0,1.0);
  gl_Position=vec4(x/uW*2.0-1.0,1.0-y/uH*2.0,z*2.0-1.0,1.0);
- vDist=aDist;vElev=aElev;vRow=aRow;vKind=aKind;vAz=aAz-360.0*k;vCD=aCD;
+ vDist=d;vElev=h;vRow=float(row);vKind=water;vAz=az;vShade=0.0;
+ if(uShadeOn>0.5&&water<0.5){
+  // The face's slope east and north, from the heights around this point over a width
+  // that grows with the distance (no noise of single samples or rays), so the light
+  // belongs to the place, not to the direction it is seen from.
+  float S=max(40.0,0.012*d),lat=d*uStep*DEG;
+  int m=int(clamp(floor(S/stepAt(c)+0.5),1.0,8.0)),L=int(clamp(floor(S/lat+0.5),1.0,6.0));
+  int c0=max(c-m,0),c1=min(c+m,1034);
+  float gr=(hAt(c1,row)-hAt(c0,row))/(distAt(c1)-distAt(c0));
+  float gl=(hAt(c,rowOf(idx+L))-hAt(c,rowOf(idx-L)))/(2.0*float(L)*lat);
+  float a=az*DEG;vec2 g=gr*vec2(sin(a),cos(a))+gl*vec2(cos(a),-sin(a));
+  vec3 n=normalize(vec3(-g,1.0)),sun=vec3(cos(uSunAlt*DEG)*sin(uSunAz*DEG),cos(uSunAlt*DEG)*cos(uSunAz*DEG),sin(uSunAlt*DEG));
+  vShade=clamp(dot(n,sun)-sun.z,-0.6,0.6);
+ }
 }`;
 const FS=`#version 300 es
 precision highp float;
-in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vCD;
+in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vShade;
 uniform sampler2D uLut;uniform sampler2D uHaze;uniform sampler2D uShadow;uniform sampler2D uSky;
-uniform float uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uRows,uHorizonY,uSunAlt,uSunLit;
+uniform float uShadeK,uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uRows,uHorizonY,uSunAlt,uSunLit;
 uniform vec3 uDark,uGlow,uDeep,uLight;
 out vec4 o;
 const float DEG=0.017453292519943295;
@@ -110,7 +70,10 @@ float distIndex(float d){
  return 689.0+(d-7985.0)/180.0;
 }
 void main(){
- float t=clamp(log(max(vCD,1.0)/uDLo)/log(uDHi/uDLo),0.0,1.0),D=t;
+ // depth colour: halfway (log) between the point's distance and its distance group's
+ // (2*1.65^k .. 2*1.65^(k+1), as the 2D painter's layers)
+ float bk=floor(log(max(2.0,vDist)/2.0)/log(1.65)),cd=sqrt(max(1.0,vDist)*2.0*pow(1.65,bk+0.5));
+ float t=clamp(log(cd/uDLo)/log(uDHi/uDLo),0.0,1.0),D=t;
  float px=gl_FragCoord.x,py=uH-gl_FragCoord.y;
  vec3 hz=texture(uHaze,vec2(mod(vAz,360.0)/360.0,0.5)).rgb*255.0;
  vec3 c;
@@ -130,6 +93,8 @@ void main(){
   float k=clamp(1.0-(py-uYTop)/uSpan,0.0,1.0);
   c=mix(bot,top,k);
   if(vElev-uSnowLine>0.0)c=snow*(0.82+0.18*k);
+  // the face toward or away from the sun (trial, ?glshade): gentle, weaker far away
+  if(uShadeK>0.0){float f=uShadeK*vShade*(1.0-0.7*D);c*=1.0+f;}
   // Cast shadow: the terrain toward the sun rises above this point (margin > 0); the
   // edge is the projected ridge, antialiased over one pixel.
   if(uShadowOn>0.5){
@@ -183,23 +148,22 @@ export function createGLTerrain(){
  const sh=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s};
  const prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));gl.linkProgram(prog);
  if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
- const U={},u=n=>U[n]??=gl.getUniformLocation(prog,n),vao=gl.createVertexArray(),buf=gl.createBuffer();
+ const U={},u=n=>U[n]??=gl.getUniformLocation(prog,n),vao=gl.createVertexArray();
  const cbf=gl.getExtension('EXT_color_buffer_float');
  const sprog=gl.createProgram();gl.attachShader(sprog,sh(gl.VERTEX_SHADER,QVS));gl.attachShader(sprog,sh(gl.FRAGMENT_SHADER,SFS));gl.linkProgram(sprog);
  if(!gl.getProgramParameter(sprog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(sprog));
  const SU={},su=n=>SU[n]??=gl.getUniformLocation(sprog,n),qvao=gl.createVertexArray(),qbuf=gl.createBuffer(),fb=gl.createFramebuffer();
  gl.bindVertexArray(qvao);gl.bindBuffer(gl.ARRAY_BUFFER,qbuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
  {const l=gl.getAttribLocation(sprog,'aQ');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0)}
- gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);
- gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buf);
- ['aAz','aS','aDist','aElev','aRow','aPair','aKind','aCD'].forEach((n,i)=>{const l=gl.getAttribLocation(prog,n);if(l<0)return;gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,1,gl.FLOAT,false,GL_STRIDE*4,i*4)});
  const tex=filter=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t};
- const lutT=tex(gl.LINEAR),hazeT=tex(gl.LINEAR),shadowT=tex(gl.LINEAR),skyT=tex(gl.LINEAR),hT=[tex(gl.LINEAR),tex(gl.LINEAR),tex(gl.LINEAR)];let hm=null;
- let count=0,rows=1;
+ const lutT=tex(gl.LINEAR),hazeT=tex(gl.LINEAR),shadowT=tex(gl.LINEAR),skyT=tex(gl.LINEAR),heightsT=tex(gl.NEAREST),hT=[tex(gl.LINEAR),tex(gl.LINEAR),tex(gl.LINEAR)];let hm=null;
+ let rows=1;
  const lut=new Uint8Array(256*3*4),haze=new Uint8Array(3600*4);let lutKey='',hazeKey='';
  return {
   canvas,
-  setGeometry(data){gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);count=data.length/GL_STRIDE},
+  // The height table: nRows rays of SHADOW_COLS heights (m; water -20000, NaN unknown).
+  resetHeights(nRows){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,null)},
+  setHeightRows(row0,heights){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,row0,SHADOW_COLS,heights.length/SHADOW_COLS,gl.RED,gl.FLOAT,heights)},
   // The shadow table: nRows rows (rays) of SHADOW_COLS margins (deg, NaN unknown).
   resetShadow(nRows){rows=nRows;gl.bindTexture(gl.TEXTURE_2D,shadowT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R16F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,new Float32Array(SHADOW_COLS*nRows).fill(-5))},
   // Unknown margins as no shadow (-5): a NaN would spread over its neighbours in the
@@ -229,15 +193,17 @@ export function createGLTerrain(){
    if(p.lutKey!==lutKey){lutKey=p.lutKey;for(let k=0;k<256;k++){const T=pa.tone(k/255);[T.top,T.bottom,T.snow].forEach((c,r)=>{const o=(r*256+k)*4;lut[o]=Math.min(255,c[0]);lut[o+1]=Math.min(255,c[1]);lut[o+2]=Math.min(255,c[2]);lut[o+3]=255})}gl.bindTexture(gl.TEXTURE_2D,lutT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,256,3,0,gl.RGBA,gl.UNSIGNED_BYTE,lut)}
    if(p.hazeKey!==hazeKey){hazeKey=p.hazeKey;for(let k=0;k<3600;k++){const c=pa.veilColor(k/10);haze[k*4]=c[0];haze[k*4+1]=c[1];haze[k*4+2]=c[2];haze[k*4+3]=255}gl.bindTexture(gl.TEXTURE_2D,hazeT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,3600,1,0,gl.RGBA,gl.UNSIGNED_BYTE,haze)}
    if(p.sky){gl.bindTexture(gl.TEXTURE_2D,skyT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,p.sky)}
-   [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
+   [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky'],[heightsT,'uHeights']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
    const f=(n,v)=>gl.uniform1f(u(n),v),v3=(n,v)=>gl.uniform3f(u(n),v[0],v[1],v[2]);
-   f('uViewAz',p.view.az);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
+   f('uViewAz',p.view.az);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
    f('uDLo',p.dLo);f('uDHi',p.dHi);f('uYTop',p.yTop*p.dpr);f('uSpan',Math.max(1,H-p.yTop*p.dpr));
    f('uDusk',p.dusk);f('uDebug',p.debug||0);f('uSnowLine',Number.isFinite(pa.snowLine)?pa.snowLine:1e9);f('uGs',pa.glowStrength);
    f('uSunX',p.sunX*p.dpr);f('uSunY',p.sunY*p.dpr);f('uDegree',scale);f('uShadowOn',p.shadowOn?1:0);f('uHorizonY',p.horizonY*p.dpr);
    f('uSunAlt',pa.sun.alt);f('uSunLit',pa.sun.alt>-1&&pa.light.some(v=>v>20)?1:0);
    v3('uDark',pa.style.cool);v3('uGlow',pa.light.map(v=>Math.max(v,1)));v3('uDeep',[38,58,78]);v3('uLight',pa.light);
-   gl.drawArrays(gl.TRIANGLES,0,count);
+   // p.runs: [base row, row count, first ray index, rays, first azimuth, step]
+   const iu=(n,v)=>gl.uniform1i(u(n),v);
+   for(const [base,cnt,idx0,n,az0,step] of p.runs){iu('uBase',base);iu('uCount',cnt);iu('uIdx0',idx0);f('uAz0',az0);f('uStep',step);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*SHADOW_COLS,n)}
    return canvas;
   },
   lost:()=>gl.isContextLost()

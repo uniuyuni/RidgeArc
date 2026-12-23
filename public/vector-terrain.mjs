@@ -292,7 +292,7 @@ export function displayWater(ranges){
 // Distances of the land seen from this point, all directions: the 5th and 95th
 // percentile, once per profile (keyed by its surfaces, which stay the same object). Sets the painted depth scale.
 const depthRanges=new WeakMap();
-function depthRange(profile){
+export function depthRange(profile){
  let r=depthRanges.get(profile.surfaces);if(r)return r;
  const ds=[];
  for(let i=0;i<profile.surfaces.length;i+=2){let previous=-Infinity;for(const p of profile.surfaces[i].segments){if(p.hi>previous&&p.d>200)ds.push(p.d);previous=Math.max(previous,p.hi)}}
