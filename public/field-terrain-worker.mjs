@@ -261,9 +261,11 @@ export async function fineHeights(d){
  // 24 rays at a time, so the sample objects of a whole request are never all alive.
  for(let r0=0;r0<d.idx.length;r0+=24){
   const samples=[],slot=[];
-  for(let r=r0;r<Math.min(d.idx.length,r0+24);r++){const az=d.idx[r]*FINE;dist.forEach(([x,q],i)=>{if(x<FINE_FROM)return;const [lat,lon]=destination(target.lat,target.lon,az,x);samples.push({lat,lon,d:x,group:q,h:null});slot.push(r*n+i)})}
+  // Beyond 8 km (180 m apart) each height is the highest of three points across its
+  // step (-60, 0, +60 m): a summit between samples is not cut down (display only).
+  for(let r=r0;r<Math.min(d.idx.length,r0+24);r++){const az=d.idx[r]*FINE;dist.forEach(([x,q],i)=>{if(x<FINE_FROM)return;for(const o of x>=8080?[-60,0,60]:[0]){const [lat,lon]=destination(target.lat,target.lon,az,x+o);samples.push({lat,lon,d:x+o,group:q,h:null});slot.push(r*n+i)}})}
   for(const source of FINE_PLAN){await resolveSamples(samples,ground,source,{},isCurrent,requests);if(!isCurrent())return null}
-  samples.forEach((p,k)=>{heights[slot[k]]=p.h??NaN});
+  samples.forEach((p,k)=>{const v=p.h??NaN,o=slot[k],c=heights[o];heights[o]=Number.isNaN(c)?v:Number.isNaN(v)?c:Math.max(c,v)});
  }
  return {heights};
 }
