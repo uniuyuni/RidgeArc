@@ -63,7 +63,7 @@ const FS=`#version 300 es
 precision highp float;
 precision highp sampler2D;
 in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vShade;in float vSnowAdj;
-uniform sampler2D uU0,uU1,uU2;uniform vec3 uUHalf,uUN;uniform float uCrisp,uSunAz,uUnits;
+uniform sampler2D uU0,uU1,uU2;uniform vec3 uUHalf,uUN,uUHave,uUFade;uniform vec2 uUOff0,uUOff1,uUOff2;uniform float uCrisp,uSunAz,uUnits;
 
 uniform sampler2D uLut;uniform sampler2D uHaze;uniform sampler2D uShadow;uniform sampler2D uSky;
 uniform float uShadeK,uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uRows,uHorizonY,uSunAlt,uSunLit;
@@ -119,10 +119,14 @@ void main(){
   // the face (slope unit) under the point once the faces are in: the level covering it
   // (the finest), switched over a narrow band; g1 the face, g2 the next one, d > 0 inside
   vec2 g1=vec2(0.0),g2=vec2(0.0);float d=-1.0;
-  if(uUnits>0.5){float a=vAz*DEG;vec2 w=vec2(sin(a),cos(a))*vDist;float m=max(abs(w.x),abs(w.y));vec3 hs=uUHalf;
-   if(m<0.9*hs.x)faceAt(uU0,uUN.x,vec2((w.x+hs.x)/(2.0*hs.x),(hs.x-w.y)/(2.0*hs.x)),g1,g2,d);
-   else if(m<0.9*hs.y)faceAt(uU1,uUN.y,vec2((w.x+hs.y)/(2.0*hs.y),(hs.y-w.y)/(2.0*hs.y)),g1,g2,d);
-   else if(m<0.95*hs.z)faceAt(uU2,uUN.z,vec2((w.x+hs.z)/(2.0*hs.z),(hs.z-w.y)/(2.0*hs.z)),g1,g2,d);}
+  // (each level centred on its own point on the map: uUOff* is this point from it)
+  bool covered=false;float lf=1.0;
+  if(uUnits>0.5){float a=vAz*DEG;vec2 w=vec2(sin(a),cos(a))*vDist;vec3 hs=uUHalf;
+   vec2 w0=w+uUOff0,w1=w+uUOff1,w2=w+uUOff2;
+   float m0=max(abs(w0.x),abs(w0.y)),m1=max(abs(w1.x),abs(w1.y)),m2=max(abs(w2.x),abs(w2.y));
+   if(uUHave.x>0.5&&m0<0.9*hs.x){faceAt(uU0,uUN.x,vec2((w0.x+hs.x)/(2.0*hs.x),(hs.x-w0.y)/(2.0*hs.x)),g1,g2,d);covered=true;lf=uUFade.x;}
+   else if(uUHave.y>0.5&&m1<0.9*hs.y){faceAt(uU1,uUN.y,vec2((w1.x+hs.y)/(2.0*hs.y),(hs.y-w1.y)/(2.0*hs.y)),g1,g2,d);covered=true;lf=uUFade.y;}
+   else if(uUHave.z>0.5&&m2<0.95*hs.z){faceAt(uU2,uUN.z,vec2((w2.x+hs.z)/(2.0*hs.z),(hs.z-w2.y)/(2.0*hs.z)),g1,g2,d);covered=true;lf=uUFade.z;}}
   // the edge between the two faces antialiased over about one screen pixel
   float de=max(fwidth(d),1e-4),fk=d>=0.0?0.5+0.5*smoothstep(-de,de,d):1.0,ee=max(fwidth(vElev),0.5);
   // snow above the month's snow line, lower on faces turned north, less on steep faces
@@ -133,9 +137,11 @@ void main(){
    c=mix(c,sc,sn);}
   // the face toward or away from the sun: gentle, weaker far away
   if(uShadeK>0.0){float sh=vShade;
-   if(uCrisp>0.5&&d>=0.0)sh=mix(faceShade(g2),faceShade(g1),fk);
+   // crisp: the face's light; until its faces are in, no light and shade at all (the
+   // smooth shading in its place would look like a flat sheet)
+   // (a level just in fades in over 0.2 s)
+   if(uCrisp>0.5)sh=covered?lf*mix(faceShade(g2),faceShade(g1),fk):0.0;
    float f=uShadeK*sh*(1.0-(uCrisp>0.5?0.35:0.7)*D);c*=1.0+f;}
-  if(uDebug>2.5&&uCrisp>0.5){float a=vAz*DEG;vec2 w=vec2(sin(a),cos(a))*vDist;vec3 hs=uUHalf;float m=max(abs(w.x),abs(w.y));vec2 g=m<hs.x?texture(uU0,vec2((w.x+hs.x)/(2.0*hs.x),(hs.x-w.y)/(2.0*hs.x))).rg:m<hs.y?texture(uU1,vec2((w.x+hs.y)/(2.0*hs.y),(hs.y-w.y)/(2.0*hs.y))).rg:texture(uU2,vec2((w.x+hs.z)/(2.0*hs.z),(hs.z-w.y)/(2.0*hs.z))).rg;c=vec3(fract(g.x*37.1+0.5)*255.0,fract(g.y*53.7+0.5)*255.0,fract((g.x+g.y)*11.3)*255.0);}
   // Cast shadow: the terrain toward the sun rises above this point (margin > 0); the
   // edge is the projected ridge, antialiased over one pixel.
   if(uShadowOn>0.5){
@@ -205,7 +211,9 @@ export function createGLTerrain(){
   // The height table: nRows rays of SHADOW_COLS heights (m; water -20000, NaN unknown).
   resetHeights(nRows){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,null)},
   // Slope units (slope-units.mjs): per level a grid n x n of the face's mean slope.
-  setUnits(m){units=m;m.grads.forEach((a,i)=>{gl.bindTexture(gl.TEXTURE_2D,uT[i]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,m.ns[i],m.ns[i],0,gl.RG,a instanceof Float32Array?gl.FLOAT:gl.HALF_FLOAT,a instanceof Float32Array?a:new Uint16Array(a.buffer,a.byteOffset,a.length))})},hasUnits:()=>!!units,
+  // One level of faces (n x n, the face's mean slope per cell), centred on (lat, lon).
+  setUnitsLevel(m){const a=m.grads;units??=[null,null,null];units[m.level]={lat:m.lat,lon:m.lon,n:m.n,half:m.half,at:performance.now()};gl.bindTexture(gl.TEXTURE_2D,uT[m.level]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,m.n,m.n,0,gl.RG,a instanceof Float32Array?gl.FLOAT:gl.HALF_FLOAT,a instanceof Float32Array?a:new Uint16Array(a.buffer,a.byteOffset,a.length))},
+  unitsLevels:()=>units,unitsFading:()=>!!units?.some(q=>q&&performance.now()-q.at<200),
   setHeightRows(row0,heights){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,row0,SHADOW_COLS,heights.length/SHADOW_COLS,gl.RED,gl.FLOAT,heights)},
   // The shadow table: nRows rows (rays) of SHADOW_COLS margins (deg, NaN unknown).
   resetShadow(nRows){rows=nRows;gl.bindTexture(gl.TEXTURE_2D,shadowT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R16F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,new Float32Array(SHADOW_COLS*nRows).fill(-5))},
@@ -238,7 +246,10 @@ export function createGLTerrain(){
    if(p.sky){gl.bindTexture(gl.TEXTURE_2D,skyT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,p.sky)}
    [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky'],[heightsT,'uHeights'],[uT[0],'uU0'],[uT[1],'uU1'],[uT[2],'uU2']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
    const f=(n,v)=>gl.uniform1f(u(n),v),v3=(n,v)=>gl.uniform3f(u(n),v[0],v[1],v[2]);
-   f('uViewAz',p.view.az);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp&&units?1:0);f('uSnowOn',Number.isFinite(pa.snowLine)?1:0);f('uUnits',p.units&&units?1:0);if(units){gl.uniform3f(u('uUHalf'),units.halves[0],units.halves[1],units.halves[2]);gl.uniform3f(u('uUN'),units.ns[0],units.ns[1],units.ns[2])}f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
+   f('uViewAz',p.view.az);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp?1:0);f('uSnowOn',Number.isFinite(pa.snowLine)?1:0);f('uUnits',units?1:0);
+   {const L=units??[null,null,null],off=(q,i)=>{const v=q?[(p.lon-q.lon)*111320*Math.cos(q.lat*DEG),(p.lat-q.lat)*111320]:[0,0];gl.uniform2f(u('uUOff'+i),v[0],v[1])};L.forEach(off);
+    const fa=q=>q?Math.min(1,(performance.now()-q.at)/200):1;gl.uniform3f(u('uUFade'),fa(L[0]),fa(L[1]),fa(L[2]));
+    gl.uniform3f(u('uUHave'),L[0]?1:0,L[1]?1:0,L[2]?1:0);gl.uniform3f(u('uUHalf'),L[0]?.half??5000,L[1]?.half??20000,L[2]?.half??80000);gl.uniform3f(u('uUN'),L[0]?.n??1024,L[1]?.n??1024,L[2]?.n??2048)}f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
    f('uDLo',p.dLo);f('uDHi',p.dHi);f('uYTop',p.yTop*p.dpr);f('uSpan',Math.max(1,H-p.yTop*p.dpr));
    f('uDusk',p.dusk);f('uDebug',p.debug||0);f('uSnowLine',Number.isFinite(pa.snowLine)?pa.snowLine:1e9);f('uGs',pa.glowStrength);
    f('uSunX',p.sunX*p.dpr);f('uSunY',p.sunY*p.dpr);f('uDegree',scale);f('uShadowOn',p.shadowOn?1:0);f('uHorizonY',p.horizonY*p.dpr);

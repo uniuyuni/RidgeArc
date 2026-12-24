@@ -325,7 +325,7 @@ function handleGridBase(d){
 // Three square levels centred on the point, in metres east/north (row 0 north):
 // ±5 km at ~10 m (z14), ±20 km at ~40 m (z12), ±80 km at ~160 m (z12). Bilinear on the
 // DEM pixels; no data (the sea) is 0 m. Display only.
-export const HM_LEVELS=[{half:5000,z:14,n:1024},{half:20000,z:12,n:1024},{half:80000,z:12,n:2048}];
+export const HM_LEVELS=[{half:5000,z:14,n:1024},{half:20000,z:12,n:1024},{half:80000,z:11,n:2048}];
 async function heightLevel(lat,lon,{half,z,n},isCurrent){
  const out=new Float32Array(n*n),mPerLat=111320,mPerLon=111320*Math.cos(lat*DEG),W=256*2**z;
  const px=new Float64Array(n),py=new Float64Array(n);
@@ -337,7 +337,10 @@ async function heightLevel(lat,lon,{half,z,n},isCurrent){
  const requests={onFailure:()=>{},onRetry:()=>{}},queue=[...keys];
  await Promise.all(Array.from({length:6},async()=>{while(queue.length&&isCurrent()){const k=queue.pop();tiles.set(k,await getTile('dem_png/'+z+'/'+k,requests))}}));
  if(!isCurrent())return null;
- const h=(ix,iy)=>{const a=tiles.get((ix>>8)+'/'+(iy>>8));if(!a)return 0;const q=(((iy&255)*256)+(ix&255))*4,v=decodeElevation(a[q],a[q+1],a[q+2]);return v==null?0:v};
+ // tiles decoded once into metres (no data 0), looked up by number, not by key
+ const ntx=tx1-tx0+1,dec=new Array(ntx*(ty1-ty0+1)).fill(null);
+ for(let tx=tx0;tx<=tx1;tx++)for(let ty=ty0;ty<=ty1;ty++){const a=tiles.get(tx+'/'+ty);if(!a)continue;const f=new Float32Array(65536);for(let q=0;q<65536;q++){const v=decodeElevation(a[4*q],a[4*q+1],a[4*q+2]);f[q]=v==null?0:v}dec[(tx-tx0)+(ty-ty0)*ntx]=f}
+ const h=(ix,iy)=>{const f=dec[((ix>>8)-tx0)+((iy>>8)-ty0)*ntx];return f?f[((iy&255)<<8)|(ix&255)]:0};
  for(let j=0;j<n;j++){const fy=py[j],iy=Math.floor(fy),v=fy-iy;
   for(let i=0;i<n;i++){const fx=px[i],ix=Math.floor(fx),u=fx-ix;
    out[j*n+i]=h(ix,iy)*(1-u)*(1-v)+h(ix+1,iy)*u*(1-v)+h(ix,iy+1)*(1-u)*v+h(ix+1,iy+1)*u*v}}
@@ -352,11 +355,58 @@ async function handleHeightmap(d){
 // Slope units (slope-units.mjs) on the same three levels, for the crisp light and shade:
 // each level's faces scale with its cells, so near faces follow small ridges and far
 // ones only the large ridges. Display only.
-async function handleUnits(d){
- const id=generation,isCurrent=()=>id===generation,t0=now(),grads=[];let tl=0;
- for(const L of HM_LEVELS){const a0=now(),h=await heightLevel(d.lat,d.lon,L,isCurrent);tl+=now()-a0;if(!h){postMessage({type:'units',uid:d.uid,missing:true});return}const g=slopeUnits(h,L.n,2*L.half/L.n);grads.push(typeof Float16Array==='function'?Float16Array.from(g):g)}
- postMessage({type:'units',uid:d.uid,lat:d.lat,lon:d.lon,ns:HM_LEVELS.map(L=>L.n),grads,halves:HM_LEVELS.map(L=>L.half),ms:{load:tl,units:now()-t0-tl}},grads.map(a=>a.buffer));
+// One level for a part worker: heights around the level's centre (snapped to the map by
+// the page, so faces stay put when the point moves a little), its faces as half floats.
+export const UNITS_MODEL='su4';
+export async function unitsLevel(d){
+ const L=HM_LEVELS[d.level],t0=now(),h=await heightLevel(d.lat,d.lon,L,()=>true),t1=now();if(!h)return null;
+ const g=slopeUnits(h,L.n,2*L.half/L.n);
+ return {grads:typeof Float16Array==='function'?Float16Array.from(g):g,ms:{load:t1-t0,units:now()-t1}};
 }
+// The levels asked for (most wanted first), each posted as soon as it is in: from the
+// saved faces (IndexedDB, run-length coded) or worked out in a part worker, in parallel.
+async function handleUnits(d){
+ const ws=partPool();let k=0;
+ // the most wanted level alone first (all the machine for it), then the others together
+ const one=async lv=>{
+  const L=HM_LEVELS[lv.level],key=UNITS_MODEL+'/'+lv.level+'/'+lv.lat.toFixed(5)+'/'+lv.lon.toFixed(5),t0=now();
+  let grads=await unitsLoad(key,L.n),ms={cached:true};
+  if(!grads){
+   const req={phase:'unitsLevel',level:lv.level,lat:lv.lat,lon:lv.lon,id:'u'+d.uid,key:'u'+d.uid+'/'+lv.level};
+   const r=ws?await new Promise(res=>{const w=ws[(k++)%ws.length];w.waiting.set(req.key,res);w.postMessage(req)}):await unitsLevel(req);
+   if(!r){postMessage({type:'units',uid:d.uid,level:lv.level,missing:true});return}
+   grads=r.grads;ms=r.ms;unitsSave(key,new Uint32Array(grads.buffer.slice(0)));
+  }
+  ms.total=now()-t0;ms.store=unitsStats;
+  postMessage({type:'units',uid:d.uid,level:lv.level,lat:lv.lat,lon:lv.lon,n:L.n,half:L.half,grads,ms},[grads.buffer]);
+ };
+ await one(d.levels[0]);await Promise.all(d.levels.slice(1).map(one));
+}
+// Saved faces: run-length coded (count, value) over the cells' two half floats as one
+// 32-bit word; at most 60 levels (about 2.5 MB a point), none older than 30 days.
+let unitsDb=null;
+function unitsOpen(){if(unitsDb)return unitsDb;unitsDb=new Promise(res=>{try{const q=indexedDB.open('ridgearc-units',1);q.onupgradeneeded=()=>q.result.createObjectStore('levels');q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)}catch{res(null)}});return unitsDb}
+async function unitsLoad(key,n){
+ const db=await unitsOpen();if(!db)return null;
+ const v=await new Promise(res=>{const q=db.transaction('levels').objectStore('levels').get(key);q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)});
+ if(!v||Date.now()-v.t>30*864e5||v.n!==n)return null;
+ const out=new Uint32Array(n*n),r=v.rle;let o=0;for(let i=0;i<r.length;i+=2){out.fill(r[i+1],o,o+r[i]);o+=r[i]}
+ if(o!==n*n)return null;
+ return typeof Float16Array==='function'?new Float16Array(out.buffer):null;
+}
+// u: the faces as 32-bit words (a copy: the half floats themselves go to the page)
+async function unitsSave(key,u){
+ if(typeof Float16Array!=='function'||u.length%1)return;
+ const db=await unitsOpen();if(!db)return;
+ const r=[];for(let i=0;i<u.length;){let j=i+1;while(j<u.length&&u[j]===u[i])j++;r.push(j-i,u[i]);i=j}
+ const st=db.transaction('levels','readwrite').objectStore('levels');st.put({t:Date.now(),n:Math.round(Math.sqrt(u.length)),rle:Uint32Array.from(r)},key);
+ // prune: oldest beyond 80, or past 30 days
+ const all=await new Promise(res=>{const q=db.transaction('levels').objectStore('levels').openCursor(),a=[];q.onsuccess=()=>{const c=q.result;if(c){a.push([c.key,c.value.t,c.value.rle.byteLength]);c.continue()}else res(a)};q.onerror=()=>res(a)});
+ all.sort((a,b)=>b[1]-a[1]);const drop=all.filter((e,i)=>i>=60||Date.now()-e[1]>30*864e5);
+ if(drop.length){const w=db.transaction('levels','readwrite').objectStore('levels');for(const e of drop)w.delete(e[0])}
+ unitsStats={entries:all.length-drop.length,bytes:all.reduce((s,e)=>s+e[2],0),last:r.length*4};
+}
+let unitsStats=null;
 // Cast-shadow margins for fine rays k0..k1 that are in (rows NaN where not).
 function handleFineShadow(d){
  if(!retainedBase||fineKey!==pointKey(d)){postMessage({type:'fineShadow',sid:d.sid,missing:true});return}

@@ -54,11 +54,15 @@ function smooth(a,n,r){
  }
  return dst;
 }
-// Most common label within radius r (a square), in place via a copy.
+// Most common label within radius r (a square), in place via a copy. (Small arrays,
+// not a Map: most cells have one or two labels around them.)
 function modeFilter(u,n,r){
- const src=Int32Array.from(u),cnt=new Map();
- for(let y=r;y<n-r;y++)for(let x=r;x<n-r;x++){const c0=src[y*n+x];let same=true;for(let dy=-r;dy<=r&&same;dy++)for(let dx=-r;dx<=r;dx++)if(src[(y+dy)*n+x+dx]!==c0){same=false;break}if(same)continue;
-  cnt.clear();let best=c0,bc=0;
-  for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){const v=src[(y+dy)*n+x+dx],c=(cnt.get(v)??0)+1;cnt.set(v,c);if(c>bc){bc=c;best=v}}
-  u[y*n+x]=best}
+ const src=Int32Array.from(u),K=(2*r+1)**2,vals=new Int32Array(K),cnts=new Int32Array(K);
+ // cells next to an edge, summed (an integral image): windows without any are skipped
+ const I=new Int32Array((n+1)*(n+1));
+ for(let y=0;y<n;y++){let row=0;for(let x=0;x<n;x++){const i=y*n+x,e=(x+1<n&&src[i+1]!==src[i])||(y+1<n&&src[i+n]!==src[i])?1:0;row+=e;I[(y+1)*(n+1)+x+1]=I[y*(n+1)+x+1]+row}}
+ const edges=(x0,y0,x1,y1)=>I[(y1+1)*(n+1)+x1+1]-I[y0*(n+1)+x1+1]-I[(y1+1)*(n+1)+x0]+I[y0*(n+1)+x0];
+ for(let y=r;y<n-r;y++)for(let x=r;x<n-r;x++){if(!edges(x-r,y-r,x+r,y+r))continue;const c0=src[y*n+x];let m=0,best=c0,bc=0;
+  for(let dy=-r;dy<=r;dy++){const o=(y+dy)*n+x;for(let dx=-r;dx<=r;dx++){const v=src[o+dx];let j=0;while(j<m&&vals[j]!==v)j++;if(j===m){vals[m]=v;cnts[m++]=0}const c=++cnts[j];if(c>bc){bc=c;best=v}}}
+  if(m>1)u[y*n+x]=best}
 }
