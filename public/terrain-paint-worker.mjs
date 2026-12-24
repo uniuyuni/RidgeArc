@@ -13,6 +13,8 @@ self.onmessage=e=>{
  if(m.revision!==revision||!profile){postMessage({type:'painted',id:m.id,missing:true});return}
  const t0=performance.now();
  const paint=paintContext(m.style,m.view,m.sun,m.eye,m.date,m.shading,m.shadow);
+ // the 雪 setting off: no snow
+ if(m.noSnow)paint.snowLine=Infinity;
  const canvas=vectorTerrainTexture(profile,m.view,m.w,m.h,m.distanceColor,null,m.pixelRatio,m.step,paint);
  const image=canvas.transferToImageBitmap();
  postMessage({type:'painted',id:m.id,key:m.key,image,ms:performance.now()-t0},[image]);
