@@ -1,4 +1,4 @@
-import {R,DEG,destination,sunPosition,wrap,visibilityEstimate,clamp,angleDelta} from './core.mjs';
+import {R,DEG,destination,sunPosition,wrap,visibilityEstimate,clamp,angleDelta,farReach} from './core.mjs';
 import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment,angularSeparation} from './location-geometry.mjs';
 import {sampleGroundOrSea} from './terrain-store.mjs';
 
@@ -112,8 +112,7 @@ const sunDiskDistances=[...horizonDistances.filter(d=>d<=14000),...Array.from({l
 // Beyond 70 km out to where 3,776 m sinks below the eye's horizon (as the field's rays, owner
 // 2026-12-25): every 1 km to 150 km, 1.5 km beyond. No height there is the sea (not missing).
 const FAR_DISTANCES=[...Array.from({length:80},(_,i)=>71000+1000*i),...Array.from({length:128},(_,i)=>151500+1500*i)];
-const farLimit=eye=>Math.sqrt(2*R*Math.max(0,eye))+Math.sqrt(2*R*3776);
-const withFar=(list,eye)=>list.concat(FAR_DISTANCES.filter(d=>d<=farLimit(eye)));
+const withFar=(list,eye)=>list.concat(FAR_DISTANCES.filter(d=>d<=farReach(eye).dmax));
 // G4: coarse regional grid, last 20 min of sunset at each site. The known
 // bare-ground sample can reject a candidate, never certify unsampled terrain.
 export async function searchHorizonLocations(req,options={}){

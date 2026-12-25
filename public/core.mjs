@@ -31,6 +31,10 @@ export function tilePixel(lat,lon,z){
  return {key:z+'/'+Math.floor(ix/256)+'/'+Math.floor(iy/256),i:((iy%256)*256+ix%256)*4};
 }
 export function decodeElevation(r,g,b){const x=r*65536+g*256+b;return x===8388608?null:(x>8388608?x-16777216:x)*.01}
+// How far land shows past the eye's sea horizon: dh, the sea horizon (app curvature, no
+// refraction); dmax, where a 3,776 m summit sinks below it. One rule for the rays, the
+// search and the map (owner 2026-12-25).
+export function farReach(eye){const dh=Math.sqrt(2*R*Math.max(0,eye));return {dh,dmax:dh+Math.sqrt(2*R*3776)}}
 export function elevationAngle(h,eye,d){return Math.atan2(h-eye-d*d/(2*R),d)/DEG}
 // peaks (optional, sorted by az): summits at their own azimuth, extra vertices of the line
 // where they stand above it.

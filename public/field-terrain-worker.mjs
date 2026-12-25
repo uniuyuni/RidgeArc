@@ -4,7 +4,7 @@ import {slopeUnits} from './slope-units.mjs';
 import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
 import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,findSkylinePeaks,peakZoom,RIDGE_POLICY,PEAK_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
-import {DEG,clamp,angleDelta,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
+import {DEG,clamp,angleDelta,farReach,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
 import {shadowMargins,shadowMarginsAt,shiftedGrid} from './terrain-shadow.mjs';
@@ -49,7 +49,7 @@ const sourcePlan=[
 // highest of the sample and two points a third of a step either side, so a summit between samples is not cut down (the
 // skyline's summits are then read finely by the ridge refinement). No data: the sea.
 let farMs=null;const R_EARTH=6371000,XFAR={id:'dem_png',name:'遠方',z:9,groups:['xfar'],smooth:false,minD:0},XFAR2={id:'dem_png',name:'遠方2',z:8,groups:['xfar2'],smooth:false,minD:0};
-export function farLimits(groundH){const eye=Math.max(0,groundH??0)+50,dh=Math.sqrt(2*R_EARTH*eye);return {dh,dmax:dh+Math.sqrt(2*R_EARTH*3776)}}
+export const farLimits=groundH=>farReach(Math.max(0,groundH??0)+50);
 async function resolveFar(samples,ground,stats,isCurrent,requests){
  const t0=now(),{dh,dmax}=farLimits(ground.h),near=[],idx=[];
  for(let j=0;j<samples.length;j++){const p=samples[j];if(p.group!=='xfar'||p.h!=null||p.farDone)continue;p.farDone=true;if(p.d>dmax){p.h=0;continue}p.group=p.d<=150000?'xfar':'xfar2';near.push(p);idx.push(j)}
