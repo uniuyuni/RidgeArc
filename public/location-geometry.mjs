@@ -20,12 +20,18 @@ export function chordHeight(fromHeight,toHeight,distance,along){
  const w1=Math.sin(b)/Math.sin(t),w2=Math.sin(a)/Math.sin(t);
  return (r1*r2)/(r2*w1+r1*w2)-R;
 }
-export function finiteLOS(from,to,samples,{margin=.25}={}){
+// Samples within targetFootprint metres of the target are not tested: they
+// lie inside the target's own DEM cell (the 10 m grid is the coarsest the
+// target ground can come from), so they describe the ground the target stands
+// on, not something in front of it. With a target at 0 m they always graze
+// the line and read as unknown or blocked. Relief farther out still blocks.
+export const TARGET_FOOTPRINT=10;
+export function finiteLOS(from,to,samples,{margin=.25,targetFootprint=TARGET_FOOTPRINT}={}){
  const direction=targetDirection(from,to);
  if(![from.height,to.height,direction.distance].every(Number.isFinite)||direction.distance<=0)return {status:'unknown',direction,clearance:null,missing:0};
  let minimum=Infinity,obstruction=null,missing=0;
  for(const s of samples){
-  if(!(s.distance>0&&s.distance<direction.distance))continue;
+  if(!(s.distance>0&&s.distance<direction.distance-targetFootprint))continue;
   if(!Number.isFinite(s.height)){missing++;continue}
   const clearance=chordHeight(from.height,to.height,direction.distance,s.distance)-s.height;
   if(clearance<minimum){minimum=clearance;obstruction=s.distance}

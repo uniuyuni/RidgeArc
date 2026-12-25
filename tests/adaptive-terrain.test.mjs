@@ -17,6 +17,9 @@ test('native observations replace coarse ridge nodes and preserve gaps',()=>{
  assert.deepEqual([...out.distances],[2000,2180,2195,2210,2360]);
  assert.equal(out.heights[1],70);assert.ok(Number.isNaN(out.heights[2]));
  assert.equal(hs[1],400);
+ // Unknown heights never replace a base one; extras in any order, a later known one wins.
+ const out2=mergeRaySamples(ds,hs,[{d:2360,h:NaN},{d:2270,h:5},{d:2090,h:NaN},{d:2090,h:8},{d:2270,h:6}]);
+ assert.deepEqual([...out2.distances],[2000,2090,2180,2270,2360]);assert.deepEqual([...out2.heights],[15,8,400,6,20]);
  assert.ok(projectTerrainRay(out.distances,out.heights,0,1.6,true).angle<projectTerrainRay(ds,hs,0,1.6,true).angle);
 });
 test('ridge refinement keeps source samples at original coarse distances and limits tile requests',async()=>{

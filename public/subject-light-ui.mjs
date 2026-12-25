@@ -34,7 +34,7 @@ export function mountSubjectLight(root,{onPick,onTarget,onTime,onTimeline=()=>{}
     if(m.type==='light'){
      profile=m.profile;analysis=m.analysis;resultDate=m.date;
      if(resultDate!==desiredDate){request();return;}
-     failed=profile.failedTiles>0;status('裸地DEM '+profile.source+' · 取得率 '+(profile.coverage*100).toFixed(1)+'% · モデル概算'+(profile.failedTiles>0?' · 通信失敗 '+profile.failedTiles+' 件'+(profile.firstTileError?'（'+profile.firstTileError+'）':''):profile.coverage<.999?' · 欠損あり':''));
+     failed=profile.failedTiles>0;status('裸地DEM '+profile.source+' · 取得率 '+(profile.coverage*100).toFixed(1)+'% · モデル概算'+(profile.failedTiles>0?' · 通信失敗 '+profile.failedTiles+' 件'+(profile.firstTileError?'（'+profile.firstTileError+'）':''):''));
      render();
     }
    };worker.onmessageerror=()=>{worker?.terminate();worker=null;fail('計算結果の受信・復号に失敗（Worker messageerror）')};worker.onerror=e=>{worker?.terminate();worker=null;fail(e.message||'Workerの読み込み・実行に失敗（詳細はブラウザにより非公開）')};}
@@ -73,7 +73,9 @@ export function mountSubjectLight(root,{onPick,onTarget,onTime,onTimeline=()=>{}
  $('current').onclick=()=>{const p=getObserver();select(p.lat,p.lon)};
  $('preset').onclick=()=>select(36.5725646,137.6175013);
  $('retry').onclick=()=>request(true);
- return {select,retry(){request(true)},acquisition(){return {pending,failed,message:$('status').textContent}},invalidate(){failed=false;requestId++;worker?.terminate();worker=null;target=null;pending=false;clear();status('被写体位置更新中…')},track(date){return {target,analysis:resultDate===date?analysis:null,pending:pending||!!target&&resultDate!==date&&!$('status').textContent.startsWith('日照計算失敗'),error:$('status').textContent.startsWith('日照計算失敗')}} ,sync(date,m){
+ return {select,retry(){request(true)},acquisition(){return {pending,failed,message:$('status').textContent}},invalidate(){failed=false;requestId++;
+  // Cancel rather than terminate: the worker keeps its decoded tiles and stored rays.
+  try{worker?.postMessage({id:requestId,cancel:true})}catch{worker?.terminate();worker=null}target=null;pending=false;clear();status('被写体位置更新中…')},track(date){return {target,analysis:resultDate===date?analysis:null,pending:pending||!!target&&resultDate!==date&&!$('status').textContent.startsWith('日照計算失敗'),error:$('status').textContent.startsWith('日照計算失敗')}} ,sync(date,m){
   const changed=date!==desiredDate;desiredDate=date;minute=m;
   if(changed&&target&&!pending)request();
   else if(changed&&pending){$('result').hidden=true;onTimeline()}

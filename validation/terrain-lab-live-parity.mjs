@@ -73,7 +73,7 @@ try{
    return original.call(this,source,...args);
   };
  });
- await page.goto('http://127.0.0.1:'+server.address().port+'/field/?renderer=mesh');
+ await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi&renderer=mesh');
  await page.waitForFunction(()=>window.__meshError||window.__meshDone&&window.__meshSurface&&document.querySelector('#ridge').dataset.activeRenderer==='mesh',null,{timeout:420000});
  assert.equal(await page.evaluate(()=>window.__meshError),undefined);
  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));

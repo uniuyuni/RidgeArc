@@ -19,3 +19,39 @@ test('regional evidence combines distinct locations at different times, not repe
 
 import {evidenceColor,evidenceCellKey} from '../public/location-search-regions.mjs';
 test('date gradient fixed to selected period and same cell key',()=>{assert.equal(evidenceColor('visible','2026-11-30','2026-11-30',11),'#115c45');assert.equal(evidenceColor('visible','2026-12-10','2026-11-30',11),'#a7d5bc');assert.equal(evidenceCellKey({lat:36.8,lon:137},{center:{lat:36.8,lon:137}}),'0,0')});
+test('composition area search returns cells within the radius-linked tolerance',async()=>{
+ const {searchSubjectArea,pointTolerance,areaGrid}=await import('../public/location-search-engine.mjs');
+ assert.equal(pointTolerance(100,1000,{maxAngle:1}),1);
+ assert.ok(Math.abs(pointTolerance(20000,1000,{maxAngle:1})-Math.atan2(200,20000)*180/Math.PI)<1e-9);
+ const center={lat:36.81668,lon:137.03949};assert.ok(areaGrid(center,1000,100).length>300);
+ const subject={lat:36.81457,lon:137.04533},stages=[];
+ const r=await searchSubjectArea({subject,center,date:'2026-11-30',minute:240,minuteEnd:600,days:30,areaRadiusM:1000,eyeHeight:1.6,subjectHeight:20,maxAngle:1},{sample:async p=>Float64Array.from(p,()=>0),onPartial:p=>stages.push(p.stage)});
+ assert.ok(r.matched>0);assert.equal(stages[0],'geometry');
+ for(const p of r.results){assert.ok(p.align.separation<=p.tolerance+1e-9);assert.ok(p.tolerance<=1);assert.ok(p.cell&&Number.isInteger(p.cell.i))}
+ assert.ok(r.grid.points.length>0);
+ const tight=await searchSubjectArea({subject,center,date:'2026-11-30',minute:240,minuteEnd:600,days:30,areaRadiusM:1000,eyeHeight:1.6,subjectHeight:20,maxAngle:.1},{sample:async p=>Float64Array.from(p,()=>0)});
+ assert.ok(tight.matched<r.matched);
+});
+test('Q8: area cells whose observer ground was filled as sea carry the mark',async()=>{
+ const {searchSubjectArea}=await import('../public/location-search-engine.mjs');
+ const subject={lat:36.81457,lon:137.04533},center={lat:36.81668,lon:137.03949};
+ const sample=async p=>{const v=Float64Array.from(p,()=>0);v.sea=new Set(p.map((_,i)=>i).filter(i=>i>0&&i%2===0));return v};
+ const r=await searchSubjectArea({subject,center,date:'2026-11-30',minute:240,minuteEnd:600,days:30,areaRadiusM:1000,eyeHeight:1.6,subjectHeight:20,maxAngle:1},{sample});
+ assert.ok(r.results.some(p=>p.sea));assert.ok(r.results.some(p=>!p.sea));
+});
+test('Q1: point inspection never offers a sun below the horizon limit',async()=>{
+ const {inspectLocation,SUN_MIN_ALT}=await import('../public/location-search-engine.mjs');
+ const subject={lat:36.81457,lon:137.04533},location={lat:36.8172,lon:137.0380};
+ // A composition that would match only with the sun far below the horizon.
+ const r=await inspectLocation({subject,center:location,location,date:'2026-11-30',minute:0,minuteEnd:1439,days:3,eyeHeight:1.6,subjectHeight:0,horizontalOffset:0,verticalOffset:-8,tolerance:.12},{sample:async p=>Float64Array.from(p,()=>0)});
+ for(const p of [...r.results,...(r.best?[r.best]:[])])assert.ok(p.align.sun.alt>=SUN_MIN_ALT);
+});
+test('timeline: each area cell lists every matching date, best first, each with its own sun check',async()=>{
+ const {searchSubjectArea}=await import('../public/location-search-engine.mjs');
+ const subject={lat:36.81457,lon:137.04533},center={lat:36.81668,lon:137.03949},stages=[];
+ const r=await searchSubjectArea({subject,center,date:'2026-11-30',minute:240,minuteEnd:600,days:30,areaRadiusM:1000,eyeHeight:1.6,subjectHeight:20,maxAngle:1},{sample:async p=>Float64Array.from(p,()=>0),onPartial:p=>stages.push(p.stage)});
+ assert.ok(r.results.some(p=>p.days.length>1));assert.equal(stages.at(-1),'days');
+ for(const p of r.results){assert.equal(p.days[0].date,p.date);assert.equal(p.days[0].minute,p.minute);
+  assert.equal(new Set(p.days.map(d=>d.date)).size,p.days.length);
+  for(const d of p.days){assert.ok(d.separation<=p.tolerance+1e-9);assert.ok(p.los.status==='blocked'||d.sunVisibility)}}
+});
