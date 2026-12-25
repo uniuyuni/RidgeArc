@@ -73,9 +73,9 @@ try{
   assert.equal(await page2.locator('#searchLabPanel').isHidden(),true);await page2.locator('[data-sheet=search]').click();await page2.waitForSelector('#searchLabPanel:not([hidden])');assert.match(await page2.locator('.demo').textContent(),/^FIELD/);
   await page2.locator('#searchLabKind').selectOption('location');await page2.waitForSelector('#searchLabLocation:not([hidden])');
   await page2.locator('#labRunSearch').click();await page2.waitForFunction(()=>document.querySelectorAll('#searchLabResults button').length>0,null,{timeout:240000*TS});
-  await page2.evaluate(()=>document.querySelector('#searchLabResults button').click());await page2.waitForFunction(()=>document.getElementById('searchLabStatus').textContent.startsWith('候補表示中'),null,{timeout:30000*TS});
+  const found=await page2.locator('#searchLabResults button').count();await page2.evaluate(()=>document.querySelector('#searchLabResults button').click());await page2.waitForFunction(()=>document.getElementById('searchLabStatus').textContent.startsWith('候補表示中'),null,{timeout:30000*TS});
   await page2.locator('[data-sheet=search]').click();assert.equal(await page2.locator('#searchLabPanel').isHidden(),true);assert.equal(await page2.locator('#labSearchbar').isHidden(),true);assert.equal(await page2.locator('#labNormalTimebar').isHidden(),false);
-  assert.deepEqual(errs,[]);console.log('Search on the usual page: candidates',await page2.locator('#searchLabResults button').count());await page2.close()}
+  assert.deepEqual(errs,[]);console.log('Search on the usual page: candidates',found);await page2.close()}
  const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();
