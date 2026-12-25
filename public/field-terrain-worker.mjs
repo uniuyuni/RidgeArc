@@ -274,6 +274,14 @@ export async function fineHeights(d){
 // for the 0.25 deg rays, projected with face slopes over the same 1.5 deg either side.
 let fineRows=new Map(),fineKey='';
 const fineMod=k=>((k%FINE_N)+FINE_N)%FINE_N;
+// The fine rows kept: at most max (more only for a wider request), the oldest out first,
+// but never a row of this request (lo..hi): those are moved to the newest end first. (A
+// row fetched for an earlier request and needed again was the oldest, and went before it
+// was read: a whole band of rays drawn as sea.)
+export function pruneFineRows(rows,lo,hi,max){
+ for(let k=lo;k<=hi;k++){const m=fineMod(k);if(rows.has(m)){const v=rows.get(m);rows.delete(m);rows.set(m,v)}}
+ const cap=Math.max(max,hi-lo+1);for(const k of rows.keys()){if(rows.size<=cap)break;rows.delete(k)}
+}
 async function handleFine(d){
  const base=retainedBase,id=generation,isCurrent=()=>id===generation;
  if(!base||base.key!==pointKey(d)){postMessage({type:'fine',fid:d.fid,missing:true});return}
@@ -290,18 +298,18 @@ async function handleFine(d){
   let j=0;for(const p of parts)for(let r=0;r*n<p.heights.length;r++){const k=need[j++],row=Float32Array.from(p.heights.subarray(r*n,(r+1)*n)),f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];
    for(let x=0;x<n&&distances[x]<FINE_FROM;x++){const ha=A[x],hb=B[x];row[x]=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)?ha:hb}
    fineRows.set(fineMod(k),row)}
-  // Oldest out past 1500 rays (a Map keeps insertion order; never this request's); 32-bit heights.
-  for(const k of fineRows.keys()){if(fineRows.size<=Math.max(1500,k1-k0+1+2*M))break;fineRows.delete(k)}
+  pruneFineRows(fineRows,k0-M,k1+M,1500);
  }
  const tHeights=now(),O=FINE_N,rows=new Array(3*FINE_N);
  for(let k=k0-M;k<=k1+M;k++)rows[k+O]=fineRows.get(fineMod(k));
  // (checks: ?glfailtest drops the heights from 2 km on in the middle third, as failed tiles would)
  if(d.failTest)for(let k=k0+Math.floor((k1-k0)/3);k<=k0+Math.floor(2*(k1-k0)/3);k++){const r0=rows[k+O];if(!r0)continue;const r1=r0.slice();for(let x=0;x<n;x++)if(distances[x]>=2000)r1[x]=NaN;rows[k+O]=r1}
+ // (a row missing altogether is made from them as a whole)
  // A fine sample with no height where the 0.25 deg rays either side have land (a tile
  // that failed or timed out, not the sea): their interpolated height, so the GPU never
  // draws missing land as sea. Where they have none too, it is the sea.
  {const N0=base.heights.length,st=360/N0;let filled=0;
-  for(let k=k0-M;k<=k1+M;k++){const row=rows[k+O];if(!row)continue;const f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];let fixed=null;
+  for(let k=k0-M;k<=k1+M;k++){const row=rows[k+O]??(rows[k+O]=new Float32Array(n).fill(NaN));const f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];let fixed=null;
    for(let x=0;x<n;x++){if(Number.isFinite(row[x]))continue;const ha=A[x],hb=B[x],v=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)&&u<.5?ha:Number.isFinite(hb)&&u>=.5?hb:NaN;if(Number.isFinite(v)){(fixed??=row.slice())[x]=v;filled++}}
    if(fixed)rows[k+O]=fixed}
   fineFilled=filled}

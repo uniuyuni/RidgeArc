@@ -322,6 +322,8 @@ function fineAnswer(m){
  if(!m.missing&&ask.point!==state.lat+'/'+state.lon){draw();return}
  if(m.missing||!glT){setTimeout(draw,400);return}
  window.__glStats.fine.push(m.ms);
+ // (checks) rays sent without any height at all
+ {let e=0;for(let j=0;j<m.count;j++){let any=false;for(let x=0;x<1035&&!any;x++){const v=m.heights[j*1035+x];if(v===v)any=true}if(!any)e++}window.__glStats.emptyRows=(window.__glStats.emptyRows||0)+e}
  const N=profile.total.length,n=1035,k=fmod(m.k0),first=Math.min(m.count,FINE_N-k);
  // fade only when rays in the view change from 0.25 to 0.05 deg
  const a=Math.floor((state.az-state.fov/2)/FINE),b=Math.ceil((state.az+state.fov/2)/FINE);let seen=false;for(let j=0;j<m.count&&!seen;j++){const q=m.k0+j;if(!glFineHave.has(fmod(q))&&[q,q-FINE_N,q+FINE_N].some(v=>v>=a&&v<=b))seen=true}
@@ -413,7 +415,7 @@ function drawGLTerrain(c,w,h,paint,s){
  let land=-90;const i0=Math.floor((state.az-state.fov/2)/.25),i1=Math.ceil((state.az+state.fov/2)/.25);for(let i=i0;i<=i1;i++){const v=profile.total[((i%N)+N)%N];if(v>land)land=v}
  const view={az:state.az,pitch:state.pitch,fov:state.fov},yTop=Math.max(0,project(state.az,land,state,w,h)[1]),[sx,sy]=project(s.az,s.geo,state,w,h),scale=w/state.fov;
  const lightKey=[paintStyle,Math.round(s.az*4),Math.round(s.geo*4),dateString().slice(5,7),lo,hi].join('/');
- const shadeOn=state.layers.has('日照・陰影'),params={eye,shade:shadeOn?(shadeStyle==='crisp'?+(glQ.get('glk')||.32):.35):0,crisp,lat:state.lat,lon:state.lon,sunAz:s.az,runs:glRuns(N,state.fov),debug:+(new URLSearchParams(location.search).get('gldbg')||0),w,h,dpr:Math.min(devicePixelRatio||1,2),view,paint,yTop,dLo:lo,dHi:hi,dusk:.06+.94*clamp((s.geo+8)/10,0,1),shadowOn,sunX:sx,sunY:sy,horizonY:h/2+(panoramaY(state.pitch)-panoramaY(0))*scale,sky:glSkyGrid,lutKey:lightKey,hazeKey:lightKey+'/'+Math.round(state.height)};
+ const shadeOn=state.layers.has('日照・陰影'),params={eye,shade:shadeOn?(shadeStyle==='crisp'?+(glQ.get('glk')||.32):.35):0,crisp,lat:state.lat,lon:state.lon,sunAz:s.az,runs:glRuns(N,state.fov),coarseN:N,debug:+(new URLSearchParams(location.search).get('gldbg')||0),w,h,dpr:Math.min(devicePixelRatio||1,2),view,paint,yTop,dLo:lo,dHi:hi,dusk:.06+.94*clamp((s.geo+8)/10,0,1),shadowOn,sunX:sx,sunY:sy,horizonY:h/2+(panoramaY(state.pitch)-panoramaY(0))*scale,sky:glSkyGrid,lutKey:lightKey,hazeKey:lightKey+'/'+Math.round(state.height)};
  const t0=performance.now(),out=glT.draw(params);glLast=params;window.__glRuns=params.runs;
  if(glT.unitsFading())fadeLater();
  // (checks) pixels without a picture: none when the strips span the whole view (the surface

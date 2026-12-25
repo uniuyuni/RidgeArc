@@ -662,6 +662,16 @@ try{
     return {gl:!window.__glStats.fallback,frames:out}});
    console.log('GPU picture with missing fine heights:',JSON.stringify(holes));
    assert.ok(holes.gl&&holes.frames.every(v=>v<=3),'no band of sky where the land is when fine heights are missing: '+JSON.stringify(holes));
+   // The view turned back and forth beyond what the fine rays kept cover (more than 1500
+   // rays, 75 deg), a stop at each place: no fine ray is ever sent without heights (it
+   // was drawn as sea), and no sky below the measured skyline at any stop.
+   const stops=[];for(const az of [120,215,310,40,120,310,215,40,120]){await p3.evaluate(az=>{const s=window.__fieldLandCheck().state;s.az=az;s.fov=33;window.dispatchEvent(new Event("resize"))},az);await p3.waitForTimeout(3000*TS);
+    stops.push(await p3.evaluate(async()=>{const cs=await import('/clear-sky.mjs'),fe=await import('/field-engine.mjs');const c=document.getElementById('ridge'),W=64,H=58,small=document.createElement('canvas');small.width=W;small.height=H;const g=small.getContext('2d',{willReadFrequently:true}),sky=document.createElement('canvas');sky.width=W;sky.height=H;const sg=sky.getContext('2d',{willReadFrequently:true});
+     await new Promise(r=>requestAnimationFrame(r));const d=window.__fieldLandCheck(),p=d.profile,[az,pitch,fov,cw,ch]=c.dataset.drawn.split(',').map(Number),v={...d.state,az,pitch,fov};g.drawImage(c,0,0,W,H);const a=g.getImageData(0,0,W,H).data;cs.drawClearSky(sg,W,H,v,d.sun,(d.state.ground??0)+d.state.height);const b=sg.getImageData(0,0,W,H).data;let n=0;
+     for(let x=0;x<W;x++){const az2=az+((x+.5)/W-.5)*fov,hor=fe.horizon(p,az2);if(hor==null)continue;const yh=fe.project(az2,hor,v,cw,ch)[1]*H/ch;for(let y=Math.max(0,Math.ceil(yh+4*H/ch));y<H;y++){const i=(y*W+x)*4;if(Math.abs(a[i]-b[i])<10&&Math.abs(a[i+1]-b[i+1])<10&&Math.abs(a[i+2]-b[i+2])<10)n++}}return n}))}
+   const empty=await p3.evaluate(()=>window.__glStats.emptyRows||0),fineN=await p3.evaluate(()=>window.__glStats.fine.length);
+   console.log('GPU picture turned back and forth:',JSON.stringify({stops,empty,fine:fineN}));
+   assert.ok(fineN>3&&empty===0&&stops.every(v=>v<=3),'no fine ray without heights and no sky below the skyline while turning: '+JSON.stringify({stops,empty,fine:fineN}));
    await p3.close();}
  }
  assert.deepEqual(errors,[]);

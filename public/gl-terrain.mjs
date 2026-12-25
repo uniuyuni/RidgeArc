@@ -24,7 +24,7 @@ precision highp float;
 precision highp sampler2D;
 uniform sampler2D uHeights;
 uniform float uViewAz,uPitchY,uScale,uW,uH,uEye,uStep,uAz0,uShadeOn,uSunAz,uSunAlt,uSnowOn;
-uniform int uBase,uCount,uIdx0;
+uniform int uBase,uCount,uIdx0,uIdxEnd,uCoarseN;
 out float vDist;out float vElev;out float vRow;out float vKind;out float vAz;out float vShade;out float vSnowAdj;
 const float DEG=0.017453292519943295,R=6371000.0;
 float distAt(int c){float x=float(c);return c<400?2.0+2.0*x:c<440?805.0+5.0*(x-400.0):c<540?1010.0+10.0*(x-440.0):c<690?2025.0+40.0*(x-540.0):8080.0+180.0*(x-690.0);}
@@ -33,6 +33,9 @@ int rowOf(int idx){return uBase+((idx%uCount)+uCount)%uCount;}
 float hAt(int c,int row){float h=texelFetch(uHeights,ivec2(c,row),0).r;return h==h&&h>-9000.0?h:0.0;}
 void main(){
  int c=gl_VertexID>>1,side=gl_VertexID&1,idx=uIdx0+gl_InstanceID+side,row=rowOf(idx);
+ // The first and last ray of a run of fine rays are the 0.25 deg rays there: the run meets
+ // the 0.25 deg strips beside it on the same vertices (no wall or crack at the seam).
+ if(uBase>0&&(idx==uIdx0||idx==uIdxEnd))row=((idx/5)%uCoarseN+uCoarseN)%uCoarseN;
  float d=distAt(c),h=texelFetch(uHeights,ivec2(c,row),0).r,az=uAz0+float(gl_InstanceID+side)*uStep;
  float water=h==h&&h>-9000.0?0.0:1.0;if(water>0.5)h=0.0;
  float s=(h-uEye-d*d/(2.0*R))/d;
@@ -266,7 +269,7 @@ export function createGLTerrain(){
    v3('uDark',pa.style.cool);v3('uGlow',pa.light.map(v=>Math.max(v,1)));v3('uDeep',[38,58,78]);v3('uLight',pa.light);
    // p.runs: [base row, row count, first ray index, rays, first azimuth, step]
    const iu=(n,v)=>gl.uniform1i(u(n),v);
-   for(const [base,cnt,idx0,n,az0,step] of p.runs){iu('uBase',base);iu('uCount',cnt);iu('uIdx0',idx0);f('uAz0',az0);f('uStep',step);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*SHADOW_COLS,n)}
+   for(const [base,cnt,idx0,n,az0,step] of p.runs){iu('uBase',base);iu('uCount',cnt);iu('uIdx0',idx0);iu('uIdxEnd',idx0+n);iu('uCoarseN',p.coarseN||1440);f('uAz0',az0);f('uStep',step);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*SHADOW_COLS,n)}
    return canvas;
   },
   lost:()=>gl.isContextLost()
