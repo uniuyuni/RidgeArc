@@ -70,7 +70,9 @@ export function twilight(sunAltitude){
  return sunAltitude>=0?'昼間':sunAltitude>=-6?'市民薄明':sunAltitude>=-12?'航海薄明':sunAltitude>=-18?'天文薄明':'夜間';
 }
 const skyCache=new Map();
-export function drawClearSky(ctx,w,h,view,sun,height){
+// moving: no longer changes the sky (it is the same while dragging as when still); kept
+// for callers.
+export function drawClearSky(ctx,w,h,view,sun,height,moving=false){
  const cols=Math.min(64,Math.max(16,Math.ceil(w/24))),rows=Math.min(40,Math.max(12,Math.ceil(h/24))),key=[cols,rows,w/h,view.az,view.pitch,view.fov,sun.az,sun.geo,height].join('/');
  let cached=skyCache.get(key);
  if(!cached){
@@ -82,4 +84,6 @@ export function drawClearSky(ctx,w,h,view,sun,height){
   c.putImageData(im,0,0);cached={canvas};skyCache.set(key,cached);if(skyCache.size>2)skyCache.delete(skyCache.keys().next().value);
  }
  ctx.save();ctx.imageSmoothingEnabled=true;ctx.drawImage(cached.canvas,0,0,w,h);ctx.restore();
+ // The small sky grid (the GPU terrain mirrors it in water).
+ return cached.canvas;
 }

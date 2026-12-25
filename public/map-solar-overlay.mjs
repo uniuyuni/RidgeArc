@@ -8,16 +8,19 @@ export function mountMapSolarOverlay(map,L,readState){
  map.getContainer().append(svg);
  let cached=null,seasonCache=null,lastRender='';
  function render(){
-  const {date,lat,lon,minute,trajectory=true,sun=true,labels=true,guides=true,seasons=false,enabled=true,bearing=false}=readState();
+  const {date,lat,lon,minute,trajectory=true,sun=true,labels=true,guides=true,seasons=false,enabled=true,bearing=false,moving=false}=readState();
+  // While the observer is dragged the sun's paths are kept for the nearest 0.01 deg (a
+  // few hundredths of a degree on the dome); exact again once the drag stops.
+  const pLat=moving?Math.round(lat*100)/100:lat,pLon=moving?Math.round(lon*100)/100:lon;
   const {x:w,y:h}=map.getSize(),center=map.latLngToContainerPoint([lat,lon]),r=domeRadius(w,h);
   svg.setAttribute('viewBox','0 0 '+w+' '+h);
   svg.dataset.radius=r;svg.dataset.centerX=center.x;svg.dataset.centerY=center.y;
   const renderKey=[date,lat,lon,minute,trajectory,sun,labels,guides,seasons,enabled,bearing,w,h,center.x,center.y].join('/');
   if(renderKey===lastRender)return;lastRender=renderKey;
   svg.replaceChildren();if(!r||!enabled&&!bearing||!date)return;
-  const key=[date,lat,lon].join('/'),observer={lat,lon};
+  const key=[date,pLat,pLon].join('/'),observer={lat:pLat,lon:pLon};
   if(cached?.key!==key)cached={key,path:skyDomePath(date,observer,0)};
-  const seasonKey=[date.slice(0,4),lat,lon].join('/');
+  const seasonKey=[date.slice(0,4),pLat,pLon].join('/');
   if(seasons&&enabled&&seasonCache?.key!==seasonKey)seasonCache={key:seasonKey,paths:seasonalDates(date).map(v=>({...v,path:skyDomePath(v.date,observer,0)}))};
   const path={...cached.path,current:skyDomePoint(date,observer,minute)},seasonal=seasons&&enabled?seasonCache.paths:[];
   const dome=el('g',{transform:'translate('+center.x+' '+center.y+')'});svg.append(dome);

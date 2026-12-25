@@ -29,7 +29,7 @@ export function surfaceHeightAt(surfaces,at){
 // This adapter shares Terrain Lab's mesh worker and renderer, never replaces
 // the search profile with a display-dependent mesh.
 export function createFieldMeshPreview(notify=()=>{}){
- let worker=null,renderer=null,surface=null,key='',ready=false,message='3D 準備中',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,localGrids=[],viewLocation=null,moved=false,movableMode=false,coarseCamera=false;
+ let worker=null,renderer=null,surface=null,key='',ready=false,lodStep='1',acquiredLod='1',startedAt=0,firstFarMs=null,farEarly=false,message='3D 準備中',doneMessage='3D 取得完了',ground=null,done=false,water=false,epoch=0,location=null,targetPoint=null,acquisitionBearing=null,lastOptions=null,lastMainView=null,acquisition=null,cameraGrid=null,localGrids=[],viewLocation=null,moved=false,movableMode=false,coarseCamera=false;
  // Search Lab: the last complete scene stays visible while a new location loads
  // or after it fails, instead of leaving the landscape empty.
  let previous=null,lastPaint=0,idleTimer=0,meshRevision=0;
@@ -49,7 +49,7 @@ export function createFieldMeshPreview(notify=()=>{}){
   epoch++;if(!retainWorker){worker?.terminate();worker=null;}
   // Only a complete scene replaces the kept one; a partial (near-only) scene
   // would hide the distant terrain the kept scene still provides.
-  if(keepScene&&renderer&&ready&&!nearOnly&&(done||!previous)){dropPrevious();previous={renderer,surface,location,ground,acquisition,water,surfaces,incomplete,complete:done}}
+  if(keepScene&&renderer&&ready&&!nearOnly&&(done||!previous)){dropPrevious();previous={renderer,surface,location,ground,acquisition,water,surfaces,incomplete,complete:done,lod:acquiredLod}}
   else renderer?.gl.getExtension('WEBGL_lose_context')?.loseContext();
   if(!keepScene)dropPrevious();
   renderer=null;surface=null;ready=false;done=false;ground=null;water=false;cameraGrid=null;localGrids=[];viewLocation=null;moved=false;coarseCamera=false;nearOnly=false;surfaces=new Map();incomplete=false;groundEstimated=false;
@@ -68,13 +68,13 @@ export function createFieldMeshPreview(notify=()=>{}){
   if(hold&&movable&&enabled&&(renderer&&ready||previous)){const at={...observer};if(renderer&&ready){const h=cachedGround(at);moved=location.lat!==at.lat||location.lon!==at.lon;const g=moved?cameraGround({surfaces,location},at,h?.height??null):(h?.height??ground);groundEstimated=!Number.isFinite(g);if(!groundEstimated)ground=g;coarseCamera=!!h?.coarse}viewLocation=at;return}
   const target=subject&&Number.isFinite(subject.lat)&&Number.isFinite(subject.lon)?{lat:subject.lat,lon:subject.lon}:null;
   const near=region(1025,false,observer,target),plan=fieldMeshAcquisition(observer,bearing,coverage);
-  if(movable&&enabled&&renderer&&ready&&cameraGrid&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&!h.coarse){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({surfaces,location},observer,h.height):h.height;groundEstimated=false;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=(moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動'):'3D 地形再利用')+(nearOnly?'（遠景は前の地形）':'');return}}
+  if(movable&&enabled&&renderer&&ready&&cameraGrid&&acquiredLod===lodStep&&targetPoint?.lat===target?.lat&&targetPoint?.lon===target?.lon&&!acquisition.legacyCoast){const h=cachedGround(observer);if(h&&!h.coarse){viewLocation={...observer};ground=moved||location.lat!==observer.lat||location.lon!==observer.lon?cameraGround({surfaces,location},observer,h.height):h.height;groundEstimated=false;coarseCamera=h.coarse;moved=location.lat!==observer.lat||location.lon!==observer.lon;if(done)message=moved?(coarseCamera?'3D 地形再利用・広域プレビュー':'3D 地形再利用・視点移動')+(nearOnly?'（遠景は前の地形）':''):doneMessage;return}}
   // Distant subject changes that do not change the near footprint reuse it.
-  const next=enabled?[observer.lat,observer.lon,near.x,near.y,plan.legacyCoast].join('/'): '';
+  const next=enabled?[observer.lat,observer.lon,near.x,near.y,plan.legacyCoast,lodStep].join('/'): '';
   if(next===key)return;
   if(next===failedKey&&Date.now()<retryAt)return;
   close(!!worker&&done&&enabled&&canStart,movable&&enabled&&canStart);key='';if(!enabled||!canStart)return;dropFarPrevious(observer);if(next!==failedKey){failedKey='';failures=0}failed=false;clearTimeout(retryTimer);key=next;location={...observer};viewLocation=location;movableMode=movable;targetPoint=target;acquisitionBearing=bearing;acquisition=plan;lastMainView=null;
-  const token=epoch;nearOnly=!!(movable&&previous?.complete&&!plan.legacyCoast&&withinReuse(previous.location,observer));message=nearOnly?'3D 近景取得中':'3D 地形取得中';
+  const token=epoch;acquiredLod=lodStep;startedAt=performance.now();firstFarMs=null;farEarly=false;nearOnly=!!(movable&&previous?.complete&&previous.lod===lodStep&&!plan.legacyCoast&&withinReuse(previous.location,observer));message=nearOnly?'3D 近景取得中':'3D 地形取得中';
   try{
    surface=document.createElement('canvas');
    renderer=createMeshRenderer(surface,observer,{transparentSky:true});
@@ -88,11 +88,12 @@ export function createFieldMeshPreview(notify=()=>{}){
     if(token!==epoch)return;
     meshRevision++;
     try{
-     if(m.type==='progress'){message='3D '+m.source+' '+m.done+'/'+m.total}
+     if(m.type==='progress'){message=(farEarly?'3D 遠景は粗い表示・':'3D ')+m.source+' '+m.done+'/'+m.total}
      else if(m.type==='error'){fail(Error(m.message));return}
      else if(m.type==='cameraGround'){cameraGrid=m}
      else if(m.type==='buildingGround'&&movableMode){localGrids=m.grids.filter(g=>g.region.z!==cameraGrid?.region.z).sort((a,b)=>b.region.z-a.region.z)}
-     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);
+     else if(m.type==='topology'){renderer.setTopology(m.key,m)}
+     else if(m.type==='mesh'){renderer.upload(m,m.key,m.layer);if(m.layer==='base'&&firstFarMs===null)firstFarMs=Math.round(performance.now()-startedAt);if(m.early)farEarly=true;
       // A near-only acquisition has no regional base to recover a missing
       // observer sample from; the kept complete scene's surface stands in.
       if(m.region&&m.positions)surfaces.set(m.key,{region:m.region,positions:m.positions,heights:null});
@@ -100,11 +101,11 @@ export function createFieldMeshPreview(notify=()=>{}){
       if(m.layer==='near'&&Number.isFinite(m.ground)){if(!moved)ground=m.ground;if(substituted)coarseCamera=true;ready=true;surface.dataset.nearRegion=[m.region.x,m.region.y,m.region.size,m.region.z].join('/');surface.dataset.subjectHeight=String(m.subjectHeight??'unknown')}}
      else if(m.type==='seaMasks')renderer.setSeaMasks(m.fine,m.coarse);
      else if(m.type==='materialWaterMask'){renderer.setMaterialWaterMask(m.mask);water=true}
-     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={nearOnly,phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};failedKey='';failures=0;if(nearOnly){incomplete=!!(m.nearMissing||m.tileFailures||previous?.incomplete);message=ready?(incomplete?'3D 一部欠損（遠景は再利用）':'3D 取得完了（遠景は再利用）'):'3D 視点標高未取得';notify();return}dropPrevious();incomplete=!!(m.nearMissing||m.missingSamples||m.tileFailures);message=ready?(incomplete?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
+     else if(m.type==='done'){done=true;globalThis.__ridgearcMeshPhases={nearOnly,phases:m.phases,ms:m.ms,base:m.base,detail:m.detail,medium:m.medium};failedKey='';failures=0;if(nearOnly){incomplete=!!(m.nearMissing||m.tileFailures||previous?.incomplete);message=doneMessage=ready?(incomplete?'3D 一部欠損（遠景は再利用）':'3D 取得完了（遠景は再利用）'):'3D 視点標高未取得';notify();return}dropPrevious();incomplete=!!(m.nearMissing||m.missingSamples||m.tileFailures);message=doneMessage=ready?(incomplete?'3D 一部欠損':'3D 取得完了'):'3D 視点標高未取得'}
      notify();
     }catch(e){fail(e)}
    };
-   worker.postMessage({observer,subject:target,bearing:plan.bearing,allAround:plan.allAround,preserveRelief:false,movable,nearOnly});
+   worker.postMessage({observer,subject:target,bearing:plan.bearing,allAround:plan.allAround,preserveRelief:false,movable,nearOnly,earlyFar:true,lodSteps:lodStep==='1'?[]:[+lodStep]});
   }catch(e){close();failed=true;message='3D 失敗：'+e.message;notify()}
  }
  function paint(ctx,w,h,view,profile,options={}){
@@ -123,7 +124,7 @@ export function createFieldMeshPreview(notify=()=>{}){
    // terrain) is drawn first from the new camera; the new near mesh is drawn on
    // top as soon as it exists. Both renderers use a transparent sky.
    if(underlay&&previous.groundKey!==viewLocation.lat+','+viewLocation.lon){previous.groundKey=viewLocation.lat+','+viewLocation.lon;previous.viewGround=cameraGround(previous,viewLocation,null)??previous.ground}
-   globalThis.__ridgearcMeshDebug=()=>({ready,done,nearOnly,ground,moved,underlay:!!underlay,viewLocation,location,previousLocation:previous?.location??null,previousGround:previous?.ground??null,previousViewGround:previous?.viewGround??null,probe:previous&&viewLocation?renderedSurface(previous,viewLocation):null});
+   globalThis.__ridgearcMeshDebug=()=>({ready,done,firstFarMs,nearOnly,ground,moved,underlay:!!underlay,viewLocation,location,previousLocation:previous?.location??null,previousGround:previous?.ground??null,previousViewGround:previous?.viewGround??null,probe:previous&&viewLocation?renderedSurface(previous,viewLocation):null});
    const scenes=[];
    // The kept scene's coarse surface can sit above the fine ground at the new
    // point; an eye below it would fill the view with the inside of a hill.
@@ -149,5 +150,8 @@ export function createFieldMeshPreview(notify=()=>{}){
   }catch(e){message='3D 描画失敗：'+e.message;return false}
  }
  function inspect(x,y){if(!renderer||!lastMainView)return null;const width=surface.width,height=surface.height;try{surface.width=Math.max(1,Math.round(height*lastOptions.aspect));return renderer.inspect(lastMainView,x,y)}finally{if(surface.width!==width)surface.width=width;rendered.delete(surface)}}
- return {sync,paint,close,inspect,groundAtObserver:o=>viewLocation?.lat===o.lat&&viewLocation?.lon===o.lon&&ready&&!groundEstimated?ground:null,status:()=>failed?message+(previous&&viewLocation?'（前の地形を表示中）':''):previous&&!done&&viewLocation?message+'（取得中・前の地形を仮表示）':message,ground:()=>ground,ready:()=>ready,done:()=>done,comparison:view=>location&&lastOptions&&!moved?'/terrain-lab/?'+terrainComparisonParams(location,targetPoint,acquisitionBearing,view,lastOptions):null,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
+ // The grid setting (1, 4, 16): coarser levels are built only once selected,
+ // which loads the scene again.
+ function setLodStep(step){lodStep=['4','16'].includes(String(step))?String(step):'1'}
+ return {sync,setLodStep,paint,close,inspect,groundAtObserver:o=>viewLocation?.lat===o.lat&&viewLocation?.lon===o.lon&&ready&&!groundEstimated?ground:null,status:()=>failed?message+(previous&&viewLocation?'（前の地形を表示中）':''):previous&&!done&&viewLocation?message+'（取得中・前の地形を仮表示）':message,ground:()=>ground,ready:()=>ready,done:()=>done,comparison:view=>location&&lastOptions&&!moved?'/terrain-lab/?'+terrainComparisonParams(location,targetPoint,acquisitionBearing,view,lastOptions):null,seaMode:requested=>location?fieldMeshWaterMode(location,requested):null};
 }

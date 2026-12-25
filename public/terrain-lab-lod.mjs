@@ -65,8 +65,10 @@ export function simplifiedIndices(heights,sources,n,stride,include=()=>true,prot
  }
  return out.slice(0,len);
 }
+// Coarser display levels (the grid setting's 4 and 16). options.steps limits
+// which are built: FIELD asks for none until the setting selects one.
 export function meshLevels(h,s,n,include,protect,flags,options){
- return Object.fromEntries([4,16].map(k=>[k,simplifiedIndices(h,s,n,k,include,protect,flags,options)]));
+ return Object.fromEntries((options?.steps??[4,16]).map(k=>[k,simplifiedIndices(h,s,n,k,include,protect,flags,options)]));
 }
 
 // Evaluate clipping once for the two render modes. If the masks are equal,

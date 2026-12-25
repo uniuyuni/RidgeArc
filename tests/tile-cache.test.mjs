@@ -24,9 +24,9 @@ test('tile cache: a miss goes to the network once, then hits',async()=>{
  await at(DATA_TTL+60000,()=>fetchTileCached(url,{fetcher:s.fetcher,consume}));assert.equal(s.calls.length,2);
 });
 
-test('tile cache: a missing tile is kept only as long as the 5-minute retry',async()=>{
+test('tile cache: a missing tile (404) is kept 30 days, like data',async()=>{
  store.clear();const s=server(()=>png(null,404)),url='u/404',before={...tileStats};
- assert.equal(MISSING_TTL,300000);
+ assert.equal(MISSING_TTL,30*86400000);
  assert.equal(await fetchTileCached(url,{fetcher:s.fetcher,consume}),null);
  assert.equal(await fetchTileCached(url,{fetcher:s.fetcher,consume}),null);
  assert.equal(s.calls.length,1);assert.equal(tileStats.missingHits-before.missingHits,1);
@@ -50,4 +50,13 @@ test('tile cache: a stored entry that no longer decodes is deleted and fetched a
  assert.equal(await fetchTileCached(url,{fetcher:s.fetcher,consume}),'png');
  assert.equal(s.calls.length,1);assert.equal(tileStats.cacheRejected-before.cacheRejected,1);
  assert.equal(new TextDecoder().decode(store.get(url).body),'png');
+});
+test('B16: tiles outside Japan are not requested',async()=>{
+ const {tileOutsideCoverage,getTile}=await import('../public/terrain-store.mjs');
+ assert.equal(tileOutsideCoverage('dem_png/14/14428/6387'),false); // Amaharashi
+ assert.equal(tileOutsideCoverage('dem_png/10/1023/511'),true);   // 0°N 180°E
+ assert.equal(tileOutsideCoverage('dem_png/12/3500/1738'),false); // Okinawa (26.2N 127.7E)
+ assert.equal(tileOutsideCoverage('dem_png/12/2048/1550'),true);  // 40N 0E
+ const fetchBefore=globalThis.fetch;let called=0;globalThis.fetch=async()=>{called++;throw Error('no')};
+ try{assert.equal(await getTile('dem_png/12/2048/1550'),null);assert.equal(called,0)}finally{globalThis.fetch=fetchBefore}
 });

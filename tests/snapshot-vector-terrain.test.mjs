@@ -63,3 +63,11 @@ test('separate measured water ranges do not acquire a fabricated connecting inte
  const polys=connectBands(a,b,0,1);
  assert.ok(polys.every(p=>p.points.every(q=>q[1]<-.02||q[1]>-.01)));
 });
+test('a near ridge ending beside a far range is not joined to it as one face (no spike)',()=>{
+ // Ray a: a ridge at 33 km (1.23..1.34 deg); ray b: only the far range at 52 km (1.33..1.99 deg).
+ const band=(kind,distance,lo,hi)=>new Map([[kind+':x',[{kind,distance,lo:Math.tan(lo*Math.PI/180),hi:Math.tan(hi*Math.PI/180),slope:null,parts:null}]]]);
+ const polys=connectBands(band('land',33000,1.23,1.34),band('land',52000,1.33,1.99),0,1);
+ assert.ok(polys.every(p=>!(p.left&&p.right)),'the two are left unpaired');
+ // The same surface at both rays (overlapping well) still joins.
+ assert.ok(connectBands(band('land',33000,1.23,1.34),band('land',41000,1.25,1.36),0,1).some(p=>p.left&&p.right));
+});
