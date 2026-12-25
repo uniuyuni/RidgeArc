@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handleTerrainRequest} from '../public/field-terrain-worker.mjs';
 import {sunPosition} from '../public/core.mjs';
+import {findReappearances} from '../public/field-engine.mjs';
 import {fetchWithRetry} from '../public/terrain-store.mjs';
 
 test('FIELD worker returns a profile, reuses retained DEM, and rejects missing ground', async t=>{
@@ -76,4 +77,12 @@ test('retry transient errors, respect Retry-After, skip missing tiles and stop a
  assert.equal(ok.status,200);assert.deepEqual(waits,[2000]);assert.deepEqual(events,[1]);
  n=0;assert.equal((await fetchWithRetry('mock',{fetcher:async()=>{n++;return new Response(null,{status:404})},wait:async()=>assert.fail('404 must not retry')})).status,404);assert.equal(n,1);
  n=0;await assert.rejects(fetchWithRetry('mock',{fetcher:async()=>{n++;throw Error('network')},wait:async()=>{}}),/network/);assert.equal(n,4);
+});
+
+test('reappearance requires a previous visible interval, known occultation and renewed visibility',()=>{
+ const r=(start,end,kind)=>({start,end,kind});
+ const events=findReappearances([r(0,6,'hidden'),r(6,7,'visible'),r(7,8,'hidden'),r(8,8.5,'provisional'),r(8.5,9,'visible'),r(9,10,'hidden'),r(10,11,'unknown'),r(11,12,'visible'),r(12,24,'hidden')]);
+ assert.equal(events.length,1);assert.deepEqual(events[0],{hiddenFrom:7,t:8,end:9,hiddenMinutes:60,visibleMinutes:60,uncertain:true});
+ assert.deepEqual(findReappearances([r(0,8,'visible'),r(8,9,'unknown'),r(9,10,'hidden'),r(10,11,'visible')]),[]);
+ assert.deepEqual(findReappearances([r(0,8,'hidden'),r(8,18,'visible'),r(18,24,'hidden')]),[]);
 });

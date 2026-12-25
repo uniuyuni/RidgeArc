@@ -65,3 +65,19 @@ test('medium replacements are native z12 and disjoint plans preserve coarse shar
  const a=stitchPlan(q[0],ALL_AROUND_Z),b=stitchPlan(q[1],ALL_AROUND_Z);assert.ok(a&&b);assert.equal(plansOverlap(a,b),false);
  assert.equal(plansOverlap(a,{...a}),true);assert.equal(plansOverlap(a,{...a,x0:a.x1,x1:a.x1+10}),false);
 });
+
+test('comparison URL preserves acquisition bearing, subject and view separately',async()=>{
+ const {terrainSceneView,terrainComparisonParams}=await import('../public/terrain-scene-config.mjs');
+ const view={az:116.6,pitch:4.5,fov:9,height:1.6},options={date:'2026-11-30',minute:423,lighting:'solar',style:'landscape',meshStep:'1',seaMode:'continuous',waterTexture:true,ready:true};
+ const p=terrainComparisonParams(OBSERVER,SUBJECT,113.4,view,options),site=labLocation(p);
+ assert.deepEqual(site.subject,SUBJECT);assert.equal(site.bearing,113.4);assert.equal(+p.get('az'),116.6);
+ assert.deepEqual(terrainSceneView(view,site.observer,3,options),terrainSceneView(view,OBSERVER,3,options));assert.equal(terrainSceneView(view,OBSERVER,3,options).eye,4.6);
+});
+
+test('FIELD reference acquisition matches legacy Lab and keeps full-circle alternative',async()=>{
+ const {fieldMeshAcquisition,terrainComparisonParams}=await import('../public/terrain-scene-config.mjs');
+ assert.deepEqual(fieldMeshAcquisition(OBSERVER,116.6),{legacyCoast:true,allAround:false,bearing:null});
+ assert.equal(fieldMeshAcquisition(OBSERVER,116.6,'allAround').allAround,true);
+ assert.equal(fieldMeshAcquisition({lat:36.7,lon:137.2},116.6).allAround,true);
+ const p=terrainComparisonParams(OBSERVER,SUBJECT,116.6,{az:116.6,pitch:4.5,fov:9,height:1.6},{legacyCoast:true});assert.equal(p.has('allAround'),false);assert.equal(p.get('legacyCoast'),'1');
+});

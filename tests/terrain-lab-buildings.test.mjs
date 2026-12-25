@@ -25,3 +25,21 @@ test('building bases use displayed triangles, missing and transition grids exclu
  assert.equal(buildingMesh([item],null,o,[{...g,plan:{ix0:2,ix1:4,iy0:2,iy1:4}}]).groundSkipped,1);
  const q=buildingLocations([item],o,90,360);assert.equal(q.forwardCount,1);assert.equal(q.bins[0],1);
 });
+
+test('buildings can use known stitched ground rather than being skipped',()=>{
+ const region={x:1000,y:1000,z:17,size:6},heights=new Float32Array(36).fill(10);
+ const [lat,lon]=pixelLatLon(region.x+.5,region.y+.5,17);
+ const g={region,heights,plan:{ix0:2,ix1:4,iy0:2,iy1:4},seamGround:new Float32Array([0,0,12,2,0,16,0,2,20])};
+ assert.ok(Math.abs(displayGround([g],{lat,lon})-15)<1e-5);
+});
+
+test('multipart buildings retain independent exteriors without filling courtyards',()=>{
+ const tile=buildingTiles(o).find(t=>t.x===57757&&t.y===25576);
+ const a=[[2700,1500],[2800,1500],[2800,1600],[2700,1600]],
+       hole=[[2720,1520],[2720,1580],[2780,1580],[2780,1520]],
+       b=[[2810,1500],[2850,1500],[2850,1550],[2810,1550]];
+ const all=footprints([{extent:4096,rings:[a,b]}],tile,o);
+ assert.equal(all.out.length,2);
+ const partial=footprints([{extent:4096,rings:[a,hole,b]}],tile,o);
+ assert.equal(partial.out.length,1);assert.equal(partial.skipped,1);
+});

@@ -1,6 +1,7 @@
 import {readPolygonLayer} from './terrain-lab-mvt.mjs';
 import {surfacePoint} from './terrain-lab-light.mjs';
 import {groundAt,pixelXY} from './terrain-lab-mesh.mjs';
+import {seamGroundAt} from './terrain-lab-seams.mjs';
 export const BUILDING_RADIUS=1000,BUILDING_LIMIT=1500,ASSUMED_HEIGHT=6,Z=16;
 const n=2**Z;
 export function buildingTiles(o){
@@ -28,14 +29,25 @@ function geo(tile,p,e){const x=(tile.x+p[0]/e)/n,y=(tile.y+p[1]/e)/n;return {lon
 export function footprints(features,tile,o){
  const out=[];let skipped=0;
  for(const {extent,rings} of features){
-  // Do not fill courtyards, merge disjoint polygons, or extrude clipped fragments.
-  if(rings.length!==1){skipped++;continue}
-  const ring=rings[0].filter((p,i,a)=>p[0]!==a[(i+a.length-1)%a.length][0]||p[1]!==a[(i+a.length-1)%a.length][1]);
+  // MVT exterior rings have positive signed area in tile coordinates,
+  // followed by their negative-area holes. Keep independent exteriors
+  // even if another polygon in the feature has a courtyard.
+  const groups=[];
+  for(const points of rings){
+   const sign=area(points);
+   if(sign>0)groups.push({points,holes:false});
+   else if(sign<0&&groups.length)groups.at(-1).holes=true;
+   else skipped++;
+  }
+  for(const group of groups){
+  if(group.holes){skipped++;continue}
+  const ring=group.points.filter((p,i,a)=>p[0]!==a[(i+a.length-1)%a.length][0]||p[1]!==a[(i+a.length-1)%a.length][1]);
   if(ring.length<3||ring.some(p=>p.some(v=>v<=0||v>=extent))){skipped++;continue}
   const center=[ring.reduce((s,p)=>s+p[0],0)/ring.length,ring.reduce((s,p)=>s+p[1],0)/ring.length];
   const p=geo(tile,center,extent),q=surfacePoint(p.lat,p.lon,0,o),distance=Math.hypot(q[0],q[1]);if(distance>BUILDING_RADIUS)continue;
   const roof=triangulateRing(ring);if(!roof){skipped++;continue}
   out.push({center:p,points:ring.map(p=>geo(tile,p,extent)),roof,distance,height:ASSUMED_HEIGHT});
+  }
  }return {out,skipped};
 }
 export async function loadBuildings(o,fetcher=fetch,{onProgress=()=>{},timeout=25000}={}){
@@ -49,14 +61,19 @@ export async function loadBuildings(o,fetcher=fetch,{onProgress=()=>{},timeout=2
  }finally{clearTimeout(timer)}
 }
 // Use the same terrain grids as the preview, not a second elevation source.
-// The narrow stitched transition band is deliberately excluded; it has its
-// own triangles rather than the native grid interpolation.
+// Query stitched transition triangles when available, rather than
+// excluding buildings on the transition band.
 export function displayGround(grids,p){
  for(const g of grids){
   const r=g.region,[x,y]=pixelXY(p.lat,p.lon,r.z),u=x-r.x,v=y-r.y;
   if(u<0||v<0||u>=r.size-1||v>=r.size-1)continue;
   if(g.plan){
-   const q=g.plan;if(u<q.ix0||u>=q.ix1||v<q.iy0||v>=q.iy1)return null;
+   const q=g.plan;if(u<q.ix0||u>=q.ix1||v<q.iy0||v>=q.iy1){
+    if(Number.isFinite(q.z)){const k=2**(r.z-q.z),left=(q.x0+.5)*k-.5-r.x,right=(q.x1+.5)*k-.5-r.x,top=(q.y0+.5)*k-.5-r.y,bottom=(q.y1+.5)*k-.5-r.y;
+     if(u<left||u>right||v<top||v>bottom)continue;
+    }
+    return seamGroundAt(g.seamGround,u,v);
+   }
   }
   return groundAt(r,g.heights,p.lat,p.lon);
  }
