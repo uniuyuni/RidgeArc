@@ -30,6 +30,24 @@ export async function markMappedWater(region,grid,fetchTile,z=Math.min(region.z,
 // the terrain heights. The offset formula matches the texture shader and
 // avoids subtracting two large float32 absolute geographic coordinates.
 export const MATERIAL_WATER_Z=16,MATERIAL_WATER_TILES=8;
+// Height of each vertex above the nearest water surface, for the map water
+// texture: a face is painted as water only where it lies within
+// WATER_SURFACE_TOLERANCE of that surface. The surface is the highest water
+// vertex within `radius` grid cells (sea or lake, from the DEM itself); with
+// none nearby it is sea level (0 m), so a lake or river the grid does not
+// resolve is not painted on slopes. 0.1 m steps, capped at 25.5 m.
+export const WATER_SURFACE_TOLERANCE=2,WATER_GAP_SCALE=10;
+export function encodeWaterGap(metres){return Math.max(0,Math.min(255,Math.round(metres*WATER_GAP_SCALE)))}
+export function waterGaps(heights,n,isWater,radius=2){
+ const out=new Uint8Array(heights.length);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  const i=y*n+x,h=heights[i];if(!Number.isFinite(h)||isWater(i))continue;
+  let level=-Infinity;
+  for(let dy=-radius;dy<=radius;dy++){const yy=y+dy;if(yy<0||yy>=n)continue;for(let dx=-radius;dx<=radius;dx++){const xx=x+dx;if(xx<0||xx>=n)continue;const j=yy*n+xx;if(isWater(j)&&Number.isFinite(heights[j])&&heights[j]>level)level=heights[j]}}
+  out[i]=encodeWaterGap(h-(Number.isFinite(level)?level:0));
+ }
+ return out;
+}
 export function materialWaterAt(mask,point,observer){
  if(!mask)return 0;
  const lat=observer.lat*Math.PI/180,cs=Math.cos(lat),sn=Math.sin(lat),[e,n,z]=point,radial=6371000+z,eq=radial*cs-n*sn;

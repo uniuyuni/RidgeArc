@@ -1,5 +1,5 @@
 import {DEG,R,decodeElevation} from './core.mjs';
-import {waterVertex} from './terrain-lab-water.mjs';
+import {waterVertex,waterGaps} from './terrain-lab-water.mjs';
 import {isMappedWaterPixel,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 export const OBSERVER={lat:36.81668,lon:137.03949},SUBJECT={lat:36.81457,lon:137.04533};
 export const Z=17,SIZE=1025;
@@ -106,7 +106,7 @@ export function buildMesh(r,heights,sources,observer=OBSERVER,include=()=>true,f
   }
  }
  const provenance=Uint8Array.from(sources,(s,i)=>s|(flags?.[i]??0));
- return {positions,materials,provenance,sampleInfo:sampleInfo?.slice()??null,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
+ return {positions,materials,provenance,waterGap:waterGaps(heights,n,i=>materials[i]===1),sampleInfo:sampleInfo?.slice()??null,indices:triangleIndices(heights,n,include),counts,ground:groundAt(r,heights,observer.lat,observer.lon),region:r};
 }
 export function fixtureGrid(r,observer=OBSERVER){
  const heights=new Float32Array(r.size*r.size),sources=new Uint8Array(heights.length).fill(1);
