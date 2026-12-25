@@ -47,3 +47,20 @@ test('water material can be retained before elevation is recovered',async()=>{
  assert.equal(activateRecoveredWater(g,stats),1);assert.equal(stats.marked,1);assert.equal(stats.minHeight,21);assert.equal(g.flags[0],128);
  assert.equal(activateRecoveredWater(g,stats),0);
 });
+test('map water applies only near the water surface: cliffs above the sea and slopes above a lake are not water',async()=>{
+ const {waterGaps,WATER_SURFACE_TOLERANCE,WATER_GAP_SCALE}=await import('../public/terrain-lab-water.mjs');
+ const {buildMesh}=await import('../public/terrain-lab-mesh.mjs');
+ // 6x6 grid: sea (0 m, water) in the left two columns, a beach at 1 m, then a cliff at 8 m.
+ const n=6,heights=new Float64Array(n*n),water=i=>i%n<2;
+ for(let i=0;i<n*n;i++)heights[i]=[0,0,1,8,8,8][i%n];
+ const g=waterGaps(heights,n,water),m=v=>v/WATER_GAP_SCALE;
+ assert.equal(m(g[0]),0);assert.equal(m(g[2]),1);assert.ok(m(g[3])>WATER_SURFACE_TOLERANCE);
+ // A lake at 830 m: its shore at 831 m is near the surface, a slope at 850 m is not.
+ const lake=Float64Array.from({length:n*n},(_,i)=>i%n<2?830:i%n===2?831:850),gl=waterGaps(lake,n,water);
+ assert.equal(m(gl[2]),1);assert.ok(m(gl[5])>WATER_SURFACE_TOLERANCE);
+ // No water vertex within reach: sea level is the reference, so 850 m is never map water.
+ assert.ok(m(waterGaps(lake,n,()=>false)[2])>WATER_SURFACE_TOLERANCE);
+ // Built meshes carry the gaps.
+ const sources=new Uint8Array(n*n).fill(1),mesh=buildMesh({x:0,y:0,z:15,size:n},heights,sources,{lat:36.8,lon:137});
+ assert.equal(mesh.waterGap.length,n*n);
+});

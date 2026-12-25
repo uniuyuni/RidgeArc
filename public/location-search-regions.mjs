@@ -6,6 +6,17 @@ export function resultClass(p,kind){
  if(kind==='G4')return p.status==='sample-clear'?'visible':'unknown';
  return p.los?.status==='sample-clear'&&!p.sunVisibility?.uncertain&&p.sunVisibility?.estimate>0?'visible':'unknown';
 }
+// Area composition search (G5A). A sliver of sun over a ridge is not the
+// composition: half the disk or more must show. upper is the most of the
+// disk that can show (missing samples counted as visible), so upper < 0.5 is
+// hidden for certain. Anything not fully sampled is unknown, never a match.
+export const SUN_SHOWN_MIN=.5;
+export function areaClass(p){
+ if(p.status==='geometry-pending')return 'pending';
+ const v=p.sunVisibility;
+ if(p.status==='blocked'||Number.isFinite(v?.upper)&&v.upper<SUN_SHOWN_MIN)return 'blocked';
+ return p.los?.status==='sample-clear'&&v&&!v.uncertain&&Number.isFinite(v.estimate)&&v.estimate>=SUN_SHOWN_MIN?'visible':'unknown';
+}
 // Conservative sampled interpolation: same time, neighboring grid/ray vertices only.
 export function sampledTriangles(points,kind,{radialStep=50,gridStep=250}={}){
  const good=points.filter(p=>resultClass(p,kind)==='visible'),groups=new Map(),out=[];

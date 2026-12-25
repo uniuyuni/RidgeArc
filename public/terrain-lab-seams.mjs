@@ -1,3 +1,4 @@
+import {encodeWaterGap} from './terrain-lab-water.mjs';
 import {triangleIndices,groundAt,pixelXY} from './terrain-lab-mesh.mjs';
 import {meshLevels} from './terrain-lab-lod.mjs';
 // A bounded, cartographic repair, not a general ocean fill. Only holes
@@ -151,9 +152,9 @@ export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false,lodOption
  // the previous experiment rather than cutting out a valid base surface.
  if([...ids.values()].some(i=>i<0))return null;
  const positions=new Float32Array(mesh.positions.length+outer.length*3),materials=new Uint8Array(mesh.materials.length+outer.length),provenance=new Uint8Array(mesh.materials.length+outer.length);
- const sampleInfo=mesh.sampleInfo?new Uint8Array(materials.length):null;
- positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);if(sampleInfo)sampleInfo.set(mesh.sampleInfo);
- outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32;if(sampleInfo)sampleInfo[n*n+i]=v.sampleInfo??0});
+ const sampleInfo=mesh.sampleInfo?new Uint8Array(materials.length):null,waterGap=mesh.waterGap?new Uint8Array(materials.length):null;
+ positions.set(mesh.positions);materials.set(mesh.materials);provenance.set(mesh.provenance??g.sources);if(sampleInfo)sampleInfo.set(mesh.sampleInfo);if(waterGap)waterGap.set(mesh.waterGap);
+ outer.forEach((v,i)=>{positions.set(v.xyz,mesh.positions.length+i*3);materials[n*n+i]=v.material;provenance[n*n+i]=(v.provenance??0)|32;if(sampleInfo)sampleInfo[n*n+i]=v.sampleInfo??0;if(waterGap)waterGap[n*n+i]=v.material?0:encodeWaterGap(v.height)});
  const append=a=>{const out=new Uint32Array(a.length+triangles.length);out.set(a);out.set(triangles,a.length);return out};
  const levels=meshLevels(g.heights,g.sources,n,include,protect,g.flags,lodOptions);
  let seamGround=null;
@@ -162,5 +163,5 @@ export function stitchMesh(mesh,g,p,lookup,protect,captureGround=false,lodOption
   seamGround=new Float32Array(triangles.length*3);
   triangles.forEach((id,j)=>{const q=id<n*n?[id%n,Math.floor(id/n),g.heights[id]]:((v)=>[(v.x+.5)*k-.5-r.x,(v.y+.5)*k-.5-r.y,v.height])(outer[id-n*n]);seamGround.set(q,j*3)});
  }
- return {...mesh,positions,materials,provenance,sampleInfo,seamGround,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
+ return {...mesh,positions,materials,provenance,sampleInfo,waterGap,seamGround,indices:append(triangleIndices(g.heights,n,include)),levels:Object.fromEntries(Object.entries(levels).map(([k,a])=>[k,append(a)])),seamTriangles:triangles.length/3};
 }
