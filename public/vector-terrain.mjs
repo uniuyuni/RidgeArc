@@ -228,7 +228,7 @@ function shadeLand(c,map,coverMap,facetMap,softMap,waterMask,belowSky,rw,rh,pain
   // then a faint brush grain that moves with the land.
   const vt=paint.veilAt(D/255),hz=hazeCol[px_];r+=(hz[0]-r)*vt;g+=(hz[1]-g)*vt;bl+=(hz[2]-bl)*vt;
   if(gs>0){const dx=(px_-geo.sunX)/geo.degree,dy=(py_-geo.sunY)/geo.degree,q=gs*Math.exp(-(dx*dx+2.2*dy*dy)/(2*10*10))*(D*D/65025);if(q>.004){r+=(gc[0]-r)*q;g+=(gc[1]-g)*q;bl+=(gc[2]-bl)*q}}
-  const gn=1+.035*brush[((py_&127)<<8)|(((px_+brushShift)%256+256)%256)];
+  const gn=paint.plain?1:1+.035*brush[((py_&127)<<8)|(((px_+brushShift)%256+256)%256)];
   o[i]=r*gn;o[i+1]=g*gn;o[i+2]=bl*gn;o[i+3]=a;
  }
  // Gaps with no face (an interval seen on one ray only, a notch in a skyline) would show
