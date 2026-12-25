@@ -1,4 +1,4 @@
-import {shiftDate} from './core.mjs';
+import {shiftDate,horizonAt} from './core.mjs';
 const time=m=>{const n=Math.min(1439,Math.round(m));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')};
 const labels={unknown:'地形未判定',hidden:'遮蔽（モデル内）',provisional:'暫定可視',visible:'可視（モデル内）'};
 export function mountAlignment(root,{view,profile,date,select}){
@@ -20,16 +20,16 @@ export function mountAlignment(root,{view,profile,date,select}){
  $('ridge').onclick=()=>{
   const a=$('az').valueAsNumber;
   if(!profile||!Number.isFinite(a)){$('status').textContent='地形未取得';return;}
-  const f=((a%360+360)%360)/.25,i=Math.floor(f),u=profile.total[i],v=profile.total[(i+1)%profile.total.length];
-  if(!Number.isFinite(u)||!Number.isFinite(v)){$('status').textContent='この方向の稜線は未取得';return;}
-  $('alt').value=(u+(v-u)*(f-i)).toFixed(2);
+  const h=horizonAt(profile.total,a,.25,profile.peaks);
+  if(!Number.isFinite(h)){$('status').textContent='この方向の稜線は未取得';return;}
+  $('alt').value=h.toFixed(2);
   $('status').textContent='DEMの最高稜線を設定（近景を含む）';
  };
  $('stop').onclick=()=>{stop();$('status').textContent='探索を停止しました。'};
  $('run').onclick=()=>{
   stop();$('results').replaceChildren();$('run').disabled=true;$('stop').disabled=false;$('status').textContent='探索中…';
   try{
-   const p=profile?{total:profile.total,complete:profile.complete,ground:profile.ground,height:profile.height}:null;
+   const p=profile?{total:profile.total,peaks:profile.peaks,complete:profile.complete,ground:profile.ground,height:profile.height}:null;
    const req={id:++id,lat:view.lat,lon:view.lon,start:$('start').value,end:$('end').value,az:$('az').valueAsNumber,alt:$('alt').valueAsNumber,tolerance:$('tolerance').valueAsNumber,profile:p};
    worker=new Worker(new URL('./alignment-worker.mjs',import.meta.url),{type:'module'});
    worker.onmessage=e=>{

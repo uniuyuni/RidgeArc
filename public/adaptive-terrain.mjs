@@ -99,3 +99,64 @@ export async function refineRidges({target,distances,heights,ground,step,eyeHeig
  if(!isCurrent())return null;
  return {rows,stats:{candidateTiles:ordered.length,selectedTiles:selected.length,validSamples:valid,requestedSamples:requested,limited:ordered.length>selected.length}};
 }
+// Summits at their real place (owner 2026-12-25, Diamond Fuji): a summit between two
+// 0.25° rays is cut down and moved to a ray (Fuji from Miura: 0.44° off). For the skyline's
+// prominent local maxima past minD, the DEM around the crest (to the neighbouring rays,
+// ± along) is searched for the pixel of the highest angle; it becomes an extra vertex of
+// the skyline at its own azimuth (core horizonAt, which uses it only where it is above the line).
+export const PEAK_POLICY=Object.freeze({minD:15000,maxPeaks:32,prominence:.02,reach:4});
+export const peakZoom=d=>d<50000?13:12;// half a pixel under 0.03 deg past 15 km; z12 keeps Fuji to 5 m (z9 70 m)
+function bearingDistance(lat1,lon1,lat2,lon2){
+ const p1=lat1*DEG,p2=lat2*DEG,dl=(lon2-lon1)*DEG;
+ const az=Math.atan2(Math.sin(dl)*Math.cos(p2),Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl))/DEG;
+ const d=2*R*Math.asin(Math.sqrt(Math.sin((p2-p1)/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2));
+ return {az:(az+360)%360,d};
+}
+export function skylineAngles(distances,heights,refined,eye){
+ const n=heights.length,angle=new Float64Array(n).fill(NaN),dist=new Float64Array(n).fill(NaN);
+ for(let i=0;i<n;i++){
+  const ray=mergeRaySamples(distances,heights[i],refined?.[i]);let best=-Infinity,bd=NaN;
+  for(let k=0;k<ray.distances.length;k++){const d=ray.distances[k],h=ray.heights[k];if(!(d>0)||!Number.isFinite(h))continue;const s=(h-eye-d*d/(2*R))/d;if(s>best){best=s;bd=d}}
+  if(best>-Infinity){angle[i]=Math.atan(best)/DEG;dist[i]=bd}
+ }
+ return {angle,dist};
+}
+export async function findSkylinePeaks({target,distances,heights,refined,ground,eyeHeight,step,fetchTile,isCurrent=()=>true,policy=PEAK_POLICY}){
+ const eye=ground+eyeHeight,n=heights.length,{angle,dist}=skylineAngles(distances,heights,refined,eye),at=i=>angle[((i%n)+n)%n],cand=[];
+ for(let i=0;i<n;i++){
+  const a=angle[i];if(!Number.isFinite(a)||!(dist[i]>=policy.minD)||!(a>=at(i-1)&&a>at(i+1)))continue;
+  let left=a,right=a;for(let k=1;k<=policy.reach;k++){left=Math.min(left,at(i-k));right=Math.min(right,at(i+k))}
+  if(a-Math.max(left,right)>=policy.prominence)cand.push(i);
+ }
+ cand.sort((p,q)=>angle[q]-angle[p]);
+ const chosen=cand.slice(0,policy.maxPeaks),windows=[],tiles=new Map();
+ for(const i of chosen){
+  const d=dist[i],z=peakZoom(d),az=i*step,side=step*DEG*d,along=Math.max(1000,.012*d),pts=[];
+  for(const [u,v] of [[-along,-side],[-along,side],[along,-side],[along,side]]){const [la,lo]=destination(target.lat,target.lon,az+v/(d+u)/DEG,d+u);pts.push(tilePixel(la,lo,z))}
+  const gx=pts.map(p=>{const [,x,y]=p.key.split('/').map(Number);return [x*256+(p.i/4)%256,y*256+Math.floor(p.i/4/256)]});
+  const w={i,z,x0:Math.min(...gx.map(g=>g[0])),x1:Math.max(...gx.map(g=>g[0])),y0:Math.min(...gx.map(g=>g[1])),y1:Math.max(...gx.map(g=>g[1]))};
+  for(let tx=w.x0>>8;tx<=w.x1>>8;tx++)for(let ty=w.y0>>8;ty<=w.y1>>8;ty++)tiles.set(`dem_png/${z}/${tx}/${ty}`,null);
+  windows.push(w);
+ }
+ const keys=[...tiles.keys()];
+ await Promise.all(Array.from({length:6},async()=>{while(keys.length&&isCurrent()){const k=keys.shift();tiles.set(k,await fetchTile(k))}}));
+ if(!isCurrent())return null;
+ const peaks=[];
+ for(const w of windows){
+  const N=256*2**w.z;let best=null;
+  for(let y=w.y0;y<=w.y1;y++){
+   const lat=Math.atan(Math.sinh(Math.PI*(1-2*(y+.5)/N)))/DEG;
+   for(let x=w.x0;x<=w.x1;x++){
+    const rgba=tiles.get(`dem_png/${w.z}/${x>>8}/${y>>8}`);if(!rgba)continue;
+    const o=((y&255)*256+(x&255))*4,h=decodeElevation(rgba[o],rgba[o+1],rgba[o+2]);if(h==null)continue;
+    const {az,d}=bearingDistance(target.lat,target.lon,lat,(x+.5)/N*360-180),s=(h-eye-d*d/(2*R))/d;
+    if(!best||s>best.s)best={s,az,d,h};
+   }
+  }
+  if(!best)continue;
+  // (one on or under the line is kept too: the fine rays read finely around it)
+  peaks.push({az:+best.az.toFixed(5),alt:+(Math.atan(best.s)/DEG).toFixed(5),d:Math.round(best.d),h:+best.h.toFixed(1)});
+ }
+ peaks.sort((p,q)=>p.az-q.az);
+ return peaks.filter((p,k)=>k===0||p.az-peaks[k-1].az>1e-4);
+}

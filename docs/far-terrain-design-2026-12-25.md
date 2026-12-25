@@ -30,6 +30,26 @@ in the checks whether the sun is hidden.
   287.05/2.169 vs 287.49/2.151; Tsukuba (872 m) 157.2 km 232.71/0.351 vs 232.75/0.313
   (the summit falls between 0.25° rays, ~685 m apart there).
 
+## Summits at their real place (Diamond Fuji)
+- The skyline is a line through the 0.25° rays; a summit between two rays was cut down and
+  moved to a ray (Fuji from Miura 0.44° off, from Tsukuba 0.04° low; the old version was
+  74 s late on the Diamond Fuji time from Miura).
+- After the rays are in, the skyline's prominent local maxima past 15 km (up to 32, at
+  least 0.02° above the line within ±1°) are searched in the DEM around the crest (to the
+  neighbouring rays across, ±max(1 km, 1.2 % of the distance) along; z13 under 50 km, z12
+  beyond: half a pixel under 0.03°) for the pixel of the highest angle. Each becomes a
+  vertex of the skyline at its own azimuth (`profile.peaks`, core `horizonAt`, used only
+  where it stands above the line): checks, the date search and the "ridge" button use it.
+  Stored with the refined rays (ray model v4).
+- The fine rays (picture) read, around each such summit, the highest DEM point of each
+  sample's cell (half a step along, half a fine ray across) at the same zoom.
+- Measured against the 10 m DEM (apparent top near Fuji; from Tokyo and Takao it is
+  Hakusan-dake, 3,756 m, which stands higher there than Kengamine): app top az/alt within
+  0.01° / 0.004° at Miura, Tsukuba, Chiba, Tocho, Takao; at Kengamine's azimuth the skyline
+  is within 0.011° and the picture within 0.007°. Diamond Fuji from Miura, 2027-08-12 and
+  05-01: the time from the app's summit is within 1 s of the direct one.
+- Cost: about 0.35 s more on the first open (alongside the ridge refinement).
+
 ## Everything on the same distances
 - Terrain worker (0.25° rays, part workers, stored rays: the ray model's fingerprint
   includes the bands, so stored rays are rebuilt), fine 0.05° rays (same far reading).
@@ -51,4 +71,6 @@ in the checks whether the sun is hidden.
 Measured (default scene, fresh profile, Mac load 25–55): first open 4.6 / 5.0 s against
 4.1 / 3.9 s (about +20 %); reopen 0.4–0.6 s, unchanged. Main page heap 24.6 → 25.4 MB
 (+3 %); worker heights and the GPU table grow with the columns, 1035 → 1435 (about +39 %,
-computed: 11.9 → 16.5 MB, 35.8 → 49.6 MB). The "70 km first, far later" path is not built.
+computed: 11.9 → 16.5 MB, 35.8 → 49.6 MB). Accepted (coordinator 2026-12-25): the "70 km first,
+far later" path is not built. With the summits: first open 5.4–5.7 s against 3.9–4.3 s
+(about +30 %, Mac load 40–50).

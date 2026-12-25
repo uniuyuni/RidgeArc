@@ -32,9 +32,15 @@ export function tilePixel(lat,lon,z){
 }
 export function decodeElevation(r,g,b){const x=r*65536+g*256+b;return x===8388608?null:(x>8388608?x-16777216:x)*.01}
 export function elevationAngle(h,eye,d){return Math.atan2(h-eye-d*d/(2*R),d)/DEG}
-export function horizonAt(values,az,step=.25){
- const f=wrap(az)/step,i=Math.floor(f),a=values[i],b=values[(i+1)%values.length];
- return a==null||b==null?null:a+(b-a)*(f-i);
+// peaks (optional, sorted by az): summits at their own azimuth, extra vertices of the line
+// where they stand above it.
+export function horizonAt(values,az,step=.25,peaks=null){
+ const w=wrap(az),f=w/step,i=Math.floor(f),a=values[i],b=values[(i+1)%values.length];
+ if(a==null||b==null)return null;
+ if(!peaks?.length)return a+(b-a)*(f-i);
+ let x0=i*step,y0=a;const x1=x0+step;
+ const c=x0;for(const p of peaks){if(p.az<x0)continue;if(p.az>=x1)break;if(p.alt<=a+(b-a)*(p.az-c)/step)continue;if(p.az<=w){x0=p.az;y0=p.alt}else return y0+(p.alt-y0)*(w-x0)/(p.az-x0)}
+ return y0+(b-y0)*(w-x0)/(x1-x0);
 }
 // Equal-area sampling of the solar disk (small-angle approximation).
 export function diskVisibility(s,horizon){

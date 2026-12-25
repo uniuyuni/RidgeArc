@@ -132,3 +132,9 @@
 - Speed first open about +20 % (borderline goal); memory: main +3 %, worker/GPU tables +39 % (over +10 % goal). "70 km first, far later" not built — owner to decide.
 - Not checked in the browser: search with a subject beyond 70 km (code path only, unit tests pass). 3D terrain unchanged (70 km).
 - Next: owner decision on memory/speed; when PR #71 merges, rebase on main, push to claude/project-thread-zsjsql, open a new draft PR.
+
+## 2026-12-25 summits at their real place (branch far-terrain → PR #71 branch)
+- Coordinator 07:57Z: +39 % table memory and the slower first open accepted; no "70 km first". Fix the summit position (Miura 0.44° off), check Diamond Fuji date search past 70 km, stack on PR #71 and push.
+- Skyline summits searched in z13/z12 DEM (adaptive-terrain findSkylinePeaks), kept as `profile.peaks` vertices (core horizonAt); fine rays read the summit cells at the same zoom (finePeakRows). Ray model v4.
+- Evidence: faracc (FOV 1.2) vs 10 m DEM truth: top within 0.01°/0.004° at 5 sites; at Kengamine az skyline ≤0.011°, picture ≤0.007°. searchacc: dates/times equal direct; summit target from the app within 1 s (old 74 s). 津久井 guess point (35.2066,139.6838): Fuji hidden by a hill 1 km off (status hidden).
+- Cost: peaks ~0.35 s; first open about +30 % vs PR #71 base (noisy, load 40–50).
