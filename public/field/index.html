@@ -317,7 +317,9 @@ function gridBaseAnswer(m){
  glSnapshot();glT.setHeightRows(0,m.heights);glBaseKey=ask.key;glReady=true;window.__glStats.base.push(m.rays);draw();
 }
 function fineAnswer(m){
- if(m.fid!==glFinePending?.fid)return;glFinePending=null;
+ if(m.fid!==glFinePending?.fid)return;const ask=glFinePending;glFinePending=null;
+ // (an answer for the point before a move belongs to other rays: dropped)
+ if(!m.missing&&ask.point!==state.lat+'/'+state.lon){draw();return}
  if(m.missing||!glT){setTimeout(draw,400);return}
  window.__glStats.fine.push(m.ms);
  const N=profile.total.length,n=1035,k=fmod(m.k0),first=Math.min(m.count,FINE_N-k);
@@ -370,7 +372,7 @@ function drawGLTerrain(c,w,h,paint,s){
  const baseKey=point+'/'+profileRevision;
  if(glBaseKey!==baseKey&&glBaseAsk?.key!==baseKey&&terrainWorker){glBaseAsk={gid:++glGid,key:baseKey};if(profile.stage==='coarse')glFineHave=new Set();glT.resetShadow(N+FINE_N);glShadowRowsSun.clear();glCoarseShadowKey='';terrainWorker.postMessage({mode:'gridBase',gid:glGid,lat:state.lat,lon:state.lon})}
  // fine rays: one request at a time, once the final rays are in
- if(profile.stage!=='coarse'&&glReady&&!glFinePending&&terrainWorker&&!/[?&]glnofine/.test(location.search)){const r=nextFineRange();if(r){glFinePending={fid:++glFid};terrainWorker.postMessage({mode:'fine',fid:glFid,lat:state.lat,lon:state.lon,height:state.height,k0:r[0],k1:r[1]})}}
+ if(profile.stage!=='coarse'&&glReady&&!glFinePending&&terrainWorker&&!/[?&]glnofine/.test(location.search)){const r=nextFineRange();if(r){glFinePending={fid:++glFid,point:state.lat+'/'+state.lon};terrainWorker.postMessage({mode:'fine',fid:glFid,lat:state.lat,lon:state.lon,height:state.height,k0:r[0],k1:r[1],failTest:glQ.has('glfailtest')})}}
  if(!glReady)return false;
  // the slope units for the crisp shading, once per point while it is chosen
  const crisp=state.layers.has('日照・陰影')&&shadeStyle==='crisp';

@@ -651,6 +651,18 @@ try{
   const skyAll=await p2.evaluate(()=>{window.__skyOn=false;return {frames:window.__skyPix.length,sky:window.__skyPix.filter(v=>v>3).length}});
   assert.ok(skyAll.frames>50&&skyAll.sky===0&&skyFrames===0,'no frame shows the sky where the land is: '+JSON.stringify(skyAll));
   await p2.close();
+  // The GPU picture with fine rays whose far heights are missing (?glfailtest: as failed
+  // or timed-out tiles): the land stays (the 0.25 deg rays' heights), never a band of sea
+  // and sky where the measured skyline has land.
+  {const p3=await context.newPage();await p3.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi&gl=1&glfailtest');
+   await p3.waitForFunction(()=>(window.__glStats?.fine||[]).length>0&&document.querySelector('#ridge')?.dataset.drawn,null,{timeout:180000*TS});await p3.waitForTimeout(1500);
+   const holes=await p3.evaluate(async()=>{const cs=await import('/clear-sky.mjs'),fe=await import('/field-engine.mjs');const c=document.getElementById('ridge'),W=64,H=58,small=document.createElement('canvas');small.width=W;small.height=H;const g=small.getContext('2d',{willReadFrequently:true}),sky=document.createElement('canvas');sky.width=W;sky.height=H;const sg=sky.getContext('2d',{willReadFrequently:true});
+    const out=[];for(let f=0;f<10;f++){await new Promise(r=>requestAnimationFrame(r));const d=window.__fieldLandCheck(),p=d.profile,[az,pitch,fov,cw,ch]=c.dataset.drawn.split(',').map(Number),v={...d.state,az,pitch,fov};g.drawImage(c,0,0,W,H);const a=g.getImageData(0,0,W,H).data;cs.drawClearSky(sg,W,H,v,d.sun,(d.state.ground??0)+d.state.height);const b=sg.getImageData(0,0,W,H).data;let n=0;
+     for(let x=0;x<W;x++){const az2=az+((x+.5)/W-.5)*fov,hor=fe.horizon(p,az2);if(hor==null)continue;const yh=fe.project(az2,hor,v,cw,ch)[1]*H/ch;for(let y=Math.max(0,Math.ceil(yh+4*H/ch));y<H;y++){const i=(y*W+x)*4;if(Math.abs(a[i]-b[i])<10&&Math.abs(a[i+1]-b[i+1])<10&&Math.abs(a[i+2]-b[i+2])<10)n++}}out.push(n)}
+    return {gl:!window.__glStats.fallback,frames:out}});
+   console.log('GPU picture with missing fine heights:',JSON.stringify(holes));
+   assert.ok(holes.gl&&holes.frames.every(v=>v<=3),'no band of sky where the land is when fine heights are missing: '+JSON.stringify(holes));
+   await p3.close();}
  }
  assert.deepEqual(errors,[]);
  console.log(live?'LIVE GSI smoke passed; not an accuracy reference':'Chromium synthetic DEM integration passed');

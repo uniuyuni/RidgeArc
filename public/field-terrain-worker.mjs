@@ -295,6 +295,16 @@ async function handleFine(d){
  }
  const tHeights=now(),O=FINE_N,rows=new Array(3*FINE_N);
  for(let k=k0-M;k<=k1+M;k++)rows[k+O]=fineRows.get(fineMod(k));
+ // (checks: ?glfailtest drops the heights from 2 km on in the middle third, as failed tiles would)
+ if(d.failTest)for(let k=k0+Math.floor((k1-k0)/3);k<=k0+Math.floor(2*(k1-k0)/3);k++){const r0=rows[k+O];if(!r0)continue;const r1=r0.slice();for(let x=0;x<n;x++)if(distances[x]>=2000)r1[x]=NaN;rows[k+O]=r1}
+ // A fine sample with no height where the 0.25 deg rays either side have land (a tile
+ // that failed or timed out, not the sea): their interpolated height, so the GPU never
+ // draws missing land as sea. Where they have none too, it is the sea.
+ {const N0=base.heights.length,st=360/N0;let filled=0;
+  for(let k=k0-M;k<=k1+M;k++){const row=rows[k+O];if(!row)continue;const f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];let fixed=null;
+   for(let x=0;x<n;x++){if(Number.isFinite(row[x]))continue;const ha=A[x],hb=B[x],v=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)&&u<.5?ha:Number.isFinite(hb)&&u>=.5?hb:NaN;if(Number.isFinite(v)){(fixed??=row.slice())[x]=v;filled++}}
+   if(fixed)rows[k+O]=fixed}
+  fineFilled=filled}
  // A height on one fine ray standing more than 30 m (+0.2% of the distance) above or
  // below both neighbours at the same distance is a DEM blip, not a feature 0.05 deg wide:
  // it is replaced by their mean (display only).
@@ -305,11 +315,11 @@ async function handleFine(d){
  // grid (gl-terrain.mjs): rays k0-M..k1+M, so the slopes at the run's ends have neighbours.
  const count=k1-k0+1+2*M,heights=new Float32Array(count*n);
  for(let r=0;r<count;r++){const k=k0-M+r,row=rows[k+O];if(row)heights.set(row,r*n);else heights.fill(NaN,r*n,(r+1)*n);markWater(base,heights,r*n,k*FINE)}
- postMessage({type:'fine',fid:d.fid,k0:k0-M,count,heights,ms:{heights:tHeights-t0,computed:need.length}},[heights.buffer]);
+ postMessage({type:'fine',fid:d.fid,key:base.key,k0:k0-M,count,heights,ms:{heights:tHeights-t0,computed:need.length,filled:fineFilled}},[heights.buffer]);
 }
 // Water on a ray (the nearest 0.25 deg ray's mapped water): heights -20000, so the GPU
 // draws it as water at sea level. No DEM value (NaN) is water too, there.
-const WATER=-20000;
+const WATER=-20000;let fineFilled=0;
 function markWater(base,out,o,az){
  const N0=base.heights.length,i=Math.round(az/(360/N0))%N0,ranges=base.water?.[(i+N0)%N0];if(!ranges?.length)return;
  const dist=base.distances;for(let x=0;x<dist.length;x++){const d=dist[x];for(const [a,b] of ranges)if(d>=a&&d<=b){out[o+x]=WATER;break}}
