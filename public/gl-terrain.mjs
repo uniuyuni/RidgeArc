@@ -187,6 +187,15 @@ void main(){
  o=vec4(best<-1e8?-5.0:atan(best)/DEG-uSunAlt,0.0,0.0,1.0);
 }`;
 
+// Software WebGL (SwiftShader, llvmpipe, a "major performance caveat"): the GPU picture
+// would stall the page there, so the page draws the previous way instead.
+export function softwareGL(){
+ try{const c=document.createElement('canvas');if(!c.getContext('webgl2',{failIfMajorPerformanceCaveat:true}))return 'caveat';
+  const g=document.createElement('canvas').getContext('webgl2');if(!g)return 'no webgl2';
+  const i=g.getExtension('WEBGL_debug_renderer_info'),r=String(i?g.getParameter(i.UNMASKED_RENDERER_WEBGL):g.getParameter(g.RENDERER));
+  g.getExtension('WEBGL_lose_context')?.loseContext();
+  return /swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(r)?r:''}catch(e){return String(e)}
+}
 // The renderer on the page. null when WebGL2 is missing.
 export function createGLTerrain(){
  const canvas=document.createElement('canvas');
