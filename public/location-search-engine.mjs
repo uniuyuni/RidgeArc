@@ -74,20 +74,21 @@ async function solarVisibility(items,ctx){
  const solarPoints=[],solarJobs=[];
  for(const result of items){
   const sun=result.align.sun,span=sun.radius/Math.max(.05,Math.cos(sun.alt*DEG)),start=solarPoints.length;
+  const dists=withFar(sunDiskDistances,result.observer.height);
   for(const az of [sun.az-span,sun.az,sun.az+span]){
-   for(const d of sunDiskDistances)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
+   for(const d of dists)solarPoints.push(at(result.observer,az,d,d<=2000?'near':d<=14000?'mid':'far'));
   }
-  solarJobs.push({result,sun,span,start});
+  solarJobs.push({result,sun,span,start,dists});
  }
  ctx.onProgress('天体円盤の遮蔽概算 '+solarJobs.length+'点');
  const solarHeights=solarPoints.length?await ctx.sample(solarPoints):[];
- for(const {result,sun,span,start} of solarJobs){
+ for(const {result,sun,span,start,dists} of solarJobs){
   const rows=[];
   for(let j=0;j<3;j++){
    let max=-Infinity,complete=true;
-   for(let k=0;k<sunDiskDistances.length;k++){
-    const d=sunDiskDistances[k],z=solarHeights[start+j*sunDiskDistances.length+k];
-    if(!isNum(z)){complete=false;continue}
+   for(let k=0;k<dists.length;k++){
+    const d=dists[k],z=solarHeights[start+j*dists.length+k];
+    if(!isNum(z)){if(d<=70000)complete=false;continue}
     max=Math.max(max,Math.atan2(z-result.observer.height-d*d/(2*R),d)/DEG);
    }
    rows.push({angle:Number.isFinite(max)?max:null,complete});
@@ -108,6 +109,11 @@ const horizonDistances=[10,20,40,80,150,250,400,600,800,1000,1500,2000,...Array.
 // from Amaharashi, 50-65 km) need 250 m steps beyond 14 km, or crests are
 // skipped and a hidden sun is judged visible.
 const sunDiskDistances=[...horizonDistances.filter(d=>d<=14000),...Array.from({length:224},(_,i)=>14250+250*i)];
+// Beyond 70 km out to where 3,776 m sinks below the eye's horizon (as the field's rays, owner
+// 2026-12-25): every 1 km to 150 km, 1.5 km beyond. No height there is the sea (not missing).
+const FAR_DISTANCES=[...Array.from({length:80},(_,i)=>71000+1000*i),...Array.from({length:128},(_,i)=>151500+1500*i)];
+const farLimit=eye=>Math.sqrt(2*R*Math.max(0,eye))+Math.sqrt(2*R*3776);
+const withFar=(list,eye)=>list.concat(FAR_DISTANCES.filter(d=>d<=farLimit(eye)));
 // G4: coarse regional grid, last 20 min of sunset at each site. The known
 // bare-ground sample can reject a candidate, never certify unsampled terrain.
 export async function searchHorizonLocations(req,options={}){
@@ -123,26 +129,26 @@ export async function searchHorizonLocations(req,options={}){
   if(!isNum(eye)){results.push({...p,status:'unknown',reason:'地表標高未取得'});continue}
   const contact=lastContact(req.date,p,eye);
   if(!contact){results.push({...p,status:'unknown',reason:'日没を検出できない'});continue}
-  const rays=[];
+  const rays=[],dists=withFar(horizonDistances,eye);
   for(const before of [20,15,10,5,.05]){
    const minute=Math.max(0,contact.minute-before),sun=sunPosition(req.date,minute,p.lat,p.lon);
    for(const off of [-sun.radius,0,sun.radius]){
     const az=wrap(sun.az+off/Math.max(.1,Math.cos(sun.alt*DEG))),start=points.length;
-    for(const d of horizonDistances)points.push(at(p,az,d,d<=2000?'near':d<=14000?'mid':'far'));
+    for(const d of dists)points.push(at(p,az,d,d<=2000?'near':d<=14000?'mid':'far'));
     rays.push({start,sun,az,before});
    }
   }
-  jobs.push({p,eye,contact,rays});
+  jobs.push({p,eye,contact,rays,dists});
  }
  ctx.onProgress('日没経路のDEM検証 '+jobs.length+'点');
  const heights=points.length?await ctx.sample(points):[];
- for(const {p,eye,contact,rays} of jobs){
+ for(const {p,eye,contact,rays,dists} of jobs){
   let blocked=false,missing=0,max=-Infinity;
   for(const ray of rays){
    let angle=-Infinity;
-   for(let j=0;j<horizonDistances.length;j++){
-    const z=heights[ray.start+j],d=horizonDistances[j];
-    if(!isNum(z)){missing++;continue}
+   for(let j=0;j<dists.length;j++){
+    const z=heights[ray.start+j],d=dists[j];
+    if(!isNum(z)){if(d<=70000)missing++;continue}
     angle=Math.max(angle,Math.atan2(z-eye-d*d/(2*R),d)/DEG)
    }
    max=Math.max(max,angle);

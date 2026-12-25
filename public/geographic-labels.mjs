@@ -8,7 +8,7 @@ export function visiblePeaks(catalog,profile,observer){
  const out=[],count=profile.surfaces.length,step=360/count;
  for(const [name,height,lat,lon] of catalog){
   const to={lat,lon,height},direction=targetDirection(observer,to);
-  if(direction.distance<30||direction.distance>70000)continue;
+  if(direction.distance<30||direction.distance>342400)continue;
   const f=wrap(direction.az)/step,i=Math.floor(f),j=(i+1)%count;
   const epsilon=Math.max(40,Math.min(450,direction.distance*Math.tan(step*DEG)));
   // A catalog summit may be narrower than the measured ray spacing. Verify

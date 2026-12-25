@@ -323,8 +323,8 @@ function fineAnswer(m){
  if(m.missing||!glT){setTimeout(draw,400);return}
  window.__glStats.fine.push(m.ms);
  // (checks) rays sent without any height at all
- {let e=0;for(let j=0;j<m.count;j++){let any=false;for(let x=0;x<1035&&!any;x++){const v=m.heights[j*1035+x];if(v===v)any=true}if(!any)e++}window.__glStats.emptyRows=(window.__glStats.emptyRows||0)+e}
- const N=profile.total.length,n=1035,k=fmod(m.k0),first=Math.min(m.count,FINE_N-k);
+ {let e=0;for(let j=0;j<m.count;j++){let any=false;for(let x=0;x<1435&&!any;x++){const v=m.heights[j*1435+x];if(v===v)any=true}if(!any)e++}window.__glStats.emptyRows=(window.__glStats.emptyRows||0)+e}
+ const N=profile.total.length,n=1435,k=fmod(m.k0),first=Math.min(m.count,FINE_N-k);
  // fade only when rays in the view change from 0.25 to 0.05 deg
  const a=Math.floor((state.az-state.fov/2)/FINE),b=Math.ceil((state.az+state.fov/2)/FINE);let seen=false;for(let j=0;j<m.count&&!seen;j++){const q=m.k0+j;if(!glFineHave.has(fmod(q))&&[q,q-FINE_N,q+FINE_N].some(v=>v>=a&&v<=b))seen=true}
  if(seen)glSnapshot();
@@ -337,8 +337,8 @@ function heightmapAnswer(m){if(m.hid!==glHid)return;if(m.missing){setTimeout(()=
 function fineShadowAnswer(m){
  if(m.sid!==glShadowAsk?.sid)return;const ask=glShadowAsk;glShadowAsk=null;
  if(m.missing||!glT)return;
- glT.setShadowRows(FINE_RAYS0()+fmod(m.k0),m.margins.subarray(0,Math.min(m.count,FINE_N-fmod(m.k0))*1035));
- if(fmod(m.k0)+m.count>FINE_N)glT.setShadowRows(FINE_RAYS0(),m.margins.subarray((FINE_N-fmod(m.k0))*1035));
+ glT.setShadowRows(FINE_RAYS0()+fmod(m.k0),m.margins.subarray(0,Math.min(m.count,FINE_N-fmod(m.k0))*1435));
+ if(fmod(m.k0)+m.count>FINE_N)glT.setShadowRows(FINE_RAYS0(),m.margins.subarray((FINE_N-fmod(m.k0))*1435));
  glShadowRowsSun.set(ask.k0+'/'+ask.k1,ask.sun);draw();
 }
 const FINE_RAYS0=()=>profile.total.length;
@@ -404,7 +404,7 @@ function drawGLTerrain(c,w,h,paint,s){
    run(c0,c1,N,0);run(f0,f1,FINE_N,N);(window.__glStats.shadow??=[]).push(performance.now()-t1)}
  }
  const t=lastShadowUsed;
- if(!gpuShadow&&shadowOn&&t&&t.key!==glCoarseShadowKey){glCoarseShadowKey=t.key;for(let c0=0;c0<t.count;c0++){const i=((t.i0+c0)%N+N)%N;glT.setShadowRows(i,t.margins.subarray(c0*1035,(c0+1)*1035))}}
+ if(!gpuShadow&&shadowOn&&t&&t.key!==glCoarseShadowKey){glCoarseShadowKey=t.key;for(let c0=0;c0<t.count;c0++){const i=((t.i0+c0)%N+N)%N;glT.setShadowRows(i,t.margins.subarray(c0*1435,(c0+1)*1435))}}
  if(!gpuShadow&&shadowOn&&!glShadowAsk&&terrainWorker){
   const a=Math.floor((state.az-1.5*state.fov)/.25)*5,b=Math.ceil((state.az+1.5*state.fov)/.25)*5;
   // the run of fine rays around the view whose shadows are not for this sun

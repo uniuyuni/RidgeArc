@@ -125,3 +125,10 @@
 - PR #70（下書き、main 宛て）: 9fc0ab4 ソフトウェア WebGL 退避、992615f Terrain Lab 検査の面を z15 に（39ce22a 以降、z14 未満は地図の水テクスチャを使わない）＋z11 で頂点の水を保つ検査を追加。Actions run 51702521659 全ジョブ成功。
 - PR #71（下書き）: 帯ごと抜け（うにさんのスクショ、津久井三丁目 309〜317°）= 0.05° の遠い標高が欠ける（タイル失敗・時間切れ）と NaN を海として描いていた。欠けは両隣の 0.25° の標高で埋める、移動前の答えは捨てる。?glfailtest で再現と確認、検証に追加、browser ジョブ 12 分。cb93932、Actions 全成功。画像 report-2026-12-23/band-missing-heights-{before,after}.png。
 - PR #71 追加 a38a6cd: 本当の原因＝細かい行の LRU（1500）が今回の要求の古い行を読む前に消し、標高なしの方向を海として送っていた（視線往復で 31 本→0 本）。pruneFineRows（今回の行は新しい側へ）、行が無ければ 0.25° から作る、細かい帯の端は 0.25° の行を共有。単体テスト fine-rows、検証に往復9か所。Actions 全成功。330° の縦の段は くっきり の面の境目（地形の抜けではない）。
+
+## 2026-12-25 far terrain (local branch `far-terrain`, not pushed; built on PR #71 head 9afde66)
+- Rays now reach where 3,776 m sinks below the eye's sea horizon (dmax ≈ 238–310 km); 1435 samples (xfar 500 m / 800 m). Design: docs/far-terrain-design-2026-12-25.md.
+- Checks: tests 225 pass; validation default (1326 s) and GPU (2515 s) pass. Fuji accuracy within 0.04° at 4 sites (memo). Images: searchv1-bugfix-check/report-2026-12-23/far-{tocho,chiba,tsukuba,miura}-old-new.png.
+- Speed first open about +20 % (borderline goal); memory: main +3 %, worker/GPU tables +39 % (over +10 % goal). "70 km first, far later" not built — owner to decide.
+- Not checked in the browser: search with a subject beyond 70 km (code path only, unit tests pass). 3D terrain unchanged (70 km).
+- Next: owner decision on memory/speed; when PR #71 merges, rebase on main, push to claude/project-thread-zsjsql, open a new draft PR.
