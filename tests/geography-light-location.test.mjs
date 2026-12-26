@@ -5,7 +5,7 @@ import {R,DEG,destination,sunPosition,projectTerrainRay} from '../public/core.mj
 import {targetDirection,chordHeight,finiteLOS,angularSeparation,horizonCorridor} from '../public/location-geometry.mjs';
 import {searchSubjectLocations,searchHorizonLocations} from '../public/location-search-engine.mjs';
 import {skyRadiance,skyRGB,surfaceIrradiance,lightDirection,twilight} from '../public/clear-sky.mjs';
-import {visiblePeaks,layoutPeakLabels,localityResolver} from '../public/geographic-labels.mjs';
+import {visiblePeaks,layoutPeakLabels,peakLabelAt,localityResolver} from '../public/geographic-labels.mjs';
 const origin={lat:36.81668,lon:137.03949,height:1.6},[lat,lon]=destination(origin.lat,origin.lon,120,5000),target={lat,lon,height:100};
 test('spherical target direction and chord are reciprocal and curvature is physical',()=>{
  const q=targetDirection(origin,target);assert.ok(Math.abs(q.distance-5000)<1e-6);assert.ok(Math.abs(q.az-120)<1e-6);
@@ -85,4 +85,15 @@ test('B0: ground at a 0 m target is not an obstruction; relief in front of it st
  assert.equal(finiteLOS(o,t,[low,{distance:d-3,height:chordHeight(o.height,0,d,d-3)+.5}]).status,'sample-clear');
  // 15 m before the target the same rise is a brow in front of it.
  assert.equal(finiteLOS(o,t,[low,{distance:d-15,height:chordHeight(o.height,0,d,d-15)+.5}]).status,'blocked');
+});
+
+test('a mountain label is found on its slanted text and summit dot, not beside them',()=>{
+ const labels=layoutPeakLabels([{name:'山',height:123,alt:2,az:5,distance:1000}],()=>[100,150],400,300,s=>s.length*6),[p]=labels;
+ const at=(a,b)=>peakLabelAt(labels,p.tx+a*Math.cos(p.angle)-b*Math.sin(p.angle),p.ty+a*Math.sin(p.angle)+b*Math.cos(p.angle));
+ assert.equal(at(p.length/2,-14)?.name,'山');assert.equal(at(p.length-1,0)?.name,'山');assert.equal(at(0,0)?.name,'山');
+ // A finger may be a little beside it; a label the point is on comes before a near one.
+ assert.equal(at(p.length+5,-14),null);const beside=(a,b)=>[p.tx+a*Math.cos(p.angle)-b*Math.sin(p.angle),p.ty+a*Math.sin(p.angle)+b*Math.cos(p.angle)];assert.equal(peakLabelAt(labels,...beside(p.length+5,-14),8)?.name,'山');
+ const next={...p,name:'隣',tx:p.tx+45},[nx,ny]=beside(20,-14);assert.equal(peakLabelAt([p,next],nx+45,ny,8).name,'隣');assert.equal(peakLabelAt([next,p],nx,ny,8).name,'山');
+ // Inside the label's bounding box but off the text.
+ assert.equal(peakLabelAt(labels,p.box.x+p.box.w-2,p.box.y+p.box.h-2),null);assert.equal(at(p.length+15,-14),null);assert.equal(peakLabelAt([],100,150),null);
 });

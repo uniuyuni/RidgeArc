@@ -40,9 +40,18 @@ export function layoutPeakLabels(peaks,project,w,h,measure,reserved=[]){
   const minX=Math.min(x,lx,...corners.map(p=>p[0])),maxX=Math.max(x,lx,...corners.map(p=>p[0])),minY=Math.min(y,ly,...corners.map(p=>p[1])),maxY=Math.max(y,ly,...corners.map(p=>p[1]));
   const box={x:minX,y:minY,w:maxX-minX,h:maxY-minY};
   if(box.x<3||box.x+box.w>w-3||box.y<24||box.y+box.h>h-28||occupied.some(o=>o.x<box.x+box.w&&o.x+o.w>box.x&&o.y<box.y+box.h&&o.y+o.h>box.y))continue;
-  occupied.push(box);result.push({...p,x,y,tx:x,ty:y,angle,label,distanceLabel,box,side:1,leaderX:lx,leaderY:ly});
+  occupied.push(box);result.push({...p,x,y,length,tx:x,ty:y,angle,label,distanceLabel,box,side:1,leaderX:lx,leaderY:ly});
  }
  return result;
+}
+// The label drawn at a point of the picture: its slanted band of text, or the dot at the
+// summit; within `slop` px of one when the point is on none (a finger).
+export function peakLabelAt(labels,x,y,slop=0){
+ const near=m=>labels.find(p=>{
+  const dx=x-p.tx,dy=y-p.ty,c=Math.cos(p.angle),s=Math.sin(p.angle),a=dx*c+dy*s,b=dy*c-dx*s;
+  return Math.hypot(dx,dy)<=6+m||(a>=-m&&a<=p.length+m&&b>=-28-m&&b<=3+m);
+ });
+ return near(0)??(slop?near(slop):null)??null;
 }
 // Resolver uses official locality results, not invented landmark names.
 // Debounce on the caller; bounded in-memory cache avoids repeated requests.
