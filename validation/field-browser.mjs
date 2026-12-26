@@ -154,6 +154,11 @@ try{
   const centred=()=>pg.evaluate(()=>{const m=document.querySelector('.ridge-marker').getBoundingClientRect(),p=document.getElementById('map').getBoundingClientRect();return Math.hypot(m.x+m.width/2-p.x-p.width/2,m.y+m.height/2-p.y-p.height/2)<12});
   await reset();const names=(await spots()).names;await goes(names[0]);assert.equal(await centred(),true);
   await reset();await goes({...names.at(-1)});
+  // The sun's time over a name (owner 2026-12-26): the name goes up, both stay, and the raised
+  // name is what is double-clicked; the sun itself under it keeps its own double click.
+  await reset();const raised=await pg.evaluate(async()=>{const {solarAt}=await import('/field-engine.mjs'),{state}=window.__fieldLandCheck();
+   for(let t=6.7;t<8;t+=1/60){const s=solarAt(document.getElementById('date').value,t,state.lat,state.lon);if(s.alt<-.5||s.alt>8)continue;state.time=t;dispatchEvent(new Event('resize'));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const p=window.__fieldLandCheck().peaks.find(p=>p.ty<p.y-5);if(p)return {name:p.name,up:p.y-p.ty,length:p.length}}return null});
+  assert.ok(raised&&raised.up<=raised.length,JSON.stringify(raised));before.rest=(await get()).rest;await goes((await spots()).names.find(n=>n.name===raised.name));
   // On a phone showing only the landscape: the map is at the mountain when it is opened.
   await pg.setViewportSize({width:390,height:844});await pg.locator('#prevPage').click();const page=p=>pg.waitForFunction(p=>document.getElementById('stage').dataset.page===p&&!document.querySelector('.stage.switching'),p);await page('ridge');await reset();
   before.rest=(await get()).rest;await goes((await spots()).names[0]);await pg.locator('#nextPage').click();await page('both');assert.equal(await centred(),true);

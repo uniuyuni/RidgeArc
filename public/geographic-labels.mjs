@@ -50,28 +50,49 @@ export function visiblePeaks(catalog,profile,observer){
  }
  return out;
 }
+// How far up the slanted band (its corners) must go to clear every time label, from 0: for
+// one label the overlap is an interval of the shift (separating axes: the two of the label,
+// the two of the band), and its upper end clears it.
+function clearShift(corners,angle,times){
+ const axes=[0,Math.PI/2,angle,angle+Math.PI/2].map(a=>[Math.cos(a),Math.sin(a)].map(v=>Math.abs(v)<1e-12?0:v));
+ const spans=times.map(o=>{
+  let from=-Infinity,to=Infinity;const rect=[[o.x,o.y],[o.x+o.w,o.y],[o.x,o.y+o.h],[o.x+o.w,o.y+o.h]];
+  for(const [u,v] of axes){
+   const p=corners.map(([x,y])=>x*u+y*v),q=rect.map(([x,y])=>x*u+y*v),a=Math.min(...p)-Math.max(...q),b=Math.max(...p)-Math.min(...q);
+   if(v===0){if(a>=0||b<=0)return null;continue}
+   from=Math.max(from,Math.min(a/v,b/v));to=Math.min(to,Math.max(a/v,b/v));
+  }
+  return from<to?[from,to]:null;
+ }).filter(Boolean).sort((a,b)=>a[0]-b[0]);
+ let shift=0;for(const [from,to] of spans)if(from<shift&&to>shift)shift=to;
+ return shift;
+}
+// A name over a time label goes up just past it, joined to its summit by a line (owner
+// 2026-12-26); at most its own length, so that it stays nearer its summit than it is long.
 export function layoutPeakLabels(peaks,project,w,h,measure,reserved=[]){
- const result=[],occupied=[...reserved],angle=-Math.PI/3,c=Math.cos(angle),s=Math.sin(angle);
- // Preserve the original summit priority. Time labels reserve their space first.
+ const result=[],occupied=[],angle=-Math.PI/3,c=Math.cos(angle),s=Math.sin(angle);
+ // Preserve the original summit priority. Names give way to the time labels.
  const sorted=[...peaks].sort((a,b)=>b.alt-a.alt||a.distance-b.distance);
  for(const p of sorted){
   const [x,y]=project(p.az,p.alt);if(x<4||x>w-4||y<20||y>h-28)continue;
   const label=p.name+' '+p.height+'m',distanceLabel=(p.distance/1000).toFixed(1)+'km';
-  const length=Math.max(measure(label),measure(distanceLabel))+12,lx=x+c*length,ly=y+s*length;
+  const length=Math.max(measure(label),measure(distanceLabel))+12;
   const corners=[[0,-28],[length,-28],[0,3],[length,3]].map(([a,b])=>[x+a*c-b*s,y+a*s+b*c]);
-  const minX=Math.min(x,lx,...corners.map(p=>p[0])),maxX=Math.max(x,lx,...corners.map(p=>p[0])),minY=Math.min(y,ly,...corners.map(p=>p[1])),maxY=Math.max(y,ly,...corners.map(p=>p[1]));
+  const shift=clearShift(corners,angle,reserved);if(shift>length)continue;
+  const ty=y-shift,lx=x+c*length,ly=ty+s*length;for(const q of corners)q[1]-=shift;
+  const minX=Math.min(x,lx,...corners.map(p=>p[0])),maxX=Math.max(x,lx,...corners.map(p=>p[0])),minY=Math.min(ty,ly,...corners.map(p=>p[1])),maxY=Math.max(ty,ly,...corners.map(p=>p[1]));
   const box={x:minX,y:minY,w:maxX-minX,h:maxY-minY};
   if(box.x<3||box.x+box.w>w-3||box.y<24||box.y+box.h>h-28||occupied.some(o=>o.x<box.x+box.w&&o.x+o.w>box.x&&o.y<box.y+box.h&&o.y+o.h>box.y))continue;
-  occupied.push(box);result.push({...p,x,y,length,tx:x,ty:y,angle,label,distanceLabel,box,side:1,leaderX:lx,leaderY:ly});
+  occupied.push(box);result.push({...p,x,y,length,tx:x,ty,angle,label,distanceLabel,box,side:1,leaderX:lx,leaderY:ly});
  }
  return result;
 }
 // The label drawn at a point of the picture: its slanted band of text, or the dot at the
-// summit; within `slop` px of one when the point is on none (a finger).
+// summit (not the line between them); within `slop` px of one when the point is on none (a finger).
 export function peakLabelAt(labels,x,y,slop=0){
  const near=m=>labels.find(p=>{
   const dx=x-p.tx,dy=y-p.ty,c=Math.cos(p.angle),s=Math.sin(p.angle),a=dx*c+dy*s,b=dy*c-dx*s;
-  return Math.hypot(dx,dy)<=6+m||(a>=-m&&a<=p.length+m&&b>=-28-m&&b<=3+m);
+  return Math.hypot(x-p.x,y-p.y)<=6+m||(a>=-m&&a<=p.length+m&&b>=-28-m&&b<=3+m);
  });
  return near(0)??(slop?near(slop):null)??null;
 }

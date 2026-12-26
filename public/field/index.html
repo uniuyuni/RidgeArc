@@ -600,7 +600,7 @@ function drawNamedPeaks(c,w,h,reserved=[]){
  c.save();c.font='11px system-ui';c.textAlign='left';c.strokeStyle='#f1e6d0';c.fillStyle='#f1e6d0';c.lineWidth=1;
  const labels=layoutPeakLabels(peakCache.peaks,(az,alt)=>project(az,alt,state,w,h),w,h,t=>c.measureText(t).width,reserved);shownPeaks=labels;
  for(const p of labels){
-  c.beginPath();c.moveTo(p.x,p.y);c.lineTo(p.leaderX,p.leaderY);c.stroke();c.beginPath();c.arc(p.x,p.y,2,0,Math.PI*2);c.fill();
+  c.beginPath();c.moveTo(p.x,p.y);if(p.ty!==p.y)c.lineTo(p.tx,p.ty);c.lineTo(p.leaderX,p.leaderY);c.stroke();c.beginPath();c.arc(p.x,p.y,2,0,Math.PI*2);c.fill();
   c.save();c.translate(p.tx,p.ty);c.rotate(p.angle);c.textBaseline='bottom';c.strokeStyle='#17232d';c.lineWidth=3;c.strokeText(p.label,5,-14);c.strokeText(p.distanceLabel,5,-2);c.fillText(p.label,5,-14);c.fillText(p.distanceLabel,5,-2);c.restore();c.strokeStyle='#f1e6d0';c.lineWidth=1;
  }
  c.font='10px system-ui';c.textAlign='right';c.fillText('山名・標高：国土地理院1003山（加工・同定概算）',w-8,h-34);c.restore();

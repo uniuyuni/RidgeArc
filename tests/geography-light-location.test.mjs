@@ -41,7 +41,6 @@ test('national catalogue contains actual official peaks and excludes false neare
  assert.equal(visiblePeaks(rows,p,origin).length,0);
  const labels=layoutPeakLabels([{name:'山',height:123,alt:2,az:5,distance:1000}],()=>[100,150],400,300,s=>s.length*6);
  assert.equal(labels.length,1);assert.ok(labels[0].leaderY<labels[0].y&&labels[0].leaderX>labels[0].x);assert.equal(labels[0].angle,-Math.PI/3);
- const suppressed=layoutPeakLabels([{name:'山',height:123,alt:2,az:5,distance:1000}],()=>[100,150],400,300,s=>s.length*6,[labels[0].box]);assert.equal(suppressed.length,0);
 });
 test('GSI locality resolver uses safe text and memoizes repeated point',async()=>{
  let calls=0;const resolve=localityResolver({fetcher:async()=>{calls++;return {ok:true,json:async()=>({results:{lv01Nm:'雨晴'}})}}});
@@ -93,7 +92,7 @@ test('a mountain label is found on its slanted text and summit dot, not beside t
  assert.equal(at(p.length/2,-14)?.name,'山');assert.equal(at(p.length-1,0)?.name,'山');assert.equal(at(0,0)?.name,'山');
  // A finger may be a little beside it; a label the point is on comes before a near one.
  assert.equal(at(p.length+5,-14),null);const beside=(a,b)=>[p.tx+a*Math.cos(p.angle)-b*Math.sin(p.angle),p.ty+a*Math.sin(p.angle)+b*Math.cos(p.angle)];assert.equal(peakLabelAt(labels,...beside(p.length+5,-14),8)?.name,'山');
- const next={...p,name:'隣',tx:p.tx+45},[nx,ny]=beside(20,-14);assert.equal(peakLabelAt([p,next],nx+45,ny,8).name,'隣');assert.equal(peakLabelAt([next,p],nx,ny,8).name,'山');
+ const next={...p,name:'隣',x:p.x+45,tx:p.tx+45},[nx,ny]=beside(20,-14);assert.equal(peakLabelAt([p,next],nx+45,ny,8).name,'隣');assert.equal(peakLabelAt([next,p],nx,ny,8).name,'山');
  // Inside the label's bounding box but off the text.
  assert.equal(peakLabelAt(labels,p.box.x+p.box.w-2,p.box.y+p.box.h-2),null);assert.equal(at(p.length+15,-14),null);assert.equal(peakLabelAt([],100,150),null);
 });
@@ -110,4 +109,26 @@ test('Fuji is named when another part of its crater rim is the skyline, not when
  // A mountain 5 km before it as high in the sky: not Fuji. Nor another mountain by its near top.
  assert.equal(scene([[951,50000,3.03],[952,50000,3.03],[953,50000,3.03],[954,50000,3.03]]).length,0);
  assert.deepEqual(scene([[951,54640,3.0252],[952,54535,3.0349],[953,54565,3.0291],[954,54670,3.016]],['別の山',...fuji.slice(1)]).map(x=>x.name),[fuji[0]]);
+});
+
+test('a mountain name goes up just past a time label, and only then',()=>{
+ const peak={name:'富士山',height:3776,alt:2,az:5,distance:55000},lay=(times,at=[200,250],peaks=[peak])=>layoutPeakLabels(peaks,(az)=>az===5?at:[at[0]+4,at[1]+2],400,300,s=>s.length*10,times);
+ const [free]=lay([]),time=(x,y)=>({x,y,w:37,h:18});
+ assert.deepEqual([free.tx,free.ty],[200,250]);
+ // In the empty corner of the name's bounding box: the name stays where it is.
+ const corner=time(free.box.x+free.box.w-37,free.box.y+free.box.h-18);assert.deepEqual(lay([corner]),[free]);
+ // On the text: up by the least that clears it, everything but the summit with it.
+ const on=time(180,210),[p]=lay([on]),shift=free.ty-p.ty;assert.ok(shift>0&&shift<=p.length,shift);
+ assert.deepEqual([p.x,p.y,p.tx],[200,250,200]);assert.ok(Math.abs(free.leaderY-p.leaderY-shift)<1e-9&&Math.abs(free.box.y-p.box.y-shift)<1e-9);
+ const inside=(q,up)=>{for(let x=on.x+.05;x<on.x+on.w;x+=.45)for(let y=on.y+.05;y<on.y+on.h;y+=.45){const dx=x-q.tx,dy=y-(free.ty-up),c=Math.cos(q.angle),s=Math.sin(q.angle),a=dx*c+dy*s,b=dy*c-dx*s;if(a>0&&a<q.length&&b>-28&&b<3)return true}return false};
+ assert.equal(inside(p,shift),false);assert.equal(inside(p,shift-2),true);
+ // The place to click goes along: the text and the summit's dot, not the line between.
+ const mid=[p.tx+p.length/2*Math.cos(p.angle)+14*Math.sin(p.angle),p.ty+p.length/2*Math.sin(p.angle)-14*Math.cos(p.angle)];
+ assert.equal(peakLabelAt([p],...mid)?.name,'富士山');assert.equal(peakLabelAt([p],200,250)?.name,'富士山');assert.equal(peakLabelAt([p],203,250-shift/2),null);
+ // Two labels one above the other are both cleared; too far up or off the top: left out.
+ const [two]=lay([on,time(180,p.ty-40)]);assert.ok(!two||two.ty<p.ty);
+ assert.equal(lay(Array.from({length:12},(_,i)=>time(180,230-i*18))).length,0);
+ assert.equal(lay([time(180,110)],[200,150]).length,0);
+ // Two names on each other: the higher one only, as before.
+ assert.deepEqual(lay([],undefined,[{...peak,name:'低い山',alt:1,az:6},peak]).map(q=>q.name),['富士山']);
 });
