@@ -1,6 +1,6 @@
 // Painterly colouring of the silhouette landscape (design 4.4). Display only:
 // colours and overlays; the measured geometry and every analysis stay as they are.
-import {skyRGB} from './clear-sky.mjs';
+import {skyRGB,nightWeight,withNight} from './clear-sky.mjs';
 // A 2D canvas on the page, or an OffscreenCanvas in a worker (the painted terrain is
 // drawn in terrain-paint-worker.mjs).
 const newCanvas=()=>typeof document!=='undefined'?document.createElement('canvas'):new OffscreenCanvas(1,1);
@@ -18,7 +18,7 @@ export const PAINT_STYLES={
  // sunlit and shaded sides by the ridges running down, a snow cap above the snow line.
  layers:{label:'夕景の層',evening:[[0,[20,24,58]],[.62,[30,34,84]],[.9,[106,84,134]],[1,[168,120,130]]],day:[[0,[28,34,60]],[.62,[52,58,96]],[.9,[96,102,140]],[1,[146,156,184]]],
   // Full daylight: green nearby to blue-gray far off; rock: small rocks in the sea.
-  noon:[[0,[86,112,72]],[.45,[98,128,104]],[.75,[122,150,154]],[1,[164,188,208]]],rock:[134,126,114],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
+  noon:[[0,[86,112,72]],[.45,[98,128,104]],[.75,[122,150,154]],[1,[164,188,208]]],rock:[134,126,114],night:[[0,[8,12,25]],[.6,[12,19,36]],[1,[19,28,49]]],veil:[150,118,176],veilMix:.45,snow:[236,230,246],warm:[255,170,120],cool:[70,80,150]}
 };
 
 // Sunlight colour from the sun's altitude: white high, orange to red near the horizon.
@@ -35,10 +35,10 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // Low sun: the evening veil is strongest; by day distance fades toward the plain sky.
  const low=clamp(1-(sun.alt-2)/18,0,1),day=dayWeight(sun.alt);
  // Sky light fades through twilight: with no light at all the land is nearly black.
- const dusk=.06+.94*clamp((sun.alt+8)/10,0,1);
+ const night=nightWeight(sun.alt),dusk=(.06+.94*clamp((sun.alt+8)/10,0,1))*(1-night)+.7*night;
  // Sky colour just above the horizon toward an azimuth (interpolated between whole
  // degrees, so it never steps), veiled toward a cool tint: what distance fades into.
- const skyAt=k=>{let c=hazes.get(k);if(!c){c=mix(skyRGB({az:k,alt:1,sunAz:sun.az,sunAlt:sun.alt,height:Math.max(0,eye)}),style.veil,style.veilMix*(.35+.65*low));hazes.set(k,c)}return c};
+ const skyAt=k=>{let c=hazes.get(k);if(!c){c=mix(withNight(skyRGB({az:k,alt:1,sunAz:sun.az,sunAlt:sun.alt,height:Math.max(0,eye)}),1,night),style.veil,(1-night)*style.veilMix*(.35+.65*low));hazes.set(k,c)}return c};
  const haze=az=>{const k=Math.floor(az),f=az-k;return mix(skyAt(k),skyAt(k+1),f)};
  // Snow line by month (display only): winter months from about 2,300 m.
  const month=+(String(date??'').slice(5,7))||0,snowLine=[0,2300,2300,2400,2800,3300,Infinity,Infinity,Infinity,Infinity,3300,2700,2400][month]??Infinity;
@@ -60,6 +60,7 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
   const top=mix(body,light.map(v=>Math.max(v,1)),.12*up*(.4+.6*low)*(.35+.65*t)).map(v=>Math.min(255,v*1.08*dusk)),bottom=body.map(v=>v*(.66+.16*day)*dusk);
   // Snow is bright when the sun is behind the observer, in shade when it is backlit.
   const front=(1-Math.cos((sun.az-view.az)*DEG))/2,snow=mix(mix(style.snow,light.map(v=>Math.max(v,1)),.28*up*low),body,.05+.15*t).map(v=>v*(.62+.38*Math.max(front,.5)*up)*Math.max(dusk,.08));
+  if(night){const land=ramp(style.night,t),n=(c,k)=>mix(c,land.map(v=>v*k),night);return {top:n(top,1.12),bottom:n(bottom,.72),snow:n(snow,1.5)}}
   return {top,bottom,snow};
  }
  // Strength of the sunlit and shaded sides: stronger when the sun is to the side. Near
@@ -89,7 +90,7 @@ export function paintContext(name,view,sun,eye,date=null,shading=true,shadow=nul
  // and darker still toward a low sun, so backlit far ranges stay readable against the
  // bright sky as in the sample (silhouettes in haze).
  const veilColor=az=>{const back=Math.max(0,Math.cos((sun.az-az)*DEG)),k=.8-.28*back*low*up;return haze(az).map(v=>v*k)};
- return {style,day,veilColor,depthT,setDepthRange,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,water,light,sun,shadowMargin,shadowKey:shadow?.key??''};
+ return {style,day,night,dusk,veilColor,depthT,setDepthRange,tone,veilAt,glowStrength,glowColor,sideAt:distance=>shading?sideAt(distance):0,snowLine,water,light,sun,shadowMargin,shadowKey:shadow?.key??''};
 }
 // Reflection on water (design: the sky and the sun mirrored, faint): the clear sky at
 // the mirrored altitude on a coarse grid, a soft mirrored sun, limited to visible water.
@@ -97,7 +98,7 @@ export function drawReflection(c,waterMask,w,h,az0,degree,horizonY,sun,sunX,sunY
  if(!(horizonY<h))return;
  const gw=48,gh=24,top=Math.max(0,horizonY),small=new OffscreenCanvas(gw,gh),sg=small.getContext('2d'),img=sg.createImageData(gw,gh);
  for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){
-  const y=top+(j+.5)/gh*(h-top),x=(i+.5)/gw*w,alt=Math.max(.2,(y-horizonY)/degree),rgb=skyRGB({az:az0+x/degree,alt,sunAz:sun.az,sunAlt:sun.alt,height:0}),k=(j*gw+i)*4;
+  const y=top+(j+.5)/gh*(h-top),x=(i+.5)/gw*w,alt=Math.max(.2,(y-horizonY)/degree),rgb=withNight(skyRGB({az:az0+x/degree,alt,sunAz:sun.az,sunAlt:sun.alt,height:0}),alt,nightWeight(sun.alt)),k=(j*gw+i)*4;
   img.data[k]=rgb[0];img.data[k+1]=rgb[1];img.data[k+2]=rgb[2];img.data[k+3]=255;
  }
  sg.putImageData(img,0,0);

@@ -35,9 +35,10 @@ export function visibility(profile,s){
  return visibilityEstimate(s,a=>horizon(profile,a),a=>directionComplete(profile,a));
 }
 export function solarAt(date,t,lat,lon){return sunPosition(date,t*60,lat,lon)}
-export function dayAnalysis(profile,date,lat,lon){
+// position: sunPosition, or moonPosition for the Moon.
+export function dayAnalysis(profile,date,lat,lon,position=sunPosition){
  const evaluate=m=>{
-  const s=sunPosition(date,m,lat,lon);
+  const s=position(date,m,lat,lon);
   // A body below the astronomical horizon may still be seen from a high
   // viewpoint; only reject below the spherical reference horizon of that eye.
   const v=visibility(profile,s);
