@@ -97,3 +97,17 @@ test('a mountain label is found on its slanted text and summit dot, not beside t
  // Inside the label's bounding box but off the text.
  assert.equal(peakLabelAt(labels,p.box.x+p.box.w-2,p.box.y+p.box.h-2),null);assert.equal(at(p.length+15,-14),null);assert.equal(peakLabelAt([],100,150),null);
 });
+
+test('Fuji is named when another part of its crater rim is the skyline, not when hidden',()=>{
+ const fuji=['富士山＜剣ヶ峯＞',3776,35.360738,138.727373],takao={lat:35.62533,lon:139.24371,height:600.3},summit=targetDirection(takao,{lat:fuji[2],lon:fuji[3],height:fuji[1]});
+ const scene=(rows,...at)=>{const p={surfaces:Array.from({length:1440},()=>({segments:[]})),total:Array(1440).fill(null)};for(const [i,distance,alt] of rows){p.surfaces[i].peak={distance};p.total[i]=alt}return visiblePeaks([fuji,...at],p,takao)};
+ // The rays measured from Takao (2026-12-26): the rim's near side, 500-700 m before the summit.
+ const [p]=scene([[951,54640,3.0252],[952,54535,3.0349],[953,54565,3.0291],[954,54670,3.016]]);
+ assert.equal(p?.name,fuji[0]);assert.deepEqual([p.height,p.lat,p.lon,p.distance],[...fuji.slice(1),summit.distance]);
+ assert.ok(Math.abs(p.az-238.43)<.1&&Math.abs(p.alt-3.05)<.02,p.az+'/'+p.alt);
+ // The far side itself on the skyline: at the summit, as before.
+ const [q]=scene([[951,55233,3.04],[952,55233,3.04]]);assert.equal(q.az,summit.az);assert.equal(q.alt,summit.alt);
+ // A mountain 5 km before it as high in the sky: not Fuji. Nor another mountain by its near top.
+ assert.equal(scene([[951,50000,3.03],[952,50000,3.03],[953,50000,3.03],[954,50000,3.03]]).length,0);
+ assert.deepEqual(scene([[951,54640,3.0252],[952,54535,3.0349],[953,54565,3.0291],[954,54670,3.016]],['別の山',...fuji.slice(1)]).map(x=>x.name),[fuji[0]]);
+});
