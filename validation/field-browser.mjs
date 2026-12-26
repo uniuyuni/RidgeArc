@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -124,6 +124,63 @@ try{
   await pg.locator('#placeGo').click();await rows.first().waitFor();await clear('low phone candidates');await rows.first().click();
   assert.equal(await pg.evaluate(()=>{const m=document.querySelector('.ridge-marker').getBoundingClientRect(),s=document.getElementById('placeSearch').getBoundingClientRect(),p=document.querySelector('.mapPane').getBoundingClientRect();return m.top>=s.bottom&&m.bottom<=p.bottom}),true);
   await context.unroute('https://msearch.gsi.go.jp/**');assert.deepEqual(errs,[]);console.log('Place search: requests',asked.length);await pg.close()}
+ // A mountain's name in the landscape (owner 2026-12-26): double-clicked, the shooting point
+ // goes to its summit. On the flat fixture the mountains are points of the ground 2 km off.
+ if(!live&&want('names')){const pg=await context.newPage(),errs=[];pg.on('pageerror',e=>errs.push(e.message));
+  const at={lat:36.81668,lon:137.03949},peaks=Array.from({length:7},(_,i)=>{const a=(113.4+i)*Math.PI/180;return ['検証峰'+i,1,at.lat+2000*Math.cos(a)/111195,at.lon+2000*Math.sin(a)/111195/Math.cos(at.lat*Math.PI/180)]});
+  await pg.route('**/data/gsi-mountains.json',r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({peaks})}));
+  await pg.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');await pg.waitForFunction(()=>window.__fieldTiming?.drawnAt,null,{timeout:120000*TS});
+  const reset=async()=>{await pg.evaluate(p=>{const {state}=window.__fieldLandCheck();Object.assign(state,p,{time:423/60,az:116.6,pitch:2.5,fov:9});state.layers.add('山名・標高');window.dispatchEvent(new Event('resize'))},at);await pg.waitForFunction(()=>{const {profile,peaks}=window.__fieldLandCheck();return profile&&profile.stage!=='coarse'&&peaks.length>1},null,{timeout:120000*TS})};
+  const get=()=>pg.evaluate(()=>{const {lat,lon,time,az,pitch,fov}=window.__fieldLandCheck().state;return {point:[lat,lon],rest:[time,az,pitch,fov,document.getElementById('date').value]}});
+  // Points of the page: the middle of each drawn name, one where a name and the sun's path
+  // meet, one on the path clear of the names, and the sun.
+  const spots=()=>pg.evaluate(async()=>{const {solarAt,project}=await import('/field-engine.mjs'),{peakLabelAt}=await import('/geographic-labels.mjs'),{state,peaks}=window.__fieldLandCheck(),r=document.getElementById('ridge').getBoundingClientRect(),abs=([x,y])=>[r.x+x,r.y+y];
+   const xy=t=>{const s=solarAt(document.getElementById('date').value,t,state.lat,state.lon);return project(s.az,s.alt,state,r.width,r.height)},sun=xy(state.time);let cross=null,free=null;
+   for(let t=6.5;t<9;t+=1/60){const q=xy(t);if(q[0]<10||q[0]>r.width-10||q[1]<10||q[1]>r.height-40||Math.hypot(q[0]-sun[0],q[1]-sun[1])<60)continue;if(peakLabelAt(peaks,...q))cross??=abs(q);else if(!peakLabelAt(peaks,...q,20))free??=abs(q)}
+   return {names:peaks.map(p=>({name:p.name,lat:p.lat,lon:p.lon,at:abs([p.tx+p.length/2*Math.cos(p.angle)+14*Math.sin(p.angle),p.ty+p.length/2*Math.sin(p.angle)-14*Math.cos(p.angle)])})),cross,free,sun:abs(sun)}});
+  await reset();const before=await get(),q=await spots();assert.ok(q.cross&&q.free,'a name on the sun path: '+JSON.stringify(q));
+  // One click, two clicks on different names, slow clicks: nothing moves, nor the time where
+  // the name lies on the sun's path.
+  await pg.mouse.click(...q.cross);await pg.waitForTimeout(500);await pg.mouse.click(...q.names[0].at);await pg.mouse.click(...q.names[1].at);await pg.waitForTimeout(500);await pg.mouse.click(...q.names[1].at);await pg.waitForTimeout(500);assert.deepEqual(await get(),before);
+  await pg.mouse.move(...q.names[0].at);assert.equal(await pg.locator('#ridge').evaluate(e=>e.style.cursor),'pointer');
+  // Drags from a name look around as before.
+  for(let i=0;i<2;i++){const p=(await spots()).names.find(n=>n.name===q.names[0].name)?.at??q.names[0].at;await pg.mouse.move(...p);await pg.mouse.down();await pg.mouse.move(p[0]+20,p[1],{steps:3});await pg.mouse.up()}
+  let now=await get();assert.deepEqual(now.point,before.point);assert.notEqual(now.rest[1],before.rest[1]);
+  // The sun's path and the sun's double click as before.
+  await reset();await pg.mouse.click(...q.free);now=await get();assert.notEqual(now.rest[0],before.rest[0]);assert.deepEqual(now.point,before.point);
+  await reset();for(let i=0;i<3&&await pg.locator('#solarLoupe').isHidden();i++){await pg.waitForTimeout(500);await pg.mouse.dblclick(...q.sun)}/* (again: the second click may come late on a loaded machine) */assert.equal(await pg.locator('#solarLoupe').isHidden(),false);assert.deepEqual((await get()).point,before.point);await pg.locator('#closeLoupe').click();
+  // Double click: there, with the map; date, time, direction and field of view stay.
+  const goes=async target=>{await pg.mouse.dblclick(...target.at);const after=await get();assert.deepEqual(after.point,[target.lat,target.lon]);assert.deepEqual(after.rest,before.rest)};
+  const centred=()=>pg.evaluate(()=>{const m=document.querySelector('.ridge-marker').getBoundingClientRect(),p=document.getElementById('map').getBoundingClientRect();return Math.hypot(m.x+m.width/2-p.x-p.width/2,m.y+m.height/2-p.y-p.height/2)<12});
+  await reset();const names=(await spots()).names;await goes(names[0]);assert.equal(await centred(),true);
+  await reset();await goes({...names.at(-1)});
+  // The sun's time over a name (owner 2026-12-26): the name goes up, both stay, and the raised
+  // name is what is double-clicked; the sun itself under it keeps its own double click.
+  await reset();const raised=await pg.evaluate(async()=>{const {solarAt}=await import('/field-engine.mjs'),{state}=window.__fieldLandCheck();
+   for(let t=6.7;t<8;t+=1/60){const s=solarAt(document.getElementById('date').value,t,state.lat,state.lon);if(s.alt<-.5||s.alt>8)continue;state.time=t;dispatchEvent(new Event('resize'));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const p=window.__fieldLandCheck().peaks.find(p=>p.ty<p.y-5);if(p)return {name:p.name,up:p.y-p.ty,length:p.length}}return null});
+  assert.ok(raised&&raised.up<=raised.length,JSON.stringify(raised));before.rest=(await get()).rest;await goes((await spots()).names.find(n=>n.name===raised.name));
+  // On a phone showing only the landscape: the map is at the mountain when it is opened.
+  await pg.setViewportSize({width:390,height:844});await pg.locator('#prevPage').click();const page=p=>pg.waitForFunction(p=>document.getElementById('stage').dataset.page===p&&!document.querySelector('.stage.switching'),p);await page('ridge');await reset();
+  before.rest=(await get()).rest;await goes((await spots()).names[0]);await pg.locator('#nextPage').click();await page('both');assert.equal(await centred(),true);
+  assert.deepEqual(errs,[]);console.log('Mountain names: drawn',names.length);await pg.close()}
+ // While the GPU picture loads, a 2D one stands in. With the same key it must not stay, or
+ // come back at the same time later (16:12 at Mt Takao: Mt Fuji's shading changed at once).
+ // The GPU module is a stub filled with one colour, let in only after the 2D picture is up.
+ if(!live&&want('standin')){
+  const page=await context.newPage();let release;const held=new Promise(r=>release=r);
+  await page.route('**/gl-terrain.mjs',async route=>{await held;await route.fulfill({contentType:'text/javascript',body:`export const softwareGL=()=>'';
+export function createGLTerrain(){const canvas=document.createElement('canvas');return new Proxy({canvas,lost:()=>false,unitsLevels:()=>null,draw(p){canvas.width=p.w;canvas.height=p.h;const g=canvas.getContext('2d');g.fillStyle='#00ff00';g.fillRect(0,p.h*.6,p.w,p.h*.4);return canvas}},{get:(o,k)=>o[k]??(()=>false)})}`})});
+  await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=takao');
+  await page.waitForFunction(()=>window.__fieldLandCheck?.().profile?.stage==='final'&&!/^(moved|pending)$/.test(document.querySelector('#ridge').dataset.terrainKey??'pending'),null,{timeout:120000*TS});
+  const green=()=>page.evaluate(()=>{const c=document.querySelector('#ridge'),d=c.getContext('2d').getImageData(c.width*.2,c.height*.8,1,1).data;return d[1]>200&&d[0]<60&&d[2]<60});
+  const key=await page.locator('#ridge').getAttribute('data-terrain-key');assert.equal(await green(),false,'the 2D picture stands in first');
+  release();await page.evaluate(()=>{window.__fieldLandCheck().state.time=971/60;window.dispatchEvent(new Event('resize'))});await page.waitForFunction(()=>window.__glStats.base.length>0,null,{timeout:60000*TS});await page.waitForTimeout(600);
+  const seen=[];for(const m of [971,972,971,972]){await page.evaluate(m=>{window.__fieldLandCheck().state.time=m/60;window.dispatchEvent(new Event('resize'));return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))},m);seen.push(await green())}
+  assert.equal(await page.locator('#ridge').getAttribute('data-terrain-key'),key,'back at the time of the 2D picture');
+  console.log('GPU picture after the 2D one stood in (16:11, 16:12, 16:11, 16:12):',seen.join(' '));
+  assert.deepEqual(seen,[true,true,true,true],'the GPU picture is drawn at every time');
+  await page.close();
+ }
  if(want('main')){ const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();
