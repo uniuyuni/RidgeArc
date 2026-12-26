@@ -26,14 +26,28 @@ export function chordHeight(fromHeight,toHeight,distance,along){
 // on, not something in front of it. With a target at 0 m they always graze
 // the line and read as unknown or blocked. Relief farther out still blocks.
 export const TARGET_FOOTPRINT=10;
+// A sample with no height (water the sea test misses: a harbour, a river mouth; owner
+// 2026-12-26, one or two such pixels left most Miura-Fuji lines unknown) is bounded by the
+// known samples either side within GAP_REACH: at most 5 m above them where both are low
+// coast (10 m or less, gap under 500 m), else 5 m plus half the gap's width (no ground
+// steeper than 1:2 inside it). gapTop: that bound, or null where it cannot be set.
+export const GAP_REACH=2000;
+export function gapTop(samples,k){
+ const side=dir=>{for(let j=k+dir;j>=0&&j<samples.length;j+=dir){const q=samples[j],dd=Math.abs(q.distance-samples[k].distance);if(dd>GAP_REACH)return null;if(Number.isFinite(q.height))return {h:q.height,dd}}return null};
+ const a=side(-1),b=side(1);if(!a||!b)return null;
+ const top=Math.max(a.h,b.h),span=Math.max(a.dd,b.dd);
+ return top+(top<=10&&span<=500?5:5+.5*span);
+}
 export function finiteLOS(from,to,samples,{margin=.25,targetFootprint=TARGET_FOOTPRINT}={}){
  const direction=targetDirection(from,to);
  if(![from.height,to.height,direction.distance].every(Number.isFinite)||direction.distance<=0)return {status:'unknown',direction,clearance:null,missing:0};
  let minimum=Infinity,obstruction=null,missing=0;
- for(const s of samples){
+ for(let k=0;k<samples.length;k++){const s=samples[k];
   if(!(s.distance>0&&s.distance<direction.distance-targetFootprint))continue;
-  if(!Number.isFinite(s.height)){missing++;continue}
+  if(!Number.isFinite(s.height)){const top=gapTop(samples,k);if(top==null||chordHeight(from.height,to.height,direction.distance,s.distance)-top<=margin)missing++;continue}
   const clearance=chordHeight(from.height,to.height,direction.distance,s.distance)-s.height;
+  // (a height from the coarser DEM, approx, can clear the line but never block it)
+  if(s.approx){if(clearance<=margin)missing++;continue}
   if(clearance<minimum){minimum=clearance;obstruction=s.distance}
  }
  return {status:minimum< -margin?'blocked':missing||minimum<=margin||!Number.isFinite(minimum)?'unknown':'sample-clear',direction,clearance:Number.isFinite(minimum)?minimum:null,obstruction,missing};

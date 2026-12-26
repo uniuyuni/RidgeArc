@@ -2,9 +2,9 @@ import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers,concatPacked} from './profile-flat.mjs';
 import {slopeUnits} from './slope-units.mjs';
 import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
-import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,RIDGE_POLICY} from './adaptive-terrain.mjs';
+import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,findSkylinePeaks,peakZoom,RIDGE_POLICY,PEAK_POLICY} from './adaptive-terrain.mjs';
 import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpackBase,packRefined,unpackRefined} from './ray-store.mjs';
-import {DEG,clamp,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
+import {DEG,clamp,angleDelta,farReach,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
 import {shadowMargins,shadowMarginsAt,shiftedGrid} from './terrain-shadow.mjs';
@@ -26,7 +26,11 @@ const bands=[
  {start:805,end:1000,inc:5,quality:'near'},
  {start:1010,end:2000,inc:10,quality:'near'},
  {start:2025,end:8000,inc:40,quality:'mid'},
- {start:8080,end:70000,inc:180,quality:'far'}
+ {start:8080,end:70000,inc:180,quality:'far'},
+ // Beyond 70 km out to where 3,776 m sinks below the horizon (owner, 2026-12-25; design
+ // docs/far-terrain-design-2026-12-25.md): only what can show above it is read.
+ {start:70500,end:150000,inc:500,quality:'xfar'},
+ {start:150800,end:342400,inc:800,quality:'xfar'}
 ];
 const sourcePlan=[
  {id:'dem1a_png',name:'1m',z:17,groups:['fine'],smooth:true,minD:2},
@@ -38,6 +42,28 @@ const sourcePlan=[
  {id:'dem_png',name:'遠景',z:12,groups:['far'],smooth:false,minD:0}
 ];
 
+// Far samples (group xfar): not read past dmax (the eye's horizon plus where 3,776 m sinks
+// below it: height 0, below the horizon); the rest from the z9 DEM (z8 beyond 150 km: a
+// pixel ~250 / 500 m against the 500 / 800 m step; few tiles, as the network is the cost). Where the land can show above the
+// horizon (within 300 m of the height needed there) and at a crest along the ray, the
+// highest of the sample and two points a third of a step either side, so a summit between samples is not cut down (the
+// skyline's summits are then read finely by the ridge refinement). No data: the sea.
+let farMs=null;const R_EARTH=6371000,XFAR={id:'dem_png',name:'遠方',z:9,groups:['xfar'],smooth:false,minD:0},XFAR2={id:'dem_png',name:'遠方2',z:8,groups:['xfar2'],smooth:false,minD:0};
+export const farLimits=groundH=>farReach(Math.max(0,groundH??0)+50);
+async function resolveFar(samples,ground,stats,isCurrent,requests){
+ const t0=now(),{dh,dmax}=farLimits(ground.h),near=[],idx=[];
+ for(let j=0;j<samples.length;j++){const p=samples[j];if(p.group!=='xfar'||p.h!=null||p.farDone)continue;p.farDone=true;if(p.d>dmax){p.h=0;continue}p.group=p.d<=150000?'xfar':'xfar2';near.push(p);idx.push(j)}
+ if(!near.length)return;
+ await resolveSamples(near,ground,XFAR,stats,isCurrent,requests);if(!isCurrent())return;await resolveSamples(near,ground,XFAR2,stats,isCurrent,requests);if(!isCurrent())return;
+ const t1=now(),subs=[];
+ for(let k=0;k<near.length;k++){const p=near[k];if(p.h==null)continue;const need=p.d>dh?(p.d-dh)**2/(2*R_EARTH):0;if(p.h+300<need)continue;
+  const j=idx[k],a=samples[j-1],b=samples[j+1];if(a?.az===p.az&&a.h>p.h||b?.az===p.az&&b.h>p.h)continue;
+  for(const q of [a,b]){if(!q||q.az!==p.az||!(q.d>=70000))continue;const u=1/3;subs.push({lat:p.lat+(q.lat-p.lat)*u,lon:p.lon+(q.lon-p.lon)*u,d:p.d+(q.d-p.d)*u,group:p.group,h:null,of:p})}}
+ await resolveSamples(subs,ground,XFAR,stats,isCurrent,requests);if(!isCurrent())return;await resolveSamples(subs,ground,XFAR2,stats,isCurrent,requests);
+ for(const q of subs)if(q.h!=null&&q.h>q.of.h)q.of.h=q.h;
+ for(const p of near)p.group='xfar';
+ farMs={read:t1-t0,subs:now()-t1,n:near.length,read_n:subs.length};
+}
 function lookup(p,loaded,source){const a=loaded.get(source+'/'+p.key);return a?decodeElevation(a[p.i],a[p.i+1],a[p.i+2]):null}
 function stencil(sample,source){
  return source.smooth?elevationStencil(sample.lat,sample.lon,source.z):[{...tilePixel(sample.lat,sample.lon,source.z),w:1}];
@@ -176,7 +202,7 @@ async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true,onCoars
   for(const band of bands){
    for(let d=band.start;d<=band.end;d+=band.inc){
     const [lat,lon]=destination(target.lat,target.lon,i*step,d);
-    const p={lat,lon,d,group:band.quality,h:null};samples.push(p);row.push(p);
+    const p={lat,lon,d,group:band.quality,h:null,az:i*step};samples.push(p);row.push(p);
    }
   }rays.push(row);
   if(i%120===119){await new Promise(r=>setTimeout(r,0));if(!isCurrent())return null;}
@@ -186,6 +212,7 @@ async function loadTerrain(target,isCurrent,rayCount=N,includeWater=true,onCoars
  if(onCoarse){const coarseStart=now(),coarse=await coarseTerrain(target,rays,samples,distances,ground,stats,isCurrent,requests);addTime('stage','coarse',now()-coarseStart);if(!isCurrent())return null;if(coarse)await onCoarse(coarse)}
  for(const source of sourcePlan){if(!isCurrent())return null;await resolveSamples(samples,ground,source,stats,isCurrent,requests);}
  if(!isCurrent())return null;
+ await resolveFar(samples,ground,stats,isCurrent,requests);if(!isCurrent())return null;
  if(isCurrent())await seaGround(ground,requests);
  if(ground.h==null)throw Error(firstTileError?'観測地点の標高が取得できません：'+firstTileError:'観測地点の標高が取得できません。DEM収録範囲外または欠損です。');
  const waterStart=now();
@@ -210,7 +237,7 @@ function partRequests(st,isCurrent){return {onFailure:e=>{st.failedTiles++;st.fi
 const coarseIndex=distances=>[...distances.keys()].filter(i=>{const d=distances[i];return d>bands[0].end||d%10===0});
 function partRays(target,from,to){
  const rays=[],samples=[],distances=Float64Array.from(bands.flatMap(b=>Array.from({length:Math.floor((b.end-b.start)/b.inc)+1},(_,i)=>b.start+i*b.inc)));
- for(let i=from;i<to;i++){const row=[];for(const band of bands)for(let d=band.start;d<=band.end;d+=band.inc){const [lat,lon]=destination(target.lat,target.lon,i*step,d);const p={lat,lon,d,group:band.quality,h:null};samples.push(p);row.push(p)}rays.push(row)}
+ for(let i=from;i<to;i++){const row=[];for(const band of bands)for(let d=band.start;d<=band.end;d+=band.inc){const [lat,lon]=destination(target.lat,target.lon,i*step,d);const p={lat,lon,d,group:band.quality,h:null,az:i*step};samples.push(p);row.push(p)}rays.push(row)}
  return {rays,samples,distances};
 }
 export async function handlePartRequest(d){
@@ -238,13 +265,18 @@ export async function handlePartRequest(d){
  if(!d.nearLimit&&st.nearOnly){st.failedTiles=0;st.firstTileError=null;st.nearOnly=false}
  if(d.nearLimit)st.nearOnly=true;
  const own=d.nearLimit?st.samples.filter(p=>p.d<=d.nearLimit):st.samples;
- for(const source of sourcePlan){await resolveSamples(own,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return null}
+ // The far samples are read alongside the near ones (their tiles are others; the wait is
+ // mostly the network), so the far part adds little to the time.
+ const tNear=now();let tn=0,tf=0;
+ await Promise.all([(async()=>{for(const source of sourcePlan){await resolveSamples(own,st.ground,source,st.stats,isCurrent,requests);if(!isCurrent())return}tn=now()-tNear})(),
+  resolveFar(own,st.ground,st.stats,isCurrent,requests).then(()=>{tf=now()-tNear})]);
+ if(!isCurrent())return null;st.ms={near:tn,far:tf,...farMs};
  const water=includeWater&&!d.nearLimit?await resolveWater(st.rays,st.ground,st.distances,isCurrent,requests):null;
  if(!isCurrent())return null;
  const heights=new Float64Array(st.rays.length*n),complete=new Uint8Array(st.rays.length);let valid=0,count=0;
  st.rays.forEach((row,r)=>{let rv=0,rc=0;row.forEach((p,i)=>{heights[r*n+i]=p.h??NaN;if(p.d<10&&p.h==null||d.nearLimit&&p.d>d.nearLimit)return;count++;rc++;if(p.h!=null){valid++;rv++}});complete[r]=rc>0&&rv===rc?1:0});
  if(!d.nearLimit)partStates.delete(from);
- return {heights,complete,water,valid,count,stats:st.stats,failedTiles:st.failedTiles,firstTileError:st.firstTileError};
+ return {heights,complete,water,valid,count,stats:st.stats,failedTiles:st.failedTiles,firstTileError:st.firstTileError,ms:st.ms};
 }
 // ---- Fine rays for the picture only (owner, 2026-12-23): directions every 0.05 deg over
 // the view and its surroundings, so layer ends, face directions and cast shadows fall
@@ -263,8 +295,9 @@ export async function fineHeights(d){
   const samples=[],slot=[];
   // Beyond 8 km (180 m apart) each height is the highest of three points across its
   // step (-60, 0, +60 m): a summit between samples is not cut down (display only).
-  for(let r=r0;r<Math.min(d.idx.length,r0+24);r++){const az=d.idx[r]*FINE;dist.forEach(([x,q],i)=>{if(x<FINE_FROM)return;for(const o of x>=8080?[-60,0,60]:[0]){const [lat,lon]=destination(target.lat,target.lon,az,x+o);samples.push({lat,lon,d:x+o,group:q,h:null});slot.push(r*n+i)}})}
+  for(let r=r0;r<Math.min(d.idx.length,r0+24);r++){const az=d.idx[r]*FINE;dist.forEach(([x,q],i)=>{if(x<FINE_FROM)return;for(const o of q==='xfar'?[0]:x>=8080?[-60,0,60]:[0]){const [lat,lon]=destination(target.lat,target.lon,az,x+o);samples.push({lat,lon,d:x+o,group:q,h:null,az});slot.push(r*n+i)}})}
   for(const source of FINE_PLAN){await resolveSamples(samples,ground,source,{},isCurrent,requests);if(!isCurrent())return null}
+  await resolveFar(samples,ground,{},isCurrent,requests);if(!isCurrent())return null;
   samples.forEach((p,k)=>{const v=p.h??NaN,o=slot[k],c=heights[o];heights[o]=Number.isNaN(c)?v:Number.isNaN(v)?c:Math.max(c,v)});
  }
  return {heights};
@@ -272,12 +305,40 @@ export async function fineHeights(d){
 // Fine rays k0..k1 (indices of FINE, may run past 0/360): heights from the part workers
 // (kept for the shadows and the neighbours' slopes, up to 3000 rays), ridges refined as
 // for the 0.25 deg rays, projected with face slopes over the same 1.5 deg either side.
-let fineRows=new Map(),fineKey='';
+let fineRows=new Map(),fineKey='',fineBaseKey='';
 const fineMod=k=>((k%FINE_N)+FINE_N)%FINE_N;
+// The fine rows kept: at most max (more only for a wider request), the oldest out first,
+// but never a row of this request (lo..hi): those are moved to the newest end first. (A
+// row fetched for an earlier request and needed again was the oldest, and went before it
+// was read: a whole band of rays drawn as sea.)
+export function pruneFineRows(rows,lo,hi,max){
+ for(let k=lo;k<=hi;k++){const m=fineMod(k);if(rows.has(m)){const v=rows.get(m);rows.delete(m);rows.set(m,v)}}
+ const cap=Math.max(max,hi-lo+1);for(const k of rows.keys()){if(rows.size<=cap)break;rows.delete(k)}
+}
+// Near a summit of the skyline (its vertex, findSkylinePeaks) each fine sample takes the
+// highest DEM point of its cell (half a step along, half a fine ray across) at the summit's
+// zoom instead of one z9 / z12 point, so the drawn summit stands where the checks have it
+// (it was 0.03-0.05 deg low and could sit on another point of a flat top).
+async function finePeakRows(made,base,peaks,isCurrent){
+ if(!peaks?.length)return;
+ const ground={lat:base.target.lat,lon:base.target.lon,h:base.ground,source:base.source},samples=[],D=base.distances;
+ for(const [k,row] of made){const az=fineMod(k)*FINE;
+  for(const p of peaks){if(p.d<8000||Math.abs(angleDelta(az,p.az))>.3)continue;
+   const z=peakZoom(p.d),group='peak'+z,px=40075016*Math.cos(base.target.lat*DEG)/(256*2**z),along=Math.max(1000,.012*p.d);
+   for(let x=0;x<D.length;x++){const dd=D[x];if(dd<p.d-along||dd>p.d+along)continue;
+    const inc=Math.max(D[x+1]-dd||0,dd-D[x-1]||0),na=Math.ceil(inc/2/px),side=FINE/2*DEG*dd,nl=Math.ceil(side/px),cell={row,x,h:-Infinity};
+    for(let a=-na;a<=na;a++)for(let l=-nl;l<=nl;l++){const d2=dd+a*inc/2/na,[lat,lon]=destination(base.target.lat,base.target.lon,az+(nl?l*FINE/2/nl:0),d2);samples.push({lat,lon,d:d2,group,h:null,cell})}}}}
+ const requests=partRequests({failedTiles:0,firstTileError:null},isCurrent);
+ for(const z of [12,13])await resolveSamples(samples,ground,{id:'dem_png',name:'山頂',z,groups:['peak'+z],smooth:false,minD:0},{},isCurrent,requests);
+ for(const q of samples)if(q.h!=null&&q.h>q.cell.h)q.cell.h=q.h;
+ for(const q of samples){const c=q.cell;if(c.h>-Infinity)c.row[c.x]=c.h}
+}
 async function handleFine(d){
  const base=retainedBase,id=generation,isCurrent=()=>id===generation;
  if(!base||base.key!==pointKey(d)){postMessage({type:'fine',fid:d.fid,missing:true});return}
- if(fineKey!==base.key){fineRows=new Map();fineKey=base.key}
+ // (rows made before the summits were known are made again once they are)
+ const peaks=retained?.key===base.key&&retained.eyeHeight===d.height?retained.peaks:null,fk=base.key+'/'+(peaks?d.height:'-');
+ if(fineKey!==fk){fineRows=new Map();fineKey=fk;fineBaseKey=base.key}
  const t0=now(),M=60,k0=d.k0,k1=d.k1,distances=base.distances,n=distances.length,need=[];
  for(let k=k0-M;k<=k1+M;k++)if(!fineRows.has(fineMod(k)))need.push(k);
  if(need.length){
@@ -287,14 +348,26 @@ async function handleFine(d){
   if(!isCurrent()||parts.some(p=>!p)){postMessage({type:'fine',fid:d.fid,missing:true});return}
   // Nearer than 2 km: interpolated between the two 0.25 deg rays either side.
   const N0=base.heights.length,st=360/N0;
-  let j=0;for(const p of parts)for(let r=0;r*n<p.heights.length;r++){const k=need[j++],row=Float32Array.from(p.heights.subarray(r*n,(r+1)*n)),f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];
+  const made=[];let j=0;for(const p of parts)for(let r=0;r*n<p.heights.length;r++){const k=need[j++],row=Float32Array.from(p.heights.subarray(r*n,(r+1)*n)),f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];
    for(let x=0;x<n&&distances[x]<FINE_FROM;x++){const ha=A[x],hb=B[x];row[x]=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)?ha:hb}
-   fineRows.set(fineMod(k),row)}
-  // Oldest out past 1500 rays (a Map keeps insertion order; never this request's); 32-bit heights.
-  for(const k of fineRows.keys()){if(fineRows.size<=Math.max(1500,k1-k0+1+2*M))break;fineRows.delete(k)}
+   made.push([k,row])}
+  await finePeakRows(made,base,peaks,isCurrent);if(!isCurrent()){postMessage({type:'fine',fid:d.fid,missing:true});return}
+  for(const [k,row] of made)fineRows.set(fineMod(k),row);
+  pruneFineRows(fineRows,k0-M,k1+M,1500);
  }
  const tHeights=now(),O=FINE_N,rows=new Array(3*FINE_N);
  for(let k=k0-M;k<=k1+M;k++)rows[k+O]=fineRows.get(fineMod(k));
+ // (checks: ?glfailtest drops the heights from 2 km on in the middle third, as failed tiles would)
+ if(d.failTest)for(let k=k0+Math.floor((k1-k0)/3);k<=k0+Math.floor(2*(k1-k0)/3);k++){const r0=rows[k+O];if(!r0)continue;const r1=r0.slice();for(let x=0;x<n;x++)if(distances[x]>=2000)r1[x]=NaN;rows[k+O]=r1}
+ // (a row missing altogether is made from them as a whole)
+ // A fine sample with no height where the 0.25 deg rays either side have land (a tile
+ // that failed or timed out, not the sea): their interpolated height, so the GPU never
+ // draws missing land as sea. Where they have none too, it is the sea.
+ {const N0=base.heights.length,st=360/N0;let filled=0;
+  for(let k=k0-M;k<=k1+M;k++){const row=rows[k+O]??(rows[k+O]=new Float32Array(n).fill(NaN));const f=fineMod(k)*FINE/st,a=Math.floor(f)%N0,b=(a+1)%N0,u=f-Math.floor(f),A=base.heights[a],B=base.heights[b];let fixed=null;
+   for(let x=0;x<n;x++){if(Number.isFinite(row[x]))continue;const ha=A[x],hb=B[x],v=Number.isFinite(ha)&&Number.isFinite(hb)?ha+(hb-ha)*u:Number.isFinite(ha)&&u<.5?ha:Number.isFinite(hb)&&u>=.5?hb:NaN;if(Number.isFinite(v)){(fixed??=row.slice())[x]=v;filled++}}
+   if(fixed)rows[k+O]=fixed}
+  fineFilled=filled}
  // A height on one fine ray standing more than 30 m (+0.2% of the distance) above or
  // below both neighbours at the same distance is a DEM blip, not a feature 0.05 deg wide:
  // it is replaced by their mean (display only).
@@ -305,11 +378,11 @@ async function handleFine(d){
  // grid (gl-terrain.mjs): rays k0-M..k1+M, so the slopes at the run's ends have neighbours.
  const count=k1-k0+1+2*M,heights=new Float32Array(count*n);
  for(let r=0;r<count;r++){const k=k0-M+r,row=rows[k+O];if(row)heights.set(row,r*n);else heights.fill(NaN,r*n,(r+1)*n);markWater(base,heights,r*n,k*FINE)}
- postMessage({type:'fine',fid:d.fid,k0:k0-M,count,heights,ms:{heights:tHeights-t0,computed:need.length}},[heights.buffer]);
+ postMessage({type:'fine',fid:d.fid,key:base.key,k0:k0-M,count,heights,ms:{heights:tHeights-t0,computed:need.length,filled:fineFilled}},[heights.buffer]);
 }
 // Water on a ray (the nearest 0.25 deg ray's mapped water): heights -20000, so the GPU
 // draws it as water at sea level. No DEM value (NaN) is water too, there.
-const WATER=-20000;
+const WATER=-20000;let fineFilled=0;
 function markWater(base,out,o,az){
  const N0=base.heights.length,i=Math.round(az/(360/N0))%N0,ranges=base.water?.[(i+N0)%N0];if(!ranges?.length)return;
  const dist=base.distances;for(let x=0;x<dist.length;x++){const d=dist[x];for(const [a,b] of ranges)if(d>=a&&d<=b){out[o+x]=WATER;break}}
@@ -409,7 +482,7 @@ async function unitsSave(key,u){
 let unitsStats=null;
 // Cast-shadow margins for fine rays k0..k1 that are in (rows NaN where not).
 function handleFineShadow(d){
- if(!retainedBase||fineKey!==pointKey(d)){postMessage({type:'fineShadow',sid:d.sid,missing:true});return}
+ if(!retainedBase||fineBaseKey!==pointKey(d)){postMessage({type:'fineShadow',sid:d.sid,missing:true});return}
  const azs=[],rows=[];for(let k=d.k0;k<=d.k1;k++){azs.push(k*FINE);rows.push(fineRows.get(fineMod(k)))}
  const t0=now(),margins=shadowMarginsAt(retainedBase,rows,azs,d.sunAz,d.sunAlt);
  postMessage({type:'fineShadow',sid:d.sid,k0:d.k0,count:rows.length,margins,sunAz:d.sunAz,sunAlt:d.sunAlt,ms:now()-t0},[margins.buffer]);
@@ -458,7 +531,7 @@ async function loadTerrainParts(target,id,rayCount,onCoarse,shift=null){
  }
  const finalStart=now(),pending=callParts({...base,phase:'final',nearLimit:shift?.nearLimit});
  let far=null;if(shift){const t=now();far=shiftedGrid(shift.base,shift.dx,shift.dy,distances);addTime('stage','shiftFar',now()-t)}
- const parts=await pending;addTime('stage','parts',now()-finalStart);
+ const parts=await pending;addTime('stage','parts',now()-finalStart);for(const k of ['near','far','read','subs','n','read_n'])addTime('stage','parts_'+k,Math.max(...parts.map(p=>p?.ms?.[k]??0)));
  if(!isCurrent())return null;
  if(!parts.every(Boolean))return loadTerrain(target,isCurrent,rayCount,true,null);
  const n=distances.length,heights=[],complete=[],water=[];let valid=0,count=0,failedTiles=main.failedTiles,firstTileError=main.firstTileError;
@@ -470,17 +543,20 @@ async function loadTerrainParts(target,id,rayCount,onCoarse,shift=null){
  const detail=sourcePlan.map(s=>s.name).filter(k=>['1m','5m A','5m B','5m C','10m'].includes(k)&&used(k)>0).join(' / ');
  return {key:pointKey(target),target,distances,heights,complete,water,ground:ground.h,source:ground.source,detail,coverage:count?valid/count:0,failedTiles,firstTileError};
 }
-async function refineTerrain(data,eyeHeight,isCurrent){
+async function refineTerrain(data,eyeHeight,isCurrent,withPeaks=true){
  let failedTiles=data.failedTiles,firstTileError=data.firstTileError;
  const requests={onFailure:e=>{failedTiles++;firstTileError??=(e?.key?e.key+'：':'')+(e?.message??'原因不明')},onRetry:e=>{if(isCurrent())postMessage({type:'progress',id:generation,phase:'retry',message:'通信不安定・再試行 '+e.attempt+'/'+e.max+'：'+(e.key?e.key+'：':'')+e.message,attempt:e.attempt,max:e.max})}};
  // The rays' ridge windows are planned in the part workers (by direction); the tiles
  // are then read here in the same order as from one plan of all rays.
  const plans=await callParts({id:generation,phase:'plan',lat:data.target.lat,lon:data.target.lon,rayCount:data.heights.length,distances:data.distances,groundH:data.ground,eyeHeight},(from,to)=>({rows:data.heights.slice(from,to)}));
  if(!isCurrent()||plans.some(p=>!p))return null;
- const refined=await refineRidges({target:data.target,distances:data.distances,heights:data.heights,ground:data.ground,step,eyeHeight,isCurrent,plans,fetchTile:key=>getTile(key,requests),onProgress:(done,total)=>{if(isCurrent())postMessage({type:'progress',id:generation,message:'稜線詳細DEM '+done+'/'+total+' タイル',done,total})}});
+ // The summits (from the rays before refinement: the search reads its own DEM) alongside.
+ const t0=now(),[refined,peaks]=await Promise.all([refineRidges({target:data.target,distances:data.distances,heights:data.heights,ground:data.ground,step,eyeHeight,isCurrent,plans,fetchTile:key=>getTile(key,requests),onProgress:(done,total)=>{if(isCurrent())postMessage({type:'progress',id:generation,message:'稜線詳細DEM '+done+'/'+total+' タイル',done,total})}}),
+  withPeaks?findSkylinePeaks({target:data.target,distances:data.distances,heights:data.heights,refined:null,ground:data.ground,eyeHeight,step,isCurrent,fetchTile:key=>getTile(key,requests)}).then(p=>{addTime('stage','peaks',now()-t0);return p}):[]]);
  if(!refined||!isCurrent())return null;
  const complete=data.complete.map((value,i)=>value&&!refined.rows[i].some(p=>!Number.isFinite(p.h)));
- return {...data,complete,failedTiles,firstTileError,refined:refined.rows,refinement:refined.stats,eyeHeight};
+ if(!peaks||!isCurrent())return null;
+ return {...data,complete,failedTiles,firstTileError,refined:refined.rows,refinement:refined.stats,eyeHeight,peaks};
 }
 
 let retainedBase=null,retained=null,lightRetained=null;
@@ -488,7 +564,7 @@ let retainedBase=null,retained=null,lightRetained=null;
 // tile decoding itself is covered by the map-tile cache's own lifetime.
 // The model covers every path that makes a stored record: one worker and the direction
 // parts (a change there invalidates what earlier versions stored).
-const RAY_MODEL=rayModel(['v2',seaGround,loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,planRidgeRays,projectRange,projectRays,concatPacked,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
+const RAY_MODEL=rayModel(['v4',findSkylinePeaks,finePeakRows,PEAK_POLICY,seaGround,resolveFar,loadTerrainParts,handlePartRequest,resolveGround,partRays,coarseIndex,bands,sourcePlan,step,N,SMOOTH_M,RIDGE_POLICY,SEA_LEVEL_TOLERANCE,lookup,planRidgeRays,projectRange,projectRays,concatPacked,stencil,resolveSamples,resolveWater,loadTerrain,refineTerrain,refineRidges,selectRidgeWindows,mergeRaySamples,projectTerrainRay,faceSlopes,decodeElevation,elevationStencil,interpolatedHeight,tilePixel,destination,isMappedWaterPixel,waterRanges,project,packSurfaces]);
 // Opened on first use: the part workers import this module but never store.
 let store=null;const rays=()=>store??=createRayStore(indexedDbBackend(),{model:RAY_MODEL});
 // Tests inject a memory backend.
@@ -499,10 +575,10 @@ async function storedBase(key,lat,lon,rayCount,needWater){
  return r&&(!needWater||r.water)?unpackBase(r,key):null;
 }
 function withRefined(base,r,eyeHeight){
- return {...base,complete:Array.from(r.complete,v=>v===1),failedTiles:r.failedTiles,firstTileError:r.firstTileError,refined:unpackRefined(r.refined),refinement:r.refinement,eyeHeight};
+ return {...base,complete:Array.from(r.complete,v=>v===1),failedTiles:r.failedTiles,firstTileError:r.firstTileError,refined:unpackRefined(r.refined),refinement:r.refinement,eyeHeight,peaks:r.peaks??[]};
 }
 function refinedRecord(data,profile=null){
- return {complete:Uint8Array.from(data.complete,v=>v?1:0),failedTiles:data.failedTiles,firstTileError:data.firstTileError,refined:packRefined(data.refined),refinement:data.refinement,profile};
+ return {complete:Uint8Array.from(data.complete,v=>v?1:0),failedTiles:data.failedTiles,firstTileError:data.firstTileError,refined:packRefined(data.refined),refinement:data.refinement,peaks:data.peaks??[],profile};
 }
 async function makeLightProfile(data,id){
  const total=[];
@@ -525,7 +601,7 @@ async function handleLight({id,lat,lon,date,force},rayCount){
   const stored=force?null:await rays().get(hk);
   if(id!==generation)return;
   let data=stored?withRefined(base,stored,0):null;
-  if(!data){data=await refineTerrain(base,0,()=>id===generation);if(!data||id!==generation)return;if(!data.failedTiles)rays().put(hk,refinedRecord(data),bk)}
+  if(!data){data=await refineTerrain(base,0,()=>id===generation,false);if(!data||id!==generation)return;if(!data.failedTiles)rays().put(hk,refinedRecord(data),bk)}
   const p=await makeLightProfile(data,id);
   if(!p||id!==generation)return;
   lightRetained=p;
@@ -575,7 +651,7 @@ async function project(data,height,id,stage='final'){
  addTime('stage',stage==='final'?'project':'coarseProject',now()-projectStart);
  const t=timing&&{stage,...timing.stage,sources:timing.sources,totalMs:now()-timing.start,tiles:Object.fromEntries(Object.entries(tileStats).map(([k,v])=>[k,+(v-(timing.tiles[k]??0)).toFixed(1)])),sentAt:performance.timeOrigin+now()};
  let waterDirections=0;for(let i=0;i<packed.count;i++)if(packed.waterOffsets[i+1]>packed.waterOffsets[i])waterDirections++;
- const message={stage,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections,packed,total:Array.from(packed.angle),height};
+ const message={stage,ground:data.ground,source:data.source,coverage:data.coverage,failedTiles:data.failedTiles??0,firstTileError:data.firstTileError??null,complete:data.complete,refinement:data.refinement,waterDirections,packed,total:Array.from(packed.angle),peaks:data.peaks??[],height};
  // Copy for the store before the buffers are transferred.
  const kept={...message,packed:structuredClone(packed)};
  postMessage({type:'profile',id,timing:t,...message},packedBuffers(packed));

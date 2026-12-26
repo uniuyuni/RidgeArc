@@ -123,3 +123,24 @@
 - PR #65 の取り込み（コーディネーター 12/25）: e16bbda の内容（空・不正な日付は直前の有効値、1900〜2099 に丸め、min/max/required、設定の版表記 0.11.1）と検証の回帰（空・NaN・その後の時間軸ドラッグ）＋範囲外の丸めの確かめ。テスト223、検証 待ち6倍で GPU 530 s・これまでの版 280 s 合格。PR #65 は開いたまま。
 - main 94c943b に #69 まで取り込み済み（うにさん 12/25 09:49）。CI の FIELD browser ジョブ失敗（SwiftShader で GPU 絵が詰まり設定クリックが時間切れ）→ ソフトウェア WebGL（描画装置名）か 100 ms 超6連続で自動でこれまでの版、設定に理由。GPU を設定で選ぶ／?gl=1 は尊重。Mac 実 GPU Chrome は誤判定なし（Safari 未確認）。検証: 既定（SwiftShader→これまでの版）待ち1倍 282 s、VALIDATION_DRAW=gpu 待ち6倍 480 s 合格。ブランチは main へ早送り（強制 push なし）。
 - PR #70（下書き、main 宛て）: 9fc0ab4 ソフトウェア WebGL 退避、992615f Terrain Lab 検査の面を z15 に（39ce22a 以降、z14 未満は地図の水テクスチャを使わない）＋z11 で頂点の水を保つ検査を追加。Actions run 51702521659 全ジョブ成功。
+- PR #71（下書き）: 帯ごと抜け（うにさんのスクショ、津久井三丁目 309〜317°）= 0.05° の遠い標高が欠ける（タイル失敗・時間切れ）と NaN を海として描いていた。欠けは両隣の 0.25° の標高で埋める、移動前の答えは捨てる。?glfailtest で再現と確認、検証に追加、browser ジョブ 12 分。cb93932、Actions 全成功。画像 report-2026-12-23/band-missing-heights-{before,after}.png。
+- PR #71 追加 a38a6cd: 本当の原因＝細かい行の LRU（1500）が今回の要求の古い行を読む前に消し、標高なしの方向を海として送っていた（視線往復で 31 本→0 本）。pruneFineRows（今回の行は新しい側へ）、行が無ければ 0.25° から作る、細かい帯の端は 0.25° の行を共有。単体テスト fine-rows、検証に往復9か所。Actions 全成功。330° の縦の段は くっきり の面の境目（地形の抜けではない）。
+
+## 2026-12-25 far terrain (local branch `far-terrain`, not pushed; built on PR #71 head 9afde66)
+- Rays now reach where 3,776 m sinks below the eye's sea horizon (dmax ≈ 238–310 km); 1435 samples (xfar 500 m / 800 m). Design: docs/far-terrain-design-2026-12-25.md.
+- Checks: tests 225 pass; validation default (1326 s) and GPU (2515 s) pass. Fuji accuracy within 0.04° at 4 sites (memo). Images: searchv1-bugfix-check/report-2026-12-23/far-{tocho,chiba,tsukuba,miura}-old-new.png.
+- Speed first open about +20 % (borderline goal); memory: main +3 %, worker/GPU tables +39 % (over +10 % goal). "70 km first, far later" not built — owner to decide.
+- Not checked in the browser: search with a subject beyond 70 km (code path only, unit tests pass). 3D terrain unchanged (70 km).
+- Next: owner decision on memory/speed; when PR #71 merges, rebase on main, push to claude/project-thread-zsjsql, open a new draft PR.
+
+## 2026-12-25 summits at their real place (branch far-terrain → PR #71 branch)
+- Coordinator 07:57Z: +39 % table memory and the slower first open accepted; no "70 km first". Fix the summit position (Miura 0.44° off), check Diamond Fuji date search past 70 km, stack on PR #71 and push.
+- Skyline summits searched in z13/z12 DEM (adaptive-terrain findSkylinePeaks), kept as `profile.peaks` vertices (core horizonAt); fine rays read the summit cells at the same zoom (finePeakRows). Ray model v4.
+- Evidence: faracc (FOV 1.2) vs 10 m DEM truth: top within 0.01°/0.004° at 5 sites; at Kengamine az skyline ≤0.011°, picture ≤0.007°. searchacc: dates/times equal direct; summit target from the app within 1 s (old 74 s). 津久井 guess point (35.2066,139.6838): Fuji hidden by a hill 1 km off (status hidden).
+- Cost: peaks ~0.35 s; first open about +30 % vs PR #71 base (noisy, load 40–50).
+
+## 2026-12-26 far subjects in the place search; lighter local validation (PR #71: 1cece59, 0237691)
+- Owner: 「遠くも探せるようにして」. My earlier "30 km limit" was inferred from code, not run: G5A takes any distance. Measured with Fuji as subject (1 km circle, 2027): matches before→after Miura 10→1243, Tsukui 0→288, Tocho 1669=, Chiba 13→1246, Tsukuba 0 (sun never at 232.7°; reason now shown), Takao 133=; Amaharashi hidden 21=.
+- Cause: harbour / river-mouth pixels with neither DEM nor sea made lines unknown. Fix: coarse DEM fill (may clear, never block), gapTop bound, reason when no match, unused maxM dropped. Test: far subject with coast gap (fails on b498be0).
+- Validation: VALIDATION_GL=metal and VALIDATION_ONLY=mesh,lab,search,main,gpu. search part 93 s → 28 s; gpu part Metal 133 s, SwiftShader >31 min (stopped). Actions on 0237691: all 5 jobs pass (browser 312 s). Locally run only the parts touched; Actions runs the whole.
+- Not changed: search circle radius limit (5 km). Grid is always ~1961 points (spacing radius/25), so a larger radius would cost about the same time.

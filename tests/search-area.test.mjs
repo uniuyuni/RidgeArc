@@ -99,3 +99,17 @@ test('default search end is two months later, clamped to the month end',()=>{
  test('initialSunTarget at 22:00 is the evening sunset on the horizon',()=>{const t=initialSunTarget(date,1320,lat,lon);assert.equal(t.alt,0);assert.ok(t.az>235&&t.az<250,String(t.az));assert.ok(near(set,t.az));assert.ok(!near(rise,t.az))});
  test('initialSunTarget at 03:00 is the next sunrise on the horizon',()=>{const t=initialSunTarget(date,180,lat,lon);assert.equal(t.alt,0);assert.ok(t.az>110&&t.az<125,String(t.az));assert.ok(near(rise,t.az))});
  test('initialSunTarget in twilight keeps the current sun',()=>{const m=set+15,t=initialSunTarget(date,m,lat,lon);assert.ok(alt(m)<0&&alt(m)>-6);assert.deepEqual(t,{az:sunPosition(date,m,lat,lon).az,alt:alt(m)})})}
+
+test('a far subject (85 km, 3,776 m) over the sea with a coast gap is a match, not unknown',async()=>{
+ // Owner 2026-12-26 ("遠くも探せるようにして"): Fuji from Miura. The sun sits on a summit 85 km
+ // off; one harbour pixel with neither DEM nor sea 1.35 km out stays far under the line.
+ const date='2027-08-12',minute=1100,sun=sunPosition(date,minute,center.lat,center.lon),[lat,lon]=destination(center.lat,center.lon,sun.az,85000),subject={lat,lon};
+ const dir=targetDirection({...center,height:1.6},{...subject,height:3776});
+ const req={subject,center,date,minute:minute-30,minuteEnd:minute+30,days:1,areaRadiusM:100,spacingM:1000,eyeHeight:1.6,subjectHeight:0,maxAngle:1,horizontalOffset:angleDelta(sun.az,dir.az),verticalOffset:sun.alt-dir.alt};
+ const dist=q=>targetDirection({...center,height:0},{...q,height:0}).distance;
+ const land=async p=>Float64Array.from(p,q=>{if(targetDirection({...subject,height:0},{...q,height:0}).distance<60)return 3776;const d=dist(q);return Math.abs(d-1350)<13?NaN:0});
+ const r=await searchSubjectArea(req,{sample:land});
+ assert.equal(r.results.length,1);const p=r.results[0];
+ assert.equal(p.los.status,'sample-clear');assert.equal(areaClass(p),'visible');
+ assert.ok(Math.abs(p.minute-minute)<.2,'minute '+p.minute);assert.ok(p.distance>84000);
+});

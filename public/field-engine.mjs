@@ -22,7 +22,7 @@ export function zoomAtPoint(view, requestedFov, x, y, w, h){
   fov
  };
 }
-export function horizon(profile,az){return profile?horizonAt(profile.total,az,STEP):null}
+export function horizon(profile,az){return profile?horizonAt(profile.total,az,STEP,profile.peaks):null}
 export function directionComplete(profile,az){
  if(!profile)return false;
  const f=wrap(az)/STEP,i=Math.floor(f),q=f-i;
