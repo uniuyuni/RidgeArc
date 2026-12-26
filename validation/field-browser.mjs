@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -80,6 +80,50 @@ try{
   const found=await page2.locator('#searchLabResults button').count();await page2.evaluate(()=>document.querySelector('#searchLabResults button').click());await page2.waitForFunction(()=>document.getElementById('searchLabStatus').textContent.startsWith('候補表示中'),null,{timeout:30000*TS});
   await page2.locator('[data-sheet=search]').click();assert.equal(await page2.locator('#searchLabPanel').isHidden(),true);assert.equal(await page2.locator('#labSearchbar').isHidden(),true);assert.equal(await page2.locator('#labNormalTimebar').isHidden(),false);
   assert.deepEqual(errs,[]);console.log('Search on the usual page: candidates',found);await page2.close()}
+ // Place search on the map (owner 2026-12-26): searching moves nothing, a chosen candidate
+ // moves the shooting point at once. The address search is mocked here.
+ if(!live&&want('place')){const pg=await context.newPage(),errs=[],asked=[];pg.on('pageerror',e=>errs.push(e.message));let reply='ok';
+  await context.route('https://msearch.gsi.go.jp/**',route=>{const q=new URL(route.request().url()).searchParams.get('q');asked.push(q);if(reply==='fail')return route.abort();
+   const f=(title,lon,lat,addressCode)=>({type:'Feature',geometry:{type:'Point',coordinates:[lon,lat]},properties:{title,addressCode}});
+   return route.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(q==='なし'?[]:[f('<img src=x onerror=alert(1)>',139.3,35.6,'13201'),f('津久井湖',139.2575,35.591,'14151'),...Array.from({length:12},(_,i)=>f('津久井湖'+i,139.2+i/100,35.5,'14151'))])})});
+  await pg.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');await pg.waitForFunction(()=>window.__fieldTiming?.drawnAt,null,{timeout:120000*TS});
+  const get=()=>pg.evaluate(()=>{const {lat,lon,time,az,pitch,fov,subject}=window.__fieldLandCheck().state;return {lat,lon,rest:{time,az,pitch,fov,date:document.getElementById('date').value,subject:[subject.lat,subject.lon,subject.locked]}}});
+  const input=pg.locator('#placeQuery'),rows=pg.locator('#placeResults button'),panel=pg.locator('#placePanel'),before=await get();
+  await input.fill('津久井湖');
+  // Enter that ends a Japanese conversion does not search.
+  for(const init of [{isComposing:true},{keyCode:229}])assert.equal(await input.evaluate((el,o)=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...o})),init),false);
+  assert.deepEqual(asked,[]);
+  await input.press('Enter');await rows.first().waitFor();assert.deepEqual(asked,['津久井湖']);
+  assert.match(await rows.first().innerText(),/^津久井湖\s+神奈川県$/);assert.equal(await panel.locator('img').count(),0);assert.deepEqual(await get(),before);
+  // Esc closes the candidates only, not the search mode; a press outside closes them too.
+  await pg.locator('[data-sheet=search]').click();await pg.waitForSelector('#searchLabPanel:not([hidden])');
+  await input.press('Enter');await rows.first().waitFor();await input.press('Escape');assert.equal(await panel.isHidden(),true);assert.equal(await pg.locator('#searchLabPanel').isHidden(),false);
+  await pg.locator('[data-sheet=search]').click();await input.press('Enter');await rows.first().waitFor();await pg.locator('header strong').click();assert.equal(await panel.isHidden(),true);
+  reply='fail';await input.fill('高尾山');await pg.locator('#placeGo').click();await rows.first().waitFor();assert.match(await rows.first().innerText(),/標高 599 m/);assert.match(await pg.locator('#placeMessage').innerText(),/山名だけ/);
+  reply='ok';await input.fill('なし');await input.press('Enter');await pg.waitForFunction(()=>/見つかりません/.test(document.getElementById('placeMessage').textContent));assert.deepEqual(await get(),before);
+  // Clear of the observer tag, the zoom buttons, the subject's direction, the acquisition
+  // status and the page arrows at the narrowest and widest map and on a phone; the
+  // candidates stay inside the map.
+  const clear=async name=>{await pg.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const bad=await pg.evaluate(()=>{const box=s=>[...document.querySelectorAll(s)].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden').map(e=>e.getBoundingClientRect()),b=box('#placeSearch')[0],pane=box('.mapPane')[0],meet=(a,c)=>a.left<c.right&&a.right>c.left&&a.top<c.bottom&&a.bottom>c.top,out=[];
+    for(const s of ['.observerTag','.leaflet-control-zoom','#subjectEdge','#acquisitionOverlay','.page-arrow','#searchLabPanel','#horizonNote'])if(box(s).some(c=>meet(b,c)))out.push(s);
+    for(const r of [b,...box('#placePanel')])if(r.left<pane.left||r.right>pane.right||r.bottom>pane.bottom)out.push('pane');
+    // The candidates are on top of everything they cover.
+    for(const r of box('#placePanel'))for(let x=r.left+6;x<=r.right-6;x+=12)for(let y=r.top+6;y<=r.bottom-6;y+=12){const e=document.elementFromPoint(x,y);if(!e?.closest('#placePanel')){out.push('covered by '+(e?.id||e?.className||e?.tagName)+' at '+[x-r.left,y-r.top,r.width,r.height].map(Math.round));x=y=1e9}}return out});assert.deepEqual(bad,[],name)};
+  const split=async v=>{for(let i=0;i<32&&+await pg.locator('#paneDivider').getAttribute('aria-valuenow')!==v;i++)await pg.locator('#paneDivider').press(+await pg.locator('#paneDivider').getAttribute('aria-valuenow')<v?'ArrowRight':'ArrowLeft')};
+  await input.fill('津久井湖');
+  for(const v of [20,80,40]){await split(v);await clear('split '+v);await input.press('Enter');await rows.first().waitFor();await clear('candidates '+v);await input.press('Escape')}
+  // Chosen with the keyboard: the shooting point and the map move, nothing else changes.
+  await input.press('Enter');await rows.first().waitFor();await input.press('ArrowDown');await pg.keyboard.press('ArrowDown');await pg.keyboard.press('ArrowUp');await pg.keyboard.press('Enter');
+  const after=await get();assert.deepEqual([after.lat,after.lon],[35.591,139.2575]);assert.deepEqual(after.rest,before.rest);assert.equal(await panel.isHidden(),true);
+  assert.equal(await pg.evaluate(()=>{const m=document.querySelector('.ridge-marker').getBoundingClientRect(),p=document.getElementById('map').getBoundingClientRect();return Math.hypot(m.x+m.width/2-p.x-p.width/2,m.y+m.height/2-p.y-p.height/2)<12}),true);
+  await pg.waitForFunction(()=>{const {profile,state}=window.__fieldLandCheck();return profile&&profile.stage!=='coarse'&&state.lat===35.591},null,{timeout:120000*TS});await clear('subject far away');
+  await pg.setViewportSize({width:390,height:844});
+  for(const page of ['both','map']){if(page==='map')await pg.locator('#nextPage').click();await pg.waitForFunction(p=>document.getElementById('stage').dataset.page===p&&!document.querySelector('.stage.switching'),page);await clear('phone '+page);await pg.locator('#placeGo').click();await rows.first().waitFor();await clear('phone candidates '+page);await pg.locator('header strong').click()}
+  // A low phone: the chosen point is not left under the search box.
+  await pg.setViewportSize({width:375,height:667});await pg.locator('#prevPage').click();await pg.waitForFunction(()=>document.getElementById('stage').dataset.page==='both'&&!document.querySelector('.stage.switching'));await clear('low phone');
+  await pg.locator('#placeGo').click();await rows.first().waitFor();await clear('low phone candidates');await rows.first().click();
+  assert.equal(await pg.evaluate(()=>{const m=document.querySelector('.ridge-marker').getBoundingClientRect(),s=document.getElementById('placeSearch').getBoundingClientRect(),p=document.querySelector('.mapPane').getBoundingClientRect();return m.top>=s.bottom&&m.bottom<=p.bottom}),true);
+  await context.unroute('https://msearch.gsi.go.jp/**');assert.deepEqual(errs,[]);console.log('Place search: requests',asked.length);await pg.close()}
  if(want('main')){ const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();
