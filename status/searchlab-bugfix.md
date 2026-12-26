@@ -138,3 +138,9 @@
 - Skyline summits searched in z13/z12 DEM (adaptive-terrain findSkylinePeaks), kept as `profile.peaks` vertices (core horizonAt); fine rays read the summit cells at the same zoom (finePeakRows). Ray model v4.
 - Evidence: faracc (FOV 1.2) vs 10 m DEM truth: top within 0.01°/0.004° at 5 sites; at Kengamine az skyline ≤0.011°, picture ≤0.007°. searchacc: dates/times equal direct; summit target from the app within 1 s (old 74 s). 津久井 guess point (35.2066,139.6838): Fuji hidden by a hill 1 km off (status hidden).
 - Cost: peaks ~0.35 s; first open about +30 % vs PR #71 base (noisy, load 40–50).
+
+## 2026-12-26 far subjects in the place search; lighter local validation (PR #71: 1cece59, 0237691)
+- Owner: 「遠くも探せるようにして」. My earlier "30 km limit" was inferred from code, not run: G5A takes any distance. Measured with Fuji as subject (1 km circle, 2027): matches before→after Miura 10→1243, Tsukui 0→288, Tocho 1669=, Chiba 13→1246, Tsukuba 0 (sun never at 232.7°; reason now shown), Takao 133=; Amaharashi hidden 21=.
+- Cause: harbour / river-mouth pixels with neither DEM nor sea made lines unknown. Fix: coarse DEM fill (may clear, never block), gapTop bound, reason when no match, unused maxM dropped. Test: far subject with coast gap (fails on b498be0).
+- Validation: VALIDATION_GL=metal and VALIDATION_ONLY=mesh,lab,search,main,gpu. search part 93 s → 28 s; gpu part Metal 133 s, SwiftShader >31 min (stopped). Actions on 0237691: all 5 jobs pass (browser 312 s). Locally run only the parts touched; Actions runs the whole.
+- Not changed: search circle radius limit (5 km). Grid is always ~1961 points (spacing radius/25), so a larger radius would cost about the same time.
