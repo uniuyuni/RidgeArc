@@ -1,5 +1,5 @@
 import {R,DEG,destination,sunPosition,wrap,visibilityEstimate,clamp,angleDelta,farReach} from './core.mjs';
-import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment,angularSeparation} from './location-geometry.mjs';
+import {targetDirection,finiteLOS,reverseCandidates,evaluateAlignment,angularSeparation,gapTop} from './location-geometry.mjs';
 import {sampleGroundOrSea} from './terrain-store.mjs';
 
 const LIMIT=2400,MAX_VERIFY=64;
@@ -54,6 +54,15 @@ export async function searchSubjectLocations(req,options={}){
  const chosen=progressive?candidates:candidates.slice(0,MAX_VERIFY);if(!progressive)results.push(...await verifySubjectBatch(chosen,target,ctx));
  return {kind:'G5',status:'sampled',sampled,matched:candidates.length,checked:results.length,limited:results.length<candidates.length,missing,results,policy:{radialStep,minutes:5,days,tolerance:req.tolerance??.27,offsets:req.centerOnly?[-.1,0,.1]:[-1,-.5,0,.5,1]}};
 }
+// Heights along sight lines: a sample the detailed DEM has no value for (a harbour, a river
+// mouth: water the sea test does not catch) takes the coarser DEM's (z12 / z10) there, so
+// one pixel near the observer does not leave the line unknown (owner 2026-12-26). Those
+// are marked (hs.approx): they may clear a line or a sun ray, never hide it.
+async function sampleFilled(ctx,points){
+ const hs=await ctx.sample(points),gaps=[];for(let i=0;i<points.length;i++)if(!isNum(hs[i]))gaps.push(i);
+ hs.approx=new Set();if(gaps.length){const v=await ctx.sample(gaps.map(i=>points[i]),false);gaps.forEach((i,k)=>{if(isNum(v[k])){hs[i]=v[k];hs.approx.add(i)}})}
+ return hs;
+}
 async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
  for(const c of chosen){
   const ds=lineSampleDistances(c.align.target.distance),start=points.length;
@@ -61,8 +70,8 @@ async function verifySubjectBatch(chosen,target,ctx){const points=[],jobs=[];
   jobs.push({c,ds,start});
  }
  ctx.onProgress('被写体への有限視線を検証 '+chosen.length+'点');
- const hs=points.length?await ctx.sample(points):[];
- const results=jobs.map(({c,ds,start})=>{const los=finiteLOS(c.observer,target,ds.map((distance,i)=>({distance,height:hs[start+i]})));
+ const hs=points.length?await sampleFilled(ctx,points):[];
+ const results=jobs.map(({c,ds,start})=>{const los=finiteLOS(c.observer,target,ds.map((distance,i)=>({distance,height:hs[start+i],approx:hs.approx?.has(start+i)})));
   return {...c,los,status:los.status==='blocked'?'blocked':los.status==='unknown'?'unknown':'subject-sample-clear',sunVisibility:null};
  });
  await solarVisibility(results.filter(r=>r.los.status!=='blocked'),ctx);
@@ -81,16 +90,16 @@ async function solarVisibility(items,ctx){
   solarJobs.push({result,sun,span,start,dists});
  }
  ctx.onProgress('天体円盤の遮蔽概算 '+solarJobs.length+'点');
- const solarHeights=solarPoints.length?await ctx.sample(solarPoints):[];
+ const solarHeights=solarPoints.length?await sampleFilled(ctx,solarPoints):[];
  for(const {result,sun,span,start,dists} of solarJobs){
   const rows=[];
   for(let j=0;j<3;j++){
-   let max=-Infinity,complete=true;
-   for(let k=0;k<dists.length;k++){
-    const d=dists[k],z=solarHeights[start+j*dists.length+k];
-    if(!isNum(z)){if(d<=70000)complete=false;continue}
-    max=Math.max(max,Math.atan2(z-result.observer.height-d*d/(2*R),d)/DEG);
-   }
+   let max=-Infinity,complete=true;const idx=k=>start+j*dists.length+k,approx=k=>solarHeights.approx?.has(idx(k)),z=k=>approx(k)?NaN:solarHeights[idx(k)],ang=(h,d)=>Math.atan2(h-result.observer.height-d*d/(2*R),d)/DEG;
+   for(let k=0;k<dists.length;k++){const h=z(k);if(isNum(h))max=Math.max(max,ang(h,dists[k]))}
+   // A gap counts (incomplete) unless its bound (gapTop, as for the subject's line) stays
+   // under the skyline; past 70 km a gap is the sea.
+   const row=dists.map((distance,k)=>({distance,height:z(k)}));
+   for(let k=0;k<dists.length&&complete;k++){const d=dists[k];if(isNum(z(k))||d>70000)continue;if(approx(k)){if(ang(solarHeights[idx(k)],d)>=max)complete=false;continue}const top=gapTop(row,k);if(top==null||ang(top,d)>=max)complete=false}
    rows.push({angle:Number.isFinite(max)?max:null,complete});
   }
   const interpolate=az=>{const q=clamp(angleDelta(az,sun.az)/span,-1,1),i=q<0?0:1,t=q<0?q+1:q,a=rows[i],b=rows[i+1];return a.angle==null||b.angle==null?null:a.angle+(b.angle-a.angle)*t};
@@ -224,11 +233,11 @@ export async function searchSubjectArea(req,options={}){
  // direction differs by about the radius in degrees of arc. Every date whose
  // coarse best is within tolerance+margin is kept, so a date that matches
  // between two samples is not lost to another date that merely lands on one.
- const margin=COARSE_STEP_MARGIN+radius/R/DEG,dayBest=new Float64Array(live.length),dayMinute=new Float64Array(live.length);let evaluated=0;
+ const margin=COARSE_STEP_MARGIN+radius/R/DEG,dayBest=new Float64Array(live.length),dayMinute=new Float64Array(live.length);let evaluated=0,closest=Infinity;
  for(let di=0;di<dates.length;di++){check(ctx);const date=dates[di];dayBest.fill(Infinity);
   for(const minute of times){const sun=sunPosition(date,minute,req.center.lat,req.center.lon);if(sun.alt<SUN_MIN_ALT)continue;evaluated++;
    for(let k=0;k<live.length;k++){const p=live[k],sep=angularSeparation({az:wrap(p.dir.az+h0),alt:p.dir.alt+v0},sun);if(sep<dayBest[k]){dayBest[k]=sep;dayMinute[k]=minute}}}
-  for(let k=0;k<live.length;k++)if(dayBest[k]<=live[k].tolerance+margin)live[k].days.push({sep:dayBest[k],date,minute:dayMinute[k]});
+  for(let k=0;k<live.length;k++){if(dayBest[k]<closest)closest=dayBest[k];if(dayBest[k]<=live[k].tolerance+margin)live[k].days.push({sep:dayBest[k],date,minute:dayMinute[k]})}
   if(di%8===7){ctx.onProgress('日時探索 '+(di+1)+'/'+dates.length);await new Promise(r=>setTimeout(r,0))}
  }
  // Fine pass, clipped to the requested time window: kept dates are refined in
@@ -249,7 +258,9 @@ export async function searchSubjectArea(req,options={}){
  }
  results.sort((x,y)=>x.deviation-y.deviation);
  const ground={spacing,center:req.center,points:points.filter(p=>isNum(p.ground)).map(p=>({i:p.i,j:p.j,lat:p.lat,lon:p.lon,ground:p.ground}))};
- const reason=!evaluated?'指定した時間帯は太陽が地平線下です':undefined,counts={missingGround,excludedNear};
+ // (no match anywhere: say how close the sun comes, e.g. Fuji from Tsukuba, 232.7 deg, south
+ // of every sunset there)
+ const reason=!evaluated?'指定した時間帯は太陽が地平線下です':!results.length&&Number.isFinite(closest)?'期間中、太陽はこの構図に来ません（最も近くて約'+closest.toFixed(1)+'°）':undefined,counts={missingGround,excludedNear};
  ctx.onPartial({kind:'G5A',stage:'geometry',results,grid:ground,sampled:grid.length,matched:results.length,checked:0,reason,...counts});
  const verified=[];
  for(let i=0;i<results.length;i+=16){check(ctx);const batch=await verifySubjectBatch(results.slice(i,i+16),target,ctx);verified.push(...batch);ctx.onPartial({kind:'G5A',stage:'verified',results:batch,sampled:grid.length,matched:results.length,checked:verified.length,reason,...counts});await new Promise(r=>setTimeout(r,0))}

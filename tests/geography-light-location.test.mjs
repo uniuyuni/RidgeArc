@@ -15,6 +15,12 @@ test('spherical target direction and chord are reciprocal and curvature is physi
  assert.equal(finiteLOS(origin,target,[{distance:2500,height:200}]).status,'blocked');
  assert.equal(finiteLOS(origin,target,[{distance:2500,height:NaN}]).status,'unknown');
  assert.equal(finiteLOS(origin,target,[]).status,'unknown');
+ // a gap between known samples well under the line does not count; one near the line does,
+ // and one with no known sample on a side
+ const high={...target,height:1000},line=d=>chordHeight(origin.height,high.height,5000,d);
+ assert.equal(finiteLOS(origin,high,[{distance:2000,height:0},{distance:2500,height:NaN},{distance:3000,height:0}]).status,'sample-clear');
+ assert.equal(finiteLOS(origin,high,[{distance:2000,height:line(2000)-20},{distance:2500,height:NaN},{distance:3000,height:line(3000)-20}]).status,'unknown');
+ assert.equal(finiteLOS(origin,high,[{distance:2500,height:NaN},{distance:3000,height:0}]).status,'unknown');
  assert.ok(angularSeparation({az:359.9,alt:0},{az:.1,alt:0})<.21);
 });
 test('horizon corridor never calls missing samples clear',()=>{
