@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -163,6 +163,24 @@ try{
   await pg.setViewportSize({width:390,height:844});await pg.locator('#prevPage').click();const page=p=>pg.waitForFunction(p=>document.getElementById('stage').dataset.page===p&&!document.querySelector('.stage.switching'),p);await page('ridge');await reset();
   before.rest=(await get()).rest;await goes((await spots()).names[0]);await pg.locator('#nextPage').click();await page('both');assert.equal(await centred(),true);
   assert.deepEqual(errs,[]);console.log('Mountain names: drawn',names.length);await pg.close()}
+ // While the GPU picture loads, a 2D one stands in. With the same key it must not stay, or
+ // come back at the same time later (16:12 at Mt Takao: Mt Fuji's shading changed at once).
+ // The GPU module is a stub filled with one colour, let in only after the 2D picture is up.
+ if(!live&&want('standin')){
+  const page=await context.newPage();let release;const held=new Promise(r=>release=r);
+  await page.route('**/gl-terrain.mjs',async route=>{await held;await route.fulfill({contentType:'text/javascript',body:`export const softwareGL=()=>'';
+export function createGLTerrain(){const canvas=document.createElement('canvas');return new Proxy({canvas,lost:()=>false,unitsLevels:()=>null,draw(p){canvas.width=p.w;canvas.height=p.h;const g=canvas.getContext('2d');g.fillStyle='#00ff00';g.fillRect(0,p.h*.6,p.w,p.h*.4);return canvas}},{get:(o,k)=>o[k]??(()=>false)})}`})});
+  await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=takao');
+  await page.waitForFunction(()=>window.__fieldLandCheck?.().profile?.stage==='final'&&!/^(moved|pending)$/.test(document.querySelector('#ridge').dataset.terrainKey??'pending'),null,{timeout:120000*TS});
+  const green=()=>page.evaluate(()=>{const c=document.querySelector('#ridge'),d=c.getContext('2d').getImageData(c.width*.2,c.height*.8,1,1).data;return d[1]>200&&d[0]<60&&d[2]<60});
+  const key=await page.locator('#ridge').getAttribute('data-terrain-key');assert.equal(await green(),false,'the 2D picture stands in first');
+  release();await page.evaluate(()=>{window.__fieldLandCheck().state.time=971/60;window.dispatchEvent(new Event('resize'))});await page.waitForFunction(()=>window.__glStats.base.length>0,null,{timeout:60000*TS});await page.waitForTimeout(600);
+  const seen=[];for(const m of [971,972,971,972]){await page.evaluate(m=>{window.__fieldLandCheck().state.time=m/60;window.dispatchEvent(new Event('resize'));return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))},m);seen.push(await green())}
+  assert.equal(await page.locator('#ridge').getAttribute('data-terrain-key'),key,'back at the time of the 2D picture');
+  console.log('GPU picture after the 2D one stood in (16:11, 16:12, 16:11, 16:12):',seen.join(' '));
+  assert.deepEqual(seen,[true,true,true,true],'the GPU picture is drawn at every time');
+  await page.close();
+ }
  if(want('main')){ const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const start=Date.now();

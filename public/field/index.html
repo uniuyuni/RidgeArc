@@ -250,6 +250,9 @@ function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
  const mark=v=>{if(c.canvas.dataset)c.canvas.dataset.terrainKey=v};
  // window.__terrainGaps (checks only): frames where land had nothing drawn on it.
  const gap=()=>{window.__terrainGaps=(window.__terrainGaps||0)+1};
+ // The GPU picture first: the 2D one kept from loading (for the scene's opening time) has
+ // the same key and came back whenever the time returned to it.
+ if(paintReq&&profile?.packed&&glPaint&&drawGLTerrain(c,w,h,glPaint,glSun)){mark(key);return}
  if(t?.key===key){
   // Fading in: what was shown before stays fully drawn underneath (never two half-faded
   // pictures with the sky showing through).
@@ -263,7 +266,6 @@ function drawTerrainTexture(c,w,h,key,compat,make,paintReq=null){
  // acquisition status says the new terrain is coming). Otherwise (a new place far away,
  // or before any picture) the measured skyline filled with a flat colour: the land is
  // never left as sky.
- if(paintReq&&profile?.packed&&glPaint&&drawGLTerrain(c,w,h,glPaint,glSun)){mark(key);return}
  if(paintReq&&profile?.packed){
   const point=state.lat+'/'+state.lon,size=w+'x'+h;
   if(t&&standIn(t)){if(t.point===point&&Math.abs(angleDelta(t.view.az,view.az))>.01)panDir=Math.sign(angleDelta(view.az,t.view.az));drawMovedTexture(c,w,h,t,view);mark(t.point===point?'moved':'pending')}
