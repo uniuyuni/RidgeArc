@@ -24,12 +24,14 @@ precision highp float;
 precision highp sampler2D;
 uniform sampler2D uHeights;
 uniform float uViewAz,uPitchY,uScale,uW,uH,uEye,uStep,uAz0,uShadeOn,uSunAz,uSunAlt,uSnowOn;
-uniform int uBase,uCount,uIdx0,uIdxEnd,uCoarseN;
-out float vDist;out float vElev;out float vRow;out float vKind;out float vAz;out float vShade;out float vSnowAdj;
+uniform int uBase,uCount,uIdx0,uIdxEnd,uCoarseN;uniform float uDay;
+out float vRock;out float vDist;out float vElev;out float vRow;out float vKind;out float vAz;out float vShade;out float vSnowAdj;
 const float DEG=0.017453292519943295,R=6371000.0;
 float distAt(int c){float x=float(c);return c<400?2.0+2.0*x:c<440?805.0+5.0*(x-400.0):c<540?1010.0+10.0*(x-440.0):c<690?2025.0+40.0*(x-540.0):c<1035?8080.0+180.0*(x-690.0):c<1195?70500.0+500.0*(x-1035.0):150800.0+800.0*(x-1195.0);}
 float stepAt(int c){return c<400?2.0:c<440?5.0:c<540?10.0:c<690?40.0:c<1035?180.0:c<1195?500.0:800.0;}
 int rowOf(int idx){return uBase+((idx%uCount)+uCount)%uCount;}
+// Mapped water (or no height) within 72 m to one side, across the line of sight.
+bool waterBeside(int c,int idx,int st){for(int k=1;k<=6;k++){float h=texelFetch(uHeights,ivec2(c,rowOf(idx+k*st)),0).r;if(!(h>-9000.0))return true;}return false;}
 float hAt(int c,int row){float h=texelFetch(uHeights,ivec2(c,row),0).r;return h==h&&h>-9000.0?h:0.0;}
 void main(){
  int c=gl_VertexID>>1,side=gl_VertexID&1,idx=uIdx0+gl_InstanceID+side,row=rowOf(idx);
@@ -42,7 +44,9 @@ void main(){
  float x=uW*0.5+(az-uViewAz)*uScale,y=uH*0.5+(uPitchY-asinh(s)/DEG)*uScale;
  float z=clamp(log(max(d,1.0))/log(400000.0),0.0,1.0);
  gl_Position=vec4(x/uW*2.0-1.0,1.0-y/uH*2.0,z*2.0-1.0,1.0);
- vDist=d;vElev=h;vRow=float(row);vKind=water;vAz=az;vShade=0.0;vSnowAdj=0.0;
+ vDist=d;vElev=h;vRow=float(row);vKind=water;vAz=az;vShade=0.0;vSnowAdj=0.0;vRock=0.0;
+ // A small rock in the sea (water close by on both sides): rock-coloured by day, not green.
+ if(uDay>0.0&&water<0.5&&d<8000.0&&h<60.0){int st=max(1,int(12.0/(d*uStep*DEG)));if(waterBeside(c,idx,st)&&waterBeside(c,idx,-st))vRock=1.0;}
  if((uShadeOn>0.5||uSnowOn>0.5)&&water<0.5){
   // The face's slope east and north, from the heights around this point over a width
   // that grows with the distance (no noise of single samples or rays), so the light
@@ -67,12 +71,12 @@ void main(){
 const FS=`#version 300 es
 precision highp float;
 precision highp sampler2D;
-in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vShade;in float vSnowAdj;
+in float vRock;in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vShade;in float vSnowAdj;
 uniform sampler2D uU0,uU1,uU2;uniform vec3 uUHalf,uUN,uUHave,uUFade;uniform vec2 uUOff0,uUOff1,uUOff2;uniform float uCrisp,uSunAz,uUnits;
 
 uniform sampler2D uLut;uniform sampler2D uHaze;uniform sampler2D uShadow;uniform sampler2D uSky;
 uniform float uShadeK,uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uRows,uHorizonY,uSunAlt,uSunLit;
-uniform vec3 uDark,uGlow,uDeep,uLight;
+uniform float uDay;uniform vec3 uRock;uniform vec3 uDark,uGlow,uDeep,uLight;
 const float DEG_=0.017453292519943295;
 // The face under uv: of the four cells around it, the bilinear weights of cells with the
 // same face (same mean slope) added up; g1 the heaviest face, g2 the next, d half their
@@ -123,6 +127,7 @@ void main(){
   vec3 top=texture(uLut,vec2(D,1.0/6.0)).rgb*255.0,bot=texture(uLut,vec2(D,0.5)).rgb*255.0,snow=texture(uLut,vec2(D,5.0/6.0)).rgb*255.0;
   float k=clamp(1.0-(py-uYTop)/uSpan,0.0,1.0);
   c=mix(bot,top,k);
+  if(uDay>0.0)c=mix(c,uRock*mix(0.78,1.06,k),uDay*smoothstep(0.4,0.6,vRock));
   // the face (slope unit) under the point once the faces are in: the level covering it
   // (the finest), switched over a narrow band; g1 the face, g2 the next one, d > 0 inside
   vec2 g1=vec2(0.0),g2=vec2(0.0);float d=-1.0;
@@ -262,7 +267,7 @@ export function createGLTerrain(){
    if(p.sky){gl.bindTexture(gl.TEXTURE_2D,skyT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,p.sky)}
    [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky'],[heightsT,'uHeights'],[uT[0],'uU0'],[uT[1],'uU1'],[uT[2],'uU2']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
    const f=(n,v)=>gl.uniform1f(u(n),v),v3=(n,v)=>gl.uniform3f(u(n),v[0],v[1],v[2]);
-   f('uViewAz',p.view.az);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp?1:0);f('uSnowOn',Number.isFinite(pa.snowLine)?1:0);f('uUnits',units?1:0);
+   f('uViewAz',p.view.az);f('uDay',pa.day);v3('uRock',pa.style.rock);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp?1:0);f('uSnowOn',Number.isFinite(pa.snowLine)?1:0);f('uUnits',units?1:0);
    {const L=units??[null,null,null],off=(q,i)=>{const v=q?[(p.lon-q.lon)*111320*Math.cos(q.lat*DEG),(p.lat-q.lat)*111320]:[0,0];gl.uniform2f(u('uUOff'+i),v[0],v[1])};L.forEach(off);
     const fa=q=>q?Math.min(1,(performance.now()-q.at)/200):1;gl.uniform3f(u('uUFade'),fa(L[0]),fa(L[1]),fa(L[2]));
     gl.uniform3f(u('uUHave'),L[0]?1:0,L[1]?1:0,L[2]?1:0);gl.uniform3f(u('uUHalf'),L[0]?.half??5000,L[1]?.half??20000,L[2]?.half??80000);gl.uniform3f(u('uUN'),L[0]?.n??1024,L[1]?.n??1024,L[2]?.n??2048)}f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
