@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,moonsearch,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -214,6 +214,41 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
   assert.match(await page.locator('#detailGrid').textContent(),/月齢13\.\d/);
   await page.evaluate(()=>{const {state}=window.__fieldLandCheck();for(const k of ['月','月の軌跡'])state.layers.delete(k);window.dispatchEvent(new Event('resize'))});
   assert.equal((await look(5,2.5)).at,false,'nothing is drawn with the layer off');
+  assert.deepEqual(errs,[]);await page.close();
+ }
+ // Dates when the Moon comes to a place in the picture.
+ if(!live&&want('moonsearch')){
+  const page=await context.newPage(),errs=[];page.on('pageerror',e=>errs.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=takao');
+  await page.waitForFunction(()=>window.__fieldLandCheck?.().profile?.stage==='final',null,{timeout:120000*TS});
+  await page.locator('#date').fill('2027-05-19');await page.locator('#date').dispatchEvent('change');
+  const at=(time)=>page.evaluate(time=>{window.__fieldLandCheck().state.time=time;window.dispatchEvent(new Event('resize'))},time);
+  const hint=page.locator('#labTargetHint'),run=page.locator('#labRunSearch');
+  await at(12);await page.locator('[data-sheet=search]').click();
+  await page.locator('#labBodyMoon').click();
+  assert.equal(await page.locator('#labBodyMoon').getAttribute('aria-pressed'),'true');
+  assert.match(await hint.textContent(),/長押しして月を配置/,'no target while the Moon is down');assert.ok(await run.isDisabled());
+  // The Moon over Mt. Fuji on 2027-05-20 03:28, placed by a long press.
+  const spot=await page.evaluate(async()=>{
+   const {moonPosition}=await import('/moon.mjs'),{project}=await import('/field-engine.mjs'),{state}=window.__fieldLandCheck(),m=moonPosition('2027-05-20',208,state.lat,state.lon),c=document.querySelector('#ridge');
+   Object.assign(state,{fov:9,az:m.az,pitch:m.alt+1});window.dispatchEvent(new Event('resize'));return project(m.az,m.alt,state,c.clientWidth,c.clientHeight)});
+  const box=await page.locator('#ridge').boundingBox();
+  await page.mouse.move(box.x+spot[0],box.y+spot[1]);await page.mouse.down();await page.waitForTimeout(700);await page.mouse.up();
+  assert.match(await hint.textContent(),/^月：/);
+  await page.locator('#labSearchPeriod').selectOption('f31');await run.click();
+  await page.waitForFunction(()=>document.querySelector('#labRunSearch').title==='探索済み',null,{timeout:60000*TS});
+  await page.locator('#labCandidates').click();
+  const rows=await page.locator('#sheetBody .eventRow button').allTextContents(),row=rows.find(t=>t.startsWith('2027-05-20 03:2'));
+  assert.match(row??rows.join('/'),/月齢 13\.\d · 輝面 9\d%/);assert.match(await page.locator('#sheetBody').textContent(),/月の中心が指定角/);
+  await page.locator('#sheetBody .eventRow button',{hasText:'2027-05-20 03:2'}).click();
+  assert.equal(await page.locator('#date').inputValue(),'2027-05-20');
+  // Opened again: the Moon's candidates are still there, the sun has its own.
+  await page.locator('[data-sheet=search]').click();
+  assert.equal(await run.getAttribute('title'),'探索済み');
+  await page.locator('#labBodySun').click();assert.equal(await run.getAttribute('title'),'構図を探索');
+  // The shooting place is searched for the sun only.
+  await page.locator('#labBodyMoon').click();await page.locator('#searchLabKind').selectOption('location');
+  assert.ok(await page.locator('#labBodyMoon').isDisabled());assert.equal(await page.locator('#labBodySun').getAttribute('aria-pressed'),'true');
   assert.deepEqual(errs,[]);await page.close();
  }
  if(want('main')){ const page=await context.newPage(),errors=[];
@@ -549,7 +584,7 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
  await page.waitForFunction(()=>!document.querySelector('.labTimelineGhost'));
  assert.equal(await page.locator('#labSearchbar').isVisible(),true);
  assert.deepEqual(await page.locator('#stage').boundingBox(),before);
- assert.ok(await page.locator('#labBodyMoon').isDisabled());
+ assert.ok(await page.locator('#labBodyMoon').isEnabled());
  // Opening the search with the sun places an automatic target at the sun (861e89b),
  // so the run button is ready before the user picks one.
  assert.ok(await page.locator('#labRunSearch').isEnabled());

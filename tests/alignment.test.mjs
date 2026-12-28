@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {angularSeparation,searchDay,searchAlignment} from '../public/alignment-search.mjs';
 import {sunPosition} from '../public/core.mjs';
+import {moonPosition} from '../public/moon.mjs';
 
 test('angular separation uses spherical geometry including north wrap',()=>{
  assert.ok(Math.abs(angularSeparation({az:359,alt:0},{az:1,alt:0})-2)<1e-10);
@@ -32,4 +33,12 @@ test('bounded multiday search can be cancelled',async()=>{
  assert.ok(results.length===3);
  assert.equal(await searchAlignment(params,{isCurrent:()=>false}),null);
  await assert.rejects(()=>searchAlignment({...params,end:'2028-01-01'}));
+});
+test('the Moon search recovers a planted alignment, with its phase, and the sun search does not',async()=>{
+ const lat=35.62533,lon=139.24371,minute=208.4,m=moonPosition('2027-05-20',minute,lat,lon);
+ const params={start:'2027-05-10',end:'2027-06-05',lat,lon,az:m.az,alt:m.alt,tolerance:.27,body:'moon'};
+ const found=(await searchAlignment(params)).find(r=>r.date==='2027-05-20');
+ assert.ok(Math.abs(found.minute-minute)<1/60&&found.error<.005);
+ assert.ok(Math.abs(found.lit-m.lit)<1e-4);
+ assert.ok(!(await searchAlignment({...params,body:'sun'})).some(r=>r.date==='2027-05-20'));
 });
