@@ -31,17 +31,36 @@ export function slopeUnits(heights,n,c,{channelCells=1500,maxRun=160,minCells=40
   if(seg[e]<0){unit[i]=2*segs+e;continue}
   const r=rcv[e];let side=0;if(r>=0&&i!==e){const dx=(r%n)-(e%n),dy=((r/n)|0)-((e/n)|0),vx=(i%n)-(e%n),vy=((i/n)|0)-((e/n)|0);side=dx*vy-dy*vx>0?1:0}
   unit[i]=2*seg[e]+side}
+ splitMixed(unit,heights,n,c,2*segs+N,minCells);
  // the edges straightened: each cell takes the face most common around it (5 x 5, twice),
  // so the steps of the 8-direction flow paths do not show as zigzags
  for(let p=0;p<2;p++)modeFilter(unit,n,2);
  // mean slope per face (central differences on the smoothed heights)
  const sum=new Map();
  for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x,gx=(z[i+1]-z[i-1])/(2*c),gy=(z[i-n]-z[i+n])/(2*c);let s=sum.get(unit[i]);if(!s)sum.set(unit[i],s=[0,0,0]);s[0]+=gx;s[1]+=gy;s[2]++}
- // a small face takes the other side of its valley, or failing that keeps its own
- const pick=u=>{const s=sum.get(u);if(s&&s[2]>=minCells)return s;if(u<2*segs){const o=sum.get(u^1);if(o&&o[2]>=minCells)return o}return s};
  const out=new Float32Array(N*2),mean=new Map();
- for(let i=0;i<N;i++){let m=mean.get(unit[i]);if(!m){const s=pick(unit[i]);m=s&&s[2]?[s[0]/s[2],s[1]/s[2]]:[0,0];mean.set(unit[i],m)}out[2*i]=m[0];out[2*i+1]=m[1]}
+ for(let i=0;i<N;i++){let m=mean.get(unit[i]);if(!m){const s=sum.get(unit[i]);m=s&&s[2]?[s[0]/s[2],s[1]/s[2]]:[0,0];mean.set(unit[i],m)}out[2*i]=m[0];out[2*i+1]=m[1]}
  return out;
+}
+// Faces whose ground looks different ways, cut in two across the direction in which the slope
+// varies most, twice over. One mean slope for such a face painted sunlit ground dark (up to
+// 2% of the ground; half that after the cut). Slopes from more smoothing than the mean: no specks.
+function splitMixed(unit,heights,n,c,firstFree,minCells){
+ const N=n*n,z=smooth(heights,n,6),gx=new Float32Array(N),gy=new Float32Array(N),SPREAD=.2;let next=firstFree;
+ for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x;gx[i]=(z[i+1]-z[i-1])/(2*c);gy[i]=(z[i-n]-z[i+n])/(2*c)}
+ // faces numbered 0.. (typed arrays by number: a Map look-up per cell takes most of the time)
+ const num=new Int32Array(firstFree).fill(-1),label=[],face=new Int32Array(N);
+ for(let i=0;i<N;i++){const u=unit[i];if(num[u]<0){num[u]=label.length;label.push(u)}face[i]=num[u]}
+ for(let round=0;round<2;round++){
+  const F=label.length,sums=new Float64Array(6*F),cuts=new Array(F);
+  for(let i=0;i<N;i++){const a=gx[i],b=gy[i],q=6*face[i];sums[q]++;sums[q+1]+=a;sums[q+2]+=b;sums[q+3]+=a*a;sums[q+4]+=b*b;sums[q+5]+=a*b}
+  for(let u=0;u<F;u++){const [k,sa,sb,saa,sbb,sab]=sums.subarray(6*u,6*u+6);if(k<2*minCells)continue;
+   // the main axis of the slopes' spread, and the spread along it
+   const a=sa/k,b=sb/k,xx=saa/k-a*a,yy=sbb/k-b*b,xy=sab/k-a*b,t=.5*Math.atan2(2*xy,xx-yy);
+   if((xx+yy)/2+Math.hypot((xx-yy)/2,xy)>SPREAD**2){cuts[u]={a,b,ex:Math.cos(t),ey:Math.sin(t),id:label.length};label.push(next++)}}
+  for(let i=0;i<N;i++){const k=cuts[face[i]];if(k&&(gx[i]-k.a)*k.ex+(gy[i]-k.b)*k.ey>0)face[i]=k.id}
+ }
+ for(let i=0;i<N;i++)unit[i]=label[face[i]];
 }
 // Box blur of radius r, twice (close to a Gaussian).
 function smooth(a,n,r){

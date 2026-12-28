@@ -4,7 +4,10 @@
 // point is in a mountain's shadow; the edge (0) is the occluding ridge projected along
 // the sun's rays. Terrain toward the sun is looked up in the same grid (planar local
 // coordinates, fine within its 70 km).
-const DEG=Math.PI/180,R=6371000;
+const DEG=Math.PI/180,R=6371000/(1-.13); // the air bends the light over far ridges
+// Where the look toward the sun starts, metres: as near as the grid tells ridges apart
+// there (sideways between rays, along a ray between samples), 300 at most.
+const nearest=(distances,k,step)=>Math.min(300,Math.max(15,1.5*distances[k]*step*DEG,distances[Math.min(k+1,distances.length-1)]-distances[Math.max(0,k-1)]));
 // Height at a point given in metres east (x) and north (y) of the grid's observer:
 // bilinear between the two nearest directions and distances; NaN outside the grid.
 export function gridHeight({distances,heights}){
@@ -37,32 +40,8 @@ export function shadowMargins({distances,heights},sunAz,sunAlt,i0,count){
   for(let k=0;k<n;k++){
    const e=row[k];if(!Number.isFinite(e))continue;
    const px=ex*distances[k],py=ey*distances[k];let best=-Infinity;
-   // Terrain nearer than 300 m is the point's own slope and bumps, not a mountain.
-   for(let t=300;t<far;t*=1.06){
+   for(let t=nearest(distances,k,360/heights.length);t<far;t*=1.06){
     // Nothing further can rise above the sun once even the highest terrain would not.
-    if((top-e)/t-t/(2*R)<Math.max(tanSun,best))break;
-    const h=height(px+sx*t,py+sy*t);if(!Number.isFinite(h))continue;
-    const s=(h-e)/t-t/(2*R);if(s>best)best=s;
-    if(best>tanSun+.02)break;
-   }
-   out[c*n+k]=best===-Infinity?-5:Math.atan(best)/DEG-sunAlt;
-  }
- }
- return out;
-}
-
-// The same margins for receivers on other rays (the fine rays of the picture): rows[c]
-// heights on the base's distances along azimuth azs[c]; occluders from the base grid.
-export function shadowMarginsAt(base,rows,azs,sunAz,sunAlt){
- const {distances,heights}=base,n=distances.length,far=distances[n-1],out=new Float32Array(rows.length*n).fill(NaN);
- let top=-Infinity;for(const row of heights)for(const h of row)if(h>top)top=h;
- const sx=Math.sin(sunAz*DEG),sy=Math.cos(sunAz*DEG),tanSun=Math.tan(sunAlt*DEG),height=gridHeight({distances,heights});
- for(let c=0;c<rows.length;c++){
-  const row=rows[c],az=azs[c]*DEG,ex=Math.sin(az),ey=Math.cos(az);if(!row)continue;
-  for(let k=0;k<n;k++){
-   const e=row[k];if(!Number.isFinite(e))continue;
-   const px=ex*distances[k],py=ey*distances[k];let best=-Infinity;
-   for(let t=300;t<far;t*=1.06){
     if((top-e)/t-t/(2*R)<Math.max(tanSun,best))break;
     const h=height(px+sx*t,py+sy*t);if(!Number.isFinite(h))continue;
     const s=(h-e)/t-t/(2*R);if(s>best)best=s;
