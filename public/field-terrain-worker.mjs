@@ -430,7 +430,7 @@ async function handleHeightmap(d){
 // ones only the large ridges. Display only.
 // One level for a part worker: heights around the level's centre (snapped to the map by
 // the page, so faces stay put when the point moves a little), its faces as half floats.
-export const UNITS_MODEL='su4';
+export const UNITS_MODEL='su5';
 export async function unitsLevel(d){
  const L=HM_LEVELS[d.level],t0=now(),h=await heightLevel(d.lat,d.lon,L,()=>true),t1=now();if(!h)return null;
  const g=slopeUnits(h,L.n,2*L.half/L.n);

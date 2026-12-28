@@ -149,24 +149,23 @@ void main(){
   if(uSnowLine<1e8){vec3 sc=mix(min(c*1.1+vec3(3.0,5.0,9.0),vec3(255.0)),min(mix(max(snow*(0.82+0.18*k),c*1.15),uLight,0.25),vec3(255.0)),uSunLit);
    float t=vElev-(uSnowLine+vSnowAdj),te=max(fwidth(t),0.5),sn=smoothstep(-te,te,t);
    c=mix(c,sc,sn);}
-  // the face toward or away from the sun: gentle, weaker far away
-  if(uShadeK>0.0){float sh=vShade;
+  // Light and shade (uShadeK 0: off), gentle, weaker far away. The face toward or away from
+  // the sun; then the shadow cast on it: the terrain toward the sun rises above this point
+  // (margin > 0), its edge spread over the sun's disk (0.53 deg).
+  if(uShadeK>0.0){float sh=vShade,lit=sin(uSunAlt*DEG_);
    // crisp: the face's light; until its faces are in, no light and shade at all (the
    // smooth shading in its place would look like a flat sheet)
    // (a level just in fades in over 0.2 s)
    if(uCrisp>0.5)sh=covered?lf*mix(faceShade(g2),faceShade(g1),fk):0.0;
-   float f=uShadeK*sh*(1.0-(uCrisp>0.5?0.35:0.7)*D);c*=1.0+f;}
-  // Cast shadow: the terrain toward the sun rises above this point (margin > 0); the
-  // edge is the projected ridge, antialiased over one pixel.
-  // A shadow takes away only the light the face would get: next to none where the sun
-  // grazes it or is behind it. Full strength there would show every bump as a patch.
-  if(uShadowOn>0.0){
-   float lit=covered?mix(faceSun(g2),faceSun(g1),fk):sin(uSunAlt*DEG_);
-   float m=texture(uShadow,vec2((distIndex(vDist)+0.5)/1435.0,(vRow+0.5)/uRows)).r;
-   // the edge spread over the sun's disk (0.53 deg), no rounding blur
-   if(m==m&&m>-4.0){float sh=smoothstep(-0.27,0.27,m);
-    if(sh>0.0){float sd=uShadowOn*smoothstep(0.0,0.35,lit)*sh*(1.0-0.6*D*D),f=1.0-0.3*sd;c=(c*f)*(1.0-0.14*sd)+uDark*0.14*sd;}}
-  }
+   if(covered)lit=mix(faceSun(g2),faceSun(g1),fk);
+   // A shadow is as dark as a slope turned away from the sun, never darker: a ridge then
+   // looks the same as the shadow it casts. It takes away only the light the face would
+   // get: little where the sun grazes it (else every bump there shows as a patch).
+   if(uShadowOn>0.0){
+    float m=texture(uShadow,vec2((distIndex(vDist)+0.5)/1435.0,(vRow+0.5)/uRows)).r;
+    if(m==m&&m>-4.0)sh=mix(sh,min(sh,-0.6),uShadowOn*smoothstep(-0.27,0.27,m)*smoothstep(0.0,0.35,lit));
+   }
+   c*=1.0+uShadeK*sh*(1.0-(uCrisp>0.5?0.35:0.7)*D);}
   float vt=clamp(0.12*D*D*D,0.0,0.12)*max(0.25,uDusk);c+=(hz-c)*vt;
   if(uGs>0.0){float dx=(px-uSunX)/uDegree,dy=(py-uSunY)/uDegree,q=uGs*exp(-(dx*dx+2.2*dy*dy)/200.0)*D*D;if(q>0.004)c+=(uGlow-c)*q;}
  }
