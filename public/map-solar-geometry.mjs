@@ -6,14 +6,15 @@ export function projectSky(az,alt){
  const h=Math.cos(alt*DEG);
  return {x:h*Math.sin(az*DEG),y:-h*Math.cos(az*DEG)};
 }
-export function skyDomePoint(date,observer,minute){
- const s=sunPosition(date,minute,observer.lat,observer.lon);
+// position: sunPosition, or moonPosition for the Moon.
+export function skyDomePoint(date,observer,minute,position=sunPosition){
+ const s=position(date,minute,observer.lat,observer.lon);
  return {...s,minute,...projectSky(s.az,s.alt)};
 }
-export function skyDomePath(date,observer,selectedMinute){
- const at=minute=>skyDomePoint(date,observer,minute);
+export function skyDomePath(date,observer,selectedMinute,position=sunPosition,step=1){
+ const at=minute=>skyDomePoint(date,observer,minute,position);
  const segments=[],hours=[];let segment=[],previous=null;
- for(let m=0;m<=1440;m++){
+ for(let m=0;m<=1440;m+=step){
   const p=at(m);
   // Locate horizon crossings within the one-minute sampling interval.
   if(previous&&(p.alt>=0)!==(previous.alt>=0)){

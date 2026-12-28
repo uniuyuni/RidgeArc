@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -180,6 +180,41 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
   console.log('GPU picture after the 2D one stood in (16:11, 16:12, 16:11, 16:12):',seen.join(' '));
   assert.deepEqual(seen,[true,true,true,true],'the GPU picture is drawn at every time');
   await page.close();
+ }
+ // The Moon in FIELD: where it is drawn, what settings do, dragging, timeline, dome.
+ if(!live&&want('moon')){
+  const page=await context.newPage(),errs=[];page.on('pageerror',e=>errs.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=takao');
+  await page.waitForFunction(()=>window.__fieldLandCheck?.().profile?.stage==='final',null,{timeout:120000*TS});
+  await page.locator('#date').fill('2027-05-20');await page.locator('#date').dispatchEvent('change');
+  // Aim at the Moon, then read its centre pixel and how far its light disk reaches to the left.
+  const look=(fov,time)=>page.evaluate(async([fov,time])=>{
+   const {moonPosition}=await import('/moon.mjs'),{state}=window.__fieldLandCheck(),m=moonPosition('2027-05-20',time*60,state.lat,state.lon);
+   Object.assign(state,{time,fov,az:m.az,pitch:m.alt});window.dispatchEvent(new Event('resize'));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const c=document.querySelector('#ridge'),k=c.width/c.clientWidth,g=c.getContext('2d'),row=g.getImageData(0,Math.round(c.height/2),c.width,1).data,light=x=>row[x*4]>225&&row[x*4+1]>220;
+   let x=Math.round(c.width/2)+Math.round(k),n=0;const at=light(x);while(x-n>0&&light(x-n))n++;
+   return {at,left:n/k,radius:m.radius*c.clientWidth/fov/Math.cos(m.alt*Math.PI/180)};
+  },[fov,time]);
+  const near=await look(5,2.5);assert.ok(near.at,'the full Moon is light at its computed place');
+  assert.ok(Math.abs(near.left-near.radius)<3,'true size when zoomed in: '+JSON.stringify(near));
+  const wide=await look(180,2.5);assert.ok(wide.at&&wide.radius<2.6&&wide.left>=2.5,'at least 6 px across in a wide view: '+JSON.stringify(wide));
+  await page.locator('[data-sheet=settings]').first().click();
+  if(!await page.locator('#moonMinimum').count())await page.locator('#sheet [data-settings-tab=general]').click();
+  await page.locator('#moonMinimum').uncheck();
+  assert.ok((await look(180,2.5)).left<wide.left,'the setting turns the minimum size off');
+  await page.locator('#moonMinimum').check();await page.locator('#close').click();
+  await look(20,2.5);
+  // Dragging the Moon down its path moves the time forward; the sun stays out of it.
+  const box=await page.locator('#ridge').boundingBox(),cx=box.x+box.width/2,cy=box.y+box.height/2;
+  await page.mouse.move(cx,cy);await page.mouse.down();await page.mouse.move(cx+30,cy+30,{steps:4});await page.mouse.move(cx+60,cy+50,{steps:4});await page.mouse.up();
+  const time=await page.evaluate(()=>window.__fieldLandCheck().state.time);assert.ok(time>2.52&&time<4,'dragged to '+time);
+  assert.equal(await page.locator('.moon-track').count()>0&&await page.locator('.moon-current').count(),1);
+  assert.equal(await page.locator('.moon-bearing-ray').count(),0,'the azimuth line is off at first');
+  await page.waitForFunction(()=>[...document.querySelectorAll('#eventList button')].some(b=>b.textContent.startsWith('月 ')),null,{timeout:30000*TS});
+  assert.match(await page.locator('#detailGrid').textContent(),/月齢13\.\d/);
+  await page.evaluate(()=>{const {state}=window.__fieldLandCheck();for(const k of ['月','月の軌跡'])state.layers.delete(k);window.dispatchEvent(new Event('resize'))});
+  assert.equal((await look(5,2.5)).at,false,'nothing is drawn with the layer off');
+  assert.deepEqual(errs,[]);await page.close();
  }
  if(want('main')){ const page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -546,7 +581,7 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>el.parentElement.id),'stage');
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>getComputedStyle(el).position),'absolute');
  assert.equal(await page.locator('#stage #acquisitionOverlay .acquisitionTask').count(),3);
- assert.match(await page.locator('header .demo').innerText(),/0\.11/);
+ assert.match(await page.locator('header .demo').innerText(),/0\.12/);
  await page.waitForFunction(()=>document.querySelector('#fieldAcquisition').hidden||['partial','failed'].includes(document.querySelector('#fieldAcquisition').dataset.phase),null,{timeout:5000*TS});
  // Exercise a different actual result through the canvas (not just the list).
  const otherLabel=labels.find(l=>l.slice(0,10)!==label.slice(0,10));
