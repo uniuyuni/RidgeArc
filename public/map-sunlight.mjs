@@ -1,5 +1,4 @@
 // The map's sunlight layer: a canvas between the map tiles and the markers.
-import {softwareGL} from './gl-terrain.mjs';
 import {planLevels,levelTiles,sunOver,slopeSpan,perRadian,MIN_ZOOM,SUNLIGHT_FS} from './map-sunlight-core.mjs';
 
 const KEEP=320,MARGIN=.12; // tiles kept in memory; picture beyond the map's edge, for panning
@@ -34,7 +33,7 @@ export function createSunlightGL(canvas=document.createElement('canvas')){
 // readState: {enabled, date, minute}. onStatus: '' or what to tell the person.
 export function mountMapSunlight(map,L,readState,onStatus=()=>{}){
  const pane=map.createPane('sunlight');pane.style.zIndex=250;pane.style.pointerEvents='none';
- let renderer=null,cpu=false,canvas=null,worker=null,frame=0,settle=0,drawnKey='',place=null,jobId=0,busy=false,cpuPlace=null,lastDraw=0,coarse=false;
+ let softwareGL=null,renderer=null,cpu=false,canvas=null,worker=null,frame=0,settle=0,drawnKey='',place=null,jobId=0,busy=false,cpuPlace=null,lastDraw=0,coarse=false,ready=false;
  const tiles=new Map(),tops=new Map(),asked=new Set(),failed=new Map();
  function start(){
   canvas=L.DomUtil.create('canvas','map-sunlight leaflet-zoom-animated',pane);
@@ -58,6 +57,9 @@ export function mountMapSunlight(map,L,readState,onStatus=()=>{}){
   const c=map.getCenter().wrap(),view={lat:c.lat,lon:c.lng,zoom,w:Math.round(x*(1+2*MARGIN)),h:Math.round(y*(1+2*MARGIN))},sun=sunOver(view,date,minute);
   // The sun's centre 1 deg below the horizon, refraction aside: only the very highest peaks could still be lit.
   if(sun.geo<-1)return hide(minute<720?'日の出前':'日の入り後');
+  // Loaded when first needed: the page must not wait for the landscape's renderer.
+  if(!softwareGL){softwareGL=()=>'';import('./gl-terrain.mjs').then(m=>{softwareGL=m.softwareGL}).catch(()=>{}).then(()=>{ready=true;render()})}
+  if(!ready)return;
   if(!canvas)start();canvas.style.display='';
   const levels=planLevels(view,sun),wanted=new Set(levels.flatMap(levelTiles)),missing=[...wanted].filter(k=>!tiles.has(k));
   for(const k of wanted)if(tiles.has(k)){const v=tiles.get(k);tiles.delete(k);tiles.set(k,v)}
