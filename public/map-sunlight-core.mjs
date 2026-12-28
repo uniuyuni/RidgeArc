@@ -89,7 +89,7 @@ export function shadeCPU(scene,step=1){
 export const SUNLIGHT_FS=`#version 300 es
 precision highp float;precision highp int;precision highp usampler2D;
 uniform usampler2D uT0,uT1,uT2;uniform vec4 uL[3];uniform ivec2 uN[3];
-uniform vec2 uHalf,uSize;uniform float uLat,uTop,uSpan;uniform vec3 uAz,uAlt;uniform float uRadius;
+uniform vec2 uHalf,uSize;uniform float uLat,uTop,uSpan;uniform vec3 uAz,uAlt;uniform float uRadius,uNight;
 out vec4 o;
 const float DEG=0.017453292519943295,PI=3.141592653589793,R=${R}.0,RE=${REFF.toFixed(1)},NONE=-1e5;
 float m(uint v){return v==1u?0.0:float(v-2u)*0.1-600.0;}
@@ -102,6 +102,7 @@ float at(usampler2D s,vec4 l,ivec2 n,vec2 p){
 }
 float height(vec2 p){float h=at(uT0,uL[0],uN[0],p);if(h==NONE)h=at(uT1,uL[1],uN[1],p);if(h==NONE)h=at(uT2,uL[2],uN[2],p);return h;}
 void main(){
+ if(uNight>0.5){o=vec4(${VEIL.map(v=>v.toFixed(5)).join(',')},${VEIL_ALPHA});return;}
  vec2 p=(gl_FragCoord.xy/uSize*2.0-1.0)*uHalf;
  float e=height(p);if(e==NONE){o=vec4(0.0);return;}
  float lat=uLat+cos(uLat)*p.y-sin(uLat)*cos(uLat)*p.y*p.y*0.5,cl=cos(lat),tl=tan(lat);

@@ -263,7 +263,7 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
   await button.click();assert.equal(await button.getAttribute('aria-pressed'),'true');
   await page.waitForFunction(()=>document.querySelector('.map-sunlight')&&document.querySelector('#mapSunlightStatus').hidden,null,{timeout:60000*TS});
   assert.ok(await layer.isVisible());
-  await at(20);await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').textContent==='日の入り後');assert.ok(!await layer.isVisible(),'no shadow drawn at night');
+  await at(20);await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').textContent==='日の入り後');assert.ok(await layer.isVisible(),'as dark as shadow at night');
   await at(3);await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').textContent==='日の出前');
   await at(15);await button.click();await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').hidden&&document.querySelector('.map-sunlight').style.display==='none');
   // A made-up range of mountains: GPU and JS give the same picture.
