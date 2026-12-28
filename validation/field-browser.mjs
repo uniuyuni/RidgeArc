@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,moonsearch,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,moonsearch,sunlight,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -249,6 +249,43 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
   // The shooting place is searched for the sun only.
   await page.locator('#labBodyMoon').click();await page.locator('#searchLabKind').selectOption('location');
   assert.ok(await page.locator('#labBodyMoon').isDisabled());assert.equal(await page.locator('#labBodySun').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(errs,[]);await page.close();
+ }
+ // Sunlight and shadow on the map: the button, the picture on the GPU against the same sums in JS.
+ if(!live&&want('sunlight')){
+  const page=await context.newPage(),errs=[];page.on('pageerror',e=>errs.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=takao');
+  await page.waitForFunction(()=>window.__fieldLandCheck);
+  const layer=page.locator('.map-sunlight'),button=page.locator('#mapSunlight'),status=page.locator('#mapSunlightStatus');
+  assert.equal(await button.getAttribute('aria-pressed'),'false','off at first');assert.equal(await layer.count(),0);
+  const at=time=>page.evaluate(time=>{window.__fieldLandCheck().state.time=time;window.dispatchEvent(new Event('resize'))},time);
+  await page.locator('#date').fill('2026-12-22');await page.locator('#date').dispatchEvent('change');await at(15);
+  await button.click();assert.equal(await button.getAttribute('aria-pressed'),'true');
+  await page.waitForFunction(()=>document.querySelector('.map-sunlight')&&document.querySelector('#mapSunlightStatus').hidden,null,{timeout:60000*TS});
+  assert.ok(await layer.isVisible());
+  await at(20);await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').textContent==='日の入り後');assert.ok(await layer.isVisible(),'as dark as shadow at night');
+  await at(3);await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').textContent==='日の出前');
+  await at(15);await button.click();await page.waitForFunction(()=>document.querySelector('#mapSunlightStatus').hidden&&document.querySelector('.map-sunlight').style.display==='none');
+  // A made-up range of mountains: GPU and JS give the same picture.
+  const parity=await page.evaluate(async()=>{
+   const C=await import('/map-sunlight-core.mjs'),{createSunlightGL}=await import('/map-sunlight.mjs'),R=createSunlightGL(),{gl}=R,out=[];
+   for(const [date,minute,zoom] of [['2026-12-22',955,12],['2027-06-21',310,11.5],['2027-03-21',720,13]]){
+    const view={lat:35.6,lon:139.2,zoom,w:480,h:400},sun=C.sunOver(view,date,minute),levels=C.planLevels(view,sun),tiles=new Map();let top=0;
+    for(const l of levels)for(const key of C.levelTiles(l)){if(tiles.has(key))continue;const [z,x,y]=key.split('/').map(Number),t=new Uint16Array(65536),k=2**(14-z);
+     for(let j=0;j<256;j++)for(let i=0;i<256;i++){const a=((x*256+i+.5)*k)/130,b=((y*256+j+.5)*k)/170,h=900+500*Math.sin(a)*Math.cos(b)+200*Math.sin(a*3.1+b*2.3);t[j*256+i]=Math.round((h+600)*10)+2;if(h>top)top=h}
+     tiles.set(key,t)}
+    const scene={view,sun,levels,tiles,top},ms=[],px=new Uint8Array(1);
+    R.draw(scene,240,200);const g=new Uint8Array(240*200*4);gl.readPixels(0,0,240,200,gl.RGBA,gl.UNSIGNED_BYTE,g);
+    const c=C.shadeCPU(scene,2).data;let sum=0,far=0,dark=0;
+    for(let y=0;y<200;y++)for(let x=0;x<240;x++){const d=Math.abs(g[((199-y)*240+x)*4+3]-c[(y*240+x)*4+3]);sum+=d;if(d>12)far++;if(c[(y*240+x)*4+3]>150)dark++}
+    // Time of a picture the size of a wide map, finished on the GPU.
+    const big={...scene,view:{...view,w:1200,h:800}};big.levels=C.planLevels(big.view,sun);
+    for(let n=0;n<4;n++){const t=performance.now();R.draw(big,1200,800);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));ms.push(Math.round(performance.now()-t))}
+    out.push({date,minute,mean:sum/48000,far:far/48000,dark:dark/48000,error:gl.getError(),ms});
+   }
+   return out});
+  console.log('Map sunlight, GPU against JS:',JSON.stringify(parity));
+  assert.ok(parity.every(p=>p.error===0&&p.mean<1&&p.far<.01),'GPU and JS agree');assert.ok(parity[0].dark>.2&&parity[2].dark<parity[0].dark);
   assert.deepEqual(errs,[]);await page.close();
  }
  if(want('main')){ const page=await context.newPage(),errors=[];
@@ -616,7 +653,7 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>el.parentElement.id),'stage');
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>getComputedStyle(el).position),'absolute');
  assert.equal(await page.locator('#stage #acquisitionOverlay .acquisitionTask').count(),3);
- assert.match(await page.locator('header .demo').innerText(),/0\.12/);
+ assert.match(await page.locator('header .demo').innerText(),/0\.13/);
  await page.waitForFunction(()=>document.querySelector('#fieldAcquisition').hidden||['partial','failed'].includes(document.querySelector('#fieldAcquisition').dataset.phase),null,{timeout:5000*TS});
  // Exercise a different actual result through the canvas (not just the list).
  const otherLabel=labels.find(l=>l.slice(0,10)!==label.slice(0,10));

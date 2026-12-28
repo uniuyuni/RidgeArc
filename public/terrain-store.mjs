@@ -82,6 +82,8 @@ export function tileOutsideCoverage(key){
  const z=+m[1],x=+m[2],y=+m[3],n=2**z,lon=v=>v/n*360-180,lat=v=>Math.atan(Math.sinh(Math.PI*(1-2*v/n)))*180/Math.PI;
  return lon(x+1)<COVERAGE.west||lon(x)>COVERAGE.east||lat(y)<COVERAGE.south||lat(y+1)>COVERAGE.north;
 }
+// One tile's pixels, not kept in this worker's memory; null where GSI has none.
+export const loadTile=(key,onRetry=()=>{})=>fetchTileCached('https://cyberjapandata.gsi.go.jp/xyz/'+key+'.png',{consume:async r=>r.status===404?null:decodeTile(await r.blob()),onRetry});
 export function getTile(key,{onRetry=()=>{},onFailure=()=>{}}={}){
  if(tileOutsideCoverage(key))return Promise.resolve(null);
  let entry=tiles.get(key);
@@ -93,7 +95,7 @@ export function getTile(key,{onRetry=()=>{},onFailure=()=>{}}={}){
  }
  entry={task:null,retryAt:0,pending:true,failed:false,error:null,listeners:new Set([onRetry])};
  const task=(async()=>{
-  return fetchTileCached('https://cyberjapandata.gsi.go.jp/xyz/'+key+'.png',{consume:async r=>r.status===404?null:decodeTile(await r.blob()),onRetry:event=>{for(const cb of entry.listeners)cb({...event,key})}});
+  return loadTile(key,event=>{for(const cb of entry.listeners)cb({...event,key})});
  })();
  entry.task=task.then(data=>{if(data==null)entry.retryAt=Date.now()+300000;return data;}).catch(e=>{entry.failed=true;entry.error=e?.message||String(e);if(tiles.get(key)===entry)tiles.delete(key);return null;}).finally(()=>{entry.pending=false;entry.listeners.clear()});
  tiles.set(key,entry);
