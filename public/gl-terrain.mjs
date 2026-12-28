@@ -92,7 +92,9 @@ void faceAt(sampler2D t,float n,vec2 uv,out vec2 g1,out vec2 g2,out float d){
  int cc=-1;for(int k=0;k<9;k++)if(any(greaterThanEqual(abs(v[k]-v[b]),vec2(1e-4)))&&(cc<0||s[k]>s[cc]))cc=k;
  g1=v[b];g2=cc<0?v[b]:v[cc];d=cc<0?1.0:0.5*(s[b]-s[cc])/tw;
 }
-float faceShade(vec2 g){vec3 nn=normalize(vec3(-g,1.0)),sun=vec3(cos(uSunAlt*DEG_)*sin(uSunAz*DEG_),cos(uSunAlt*DEG_)*cos(uSunAz*DEG_),sin(uSunAlt*DEG_));return clamp(1.6*(dot(nn,sun)-sun.z),-0.6,0.6);}
+// How squarely the sun meets a face (cosine), and the light and shade made of it.
+float faceSun(vec2 g){return dot(normalize(vec3(-g,1.0)),vec3(cos(uSunAlt*DEG_)*sin(uSunAz*DEG_),cos(uSunAlt*DEG_)*cos(uSunAz*DEG_),sin(uSunAlt*DEG_)));}
+float faceShade(vec2 g){return clamp(1.6*(faceSun(g)-sin(uSunAlt*DEG_)),-0.6,0.6);}
 out vec4 o;
 const float DEG=0.017453292519943295;
 float distIndex(float d){
@@ -156,11 +158,14 @@ void main(){
    float f=uShadeK*sh*(1.0-(uCrisp>0.5?0.35:0.7)*D);c*=1.0+f;}
   // Cast shadow: the terrain toward the sun rises above this point (margin > 0); the
   // edge is the projected ridge, antialiased over one pixel.
+  // A shadow takes away only the light the face would get: next to none where the sun
+  // grazes it or is behind it. Full strength there would show every bump as a patch.
   if(uShadowOn>0.0){
+   float lit=covered?mix(faceSun(g2),faceSun(g1),fk):sin(uSunAlt*DEG_);
    float m=texture(uShadow,vec2((distIndex(vDist)+0.5)/1435.0,(vRow+0.5)/uRows)).r;
    // the edge spread over the sun's disk (0.53 deg), no rounding blur
    if(m==m&&m>-4.0){float sh=smoothstep(-0.27,0.27,m);
-    if(sh>0.0){float sd=uShadowOn*sh*(1.0-0.6*D*D),f=1.0-0.3*sd;c=(c*f)*(1.0-0.14*sd)+uDark*0.14*sd;}}
+    if(sh>0.0){float sd=uShadowOn*smoothstep(0.0,0.35,lit)*sh*(1.0-0.6*D*D),f=1.0-0.3*sd;c=(c*f)*(1.0-0.14*sd)+uDark*0.14*sd;}}
   }
   float vt=clamp(0.12*D*D*D,0.0,0.12)*max(0.25,uDusk);c+=(hz-c)*vt;
   if(uGs>0.0){float dx=(px-uSunX)/uDegree,dy=(py-uSunY)/uDegree,q=uGs*exp(-(dx*dx+2.2*dy*dy)/200.0)*D*D;if(q>0.004)c+=(uGlow-c)*q;}
