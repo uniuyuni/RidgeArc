@@ -7,7 +7,7 @@ import {createRayStore,indexedDbBackend,rayModel,baseKey,heightKey,packBase,unpa
 import {DEG,clamp,angleDelta,farReach,destination,tilePixel,decodeElevation,elevationStencil,interpolatedHeight,projectTerrainRay} from './core.mjs';
 import {isMappedWaterPixel,waterRanges,SEA_LEVEL_TOLERANCE} from './coast-surface.mjs';
 import {receiverHorizon,normalFromSamples,lightDay} from './light-engine.mjs';
-import {shadowMargins,shadowMarginsAt,shiftedGrid} from './terrain-shadow.mjs';
+import {shadowMargins,shiftedGrid} from './terrain-shadow.mjs';
 const step=.25,N=1440;
 const pointKey=({lat,lon})=>[lat,lon].join('/');
 // Local east/north offset in metres from a to b (fine for a few km).
@@ -480,13 +480,6 @@ async function unitsSave(key,u){
  unitsStats={entries:all.length-drop.length,bytes:all.reduce((s,e)=>s+e[2],0),last:r.length*4};
 }
 let unitsStats=null;
-// Cast-shadow margins for fine rays k0..k1 that are in (rows NaN where not).
-function handleFineShadow(d){
- if(!retainedBase||fineBaseKey!==pointKey(d)){postMessage({type:'fineShadow',sid:d.sid,missing:true});return}
- const azs=[],rows=[];for(let k=d.k0;k<=d.k1;k++){azs.push(k*FINE);rows.push(fineRows.get(fineMod(k)))}
- const t0=now(),margins=shadowMarginsAt(retainedBase,rows,azs,d.sunAz,d.sunAlt);
- postMessage({type:'fineShadow',sid:d.sid,k0:d.k0,count:rows.length,margins,sunAz:d.sunAz,sunAlt:d.sunAlt,ms:now()-t0},[margins.buffer]);
-}
 let pool=null;
 function partPool(){
  if(typeof Worker==='undefined')return null;
@@ -670,7 +663,6 @@ function handleShadow(d){
 export async function handleTerrainRequest(e,rayCount=N){
  if(e.data.mode==='shadow'){handleShadow(e.data);return}
  if(e.data.mode==='fine'){handleFine(e.data).catch(err=>postMessage({type:'fine',fid:e.data.fid,missing:true,error:String(err.stack||err)}));return}
- if(e.data.mode==='fineShadow'){handleFineShadow(e.data);return}
  if(e.data.mode==='gridBase'){handleGridBase(e.data);return}
  if(e.data.mode==='units'){handleUnits(e.data).catch(err=>postMessage({type:'units',uid:e.data.uid,missing:true,error:String(err)}));return}
  if(e.data.mode==='heightmap'){handleHeightmap(e.data).catch(err=>postMessage({type:'heightmap',hid:e.data.hid,missing:true,error:String(err)}));return}

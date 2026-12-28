@@ -18,3 +18,10 @@ test('cast shadow: ground behind a ridge, away from the sun, is in shadow out to
  const hi=shadowMargins({distances,heights},0,40,0,1);
  assert.ok(distances.every((d,k)=>d>9200&&d<10300||hi[k]<0));
 });
+test('a small ridge 100 m toward the sun shades the ground too, a gentle slope does not shade itself',()=>{
+ const distances=Float64Array.from({length:200},(_,k)=>5+k*5),rays=1440,grid=f=>({distances,heights:Array.from({length:rays},()=>Float64Array.from(distances,f))});
+ const at=(g,alt,d)=>shadowMargins(g,0,alt,0,1)[distances.indexOf(d)];
+ const ridge=grid(d=>Math.abs(d-500)<=5?40:0);
+ assert.ok(at(ridge,10,400)>0,'40 m high at 100 m: 21.8 deg');assert.ok(at(ridge,10,200)<0,'at 300 m: 7.6 deg');
+ assert.ok(at(grid(d=>d*.1),10,400)<0,'5.7 deg up toward the sun');
+});
