@@ -7,7 +7,7 @@ const MARGIN=.12,WAIT=200; // picture beyond the map's edge, for panning; ms of 
 // onPoint: true when the subject is too low for parts of it to mean anything.
 export function mountMapVisibility(map,L,readState,onStatus=()=>{},onPoint=()=>{}){
  const pane=map.createPane('visibility');pane.style.zIndex=260;pane.style.pointerEvents='none';
- let canvas=null,worker=null,place=null,wait=0,id=0,asked='',shown='',coming=null,retry=0;
+ let canvas=null,worker=null,place=null,wait=0,id=0,asked='',askedAt=null,shown='',coming=null,retry=0;
  function start(){
   canvas=L.DomUtil.create('canvas','map-visibility leaflet-zoom-animated',pane);canvas.style.display='none';
   worker=new Worker(new URL('./map-visibility-worker.mjs',import.meta.url),{type:'module'});
@@ -32,9 +32,10 @@ export function mountMapVisibility(map,L,readState,onStatus=()=>{},onPoint=()=>{
   if(!enabled||!x||!y){if(asked||shown)stop();return}
   const zoom=map.getZoom();if(zoom<MIN_ZOOM)return stop('地図を拡大すると見える場所を表示します');
   if(!canvas)start();
-  const c=map.getCenter().wrap(),view={lat:c.lat,lon:c.lng,zoom,w:Math.round(x*(1+2*MARGIN)),h:Math.round(y*(1+2*MARGIN))},who=subject.lat.toFixed(6)+','+subject.lon.toFixed(6),key=[view.lat,view.lon,zoom,view.w,view.h,who].join('/');
+  const c=map.getCenter().wrap(),view={lat:c.lat,lon:c.lng,zoom,w:Math.round(x*(1+2*MARGIN)),h:Math.round(y*(1+2*MARGIN))},who=subject.lat.toFixed(6)+','+subject.lon.toFixed(6),key=[zoom,view.w,view.h,who].join('/'),at0=map.project(c,zoom);
   if(shown){if(shown!==who)hide();else put()} // never the colours of another subject
-  if(key===asked)return;asked=key;id++;clearTimeout(wait);
+  // Leaflet rounds the centre by less than a pixel when the window is resized: the same picture.
+  if(key===asked&&at0.distanceTo(askedAt)<1)return;asked=key;askedAt=at0;id++;clearTimeout(wait);
   onStatus('見える場所を計算中');
   const at={view,subject:who,corner:map.containerPointToLatLng([-(view.w-x)/2,-(view.h-y)/2])},target={lat:subject.lat,lon:subject.lon};
   wait=setTimeout(()=>{coming=at;worker.postMessage({id,view,subject:target})},WAIT);
