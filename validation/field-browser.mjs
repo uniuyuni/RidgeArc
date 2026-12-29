@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 const TS=Math.max(1,+(process.env.VALIDATION_TIMEOUT_SCALE||1));
 // On a Mac, while working (owner 2026-12-26): VALIDATION_GL=metal draws with the Mac's GPU
-// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,moonsearch,sunlight,main,gpu runs only those
+// instead of SwiftShader (CPU), and VALIDATION_ONLY=mesh,lab,search,place,names,standin,moon,moonsearch,sunlight,visibility,main,gpu runs only those
 // parts. Defaults (and Actions) run everything on SwiftShader; what is checked is the same.
 const only=process.env.VALIDATION_ONLY?.split(',').map(s=>s.trim()),want=k=>!only||only.includes(k);
 const live=process.argv.includes('--live');
@@ -286,6 +286,24 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
    return out});
   console.log('Map sunlight, GPU against JS:',JSON.stringify(parity));
   assert.ok(parity.every(p=>p.error===0&&p.mean<1&&p.far<.01),'GPU and JS agree');assert.ok(parity[0].dark>.2&&parity[2].dark<parity[0].dark);
+  assert.deepEqual(errs,[]);await page.close();
+ }
+ // Where the subject can be seen from: the button, the key, and a picture on level ground.
+ if(!live&&want('visibility')){
+  const page=await context.newPage(),errs=[];page.on('pageerror',e=>errs.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi');
+  await page.waitForFunction(()=>window.__fieldLandCheck);
+  const layer=page.locator('.map-visibility'),button=page.locator('#mapVisibility'),key=page.locator('#mapVisibilityKey');
+  assert.equal(await button.getAttribute('aria-pressed'),'false','off at first');assert.equal(await layer.count(),0);assert.ok(await key.isHidden());
+  await button.click();assert.equal(await button.getAttribute('aria-pressed'),'true');assert.ok(await key.isVisible());
+  const ready=()=>page.waitForFunction(()=>document.querySelector('.map-visibility')?.style.display===''&&document.querySelector('#mapVisibilityStatus').hidden,null,{timeout:60000*TS});await ready();
+  // Level ground: everything near sees the subject, and it is a single point.
+  const share=()=>layer.evaluate(c=>{const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=3;i<d.length;i+=4)if(d[i])n++;return n/(d.length/4)});
+  assert.ok(await share()>.99);assert.ok(await key.evaluate(e=>e.classList.contains('point')));
+  // The time does not matter; another subject does.
+  await page.evaluate(()=>{window.__fieldLandCheck().state.time=15;window.dispatchEvent(new Event('resize'))});assert.ok(await page.locator('#mapVisibilityStatus').isHidden());
+  await page.evaluate(()=>{const s=window.__fieldLandCheck().state;s.subject={...s.subject,lat:s.subject.lat+.004,locked:true};window.dispatchEvent(new Event('resize'))});await ready();
+  await button.click();await page.waitForFunction(()=>document.querySelector('.map-visibility').style.display==='none');assert.ok(await key.isHidden());
   assert.deepEqual(errs,[]);await page.close();
  }
  if(want('main')){ const page=await context.newPage(),errors=[];
@@ -653,7 +671,7 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>el.parentElement.id),'stage');
  assert.equal(await page.locator('#acquisitionOverlay').evaluate(el=>getComputedStyle(el).position),'absolute');
  assert.equal(await page.locator('#stage #acquisitionOverlay .acquisitionTask').count(),3);
- assert.match(await page.locator('header .demo').innerText(),/0\.14/);
+ assert.match(await page.locator('header .demo').innerText(),/0\.15/);
  await page.waitForFunction(()=>document.querySelector('#fieldAcquisition').hidden||['partial','failed'].includes(document.querySelector('#fieldAcquisition').dataset.phase),null,{timeout:5000*TS});
  // Exercise a different actual result through the canvas (not just the list).
  const otherLabel=labels.find(l=>l.slice(0,10)!==label.slice(0,10));
