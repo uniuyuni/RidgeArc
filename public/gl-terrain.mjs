@@ -17,36 +17,47 @@ export const SHADOW_COLS=1435;      // distance samples of the terrain rays (to 
 export const FINE=.05,FINE_N=7200;  // fine ray spacing (deg) and count all round
 
 // One strip per pair of neighbouring rays (instance), two vertices per distance sample
-// (gl_VertexID). Rays: idx = uIdx0 + instance (+1 for the right one), table row
+// (gl_VertexID), after two at the feet. Rays: idx = uIdx0 + instance (+1 for the right one), table row
 // uBase + idx mod uCount, azimuth uAz0 + (idx - uIdx0) * uStep (unwrapped near the view).
 const VS=`#version 300 es
 precision highp float;
 precision highp sampler2D;
-uniform sampler2D uHeights;
+precision highp sampler2DArray;
+uniform sampler2DArray uHeights;uniform highp int uRowsPer;
 uniform float uViewAz,uPitchY,uScale,uW,uH,uEye,uStep,uAz0,uShadeOn,uSunAz,uSunAlt,uSnowOn;
 uniform int uBase,uCount,uIdx0,uIdxEnd,uCoarseN;uniform float uDay;
-out float vRock;out float vDist;out float vElev;out float vRow;out float vKind;out float vAz;out float vShade;out float vSnowAdj;
+out float vRock;out float vDist;out float vElev;flat out highp ivec2 vRows;out float vSide;out float vKind;out float vAz;out float vShade;out float vSnowAdj;
 const float DEG=0.017453292519943295,R=6371000.0;
 float distAt(int c){float x=float(c);return c<400?2.0+2.0*x:c<440?805.0+5.0*(x-400.0):c<540?1010.0+10.0*(x-440.0):c<690?2025.0+40.0*(x-540.0):c<1035?8080.0+180.0*(x-690.0):c<1195?70500.0+500.0*(x-1035.0):150800.0+800.0*(x-1195.0);}
 float stepAt(int c){return c<400?2.0:c<440?5.0:c<540?10.0:c<690?40.0:c<1035?180.0:c<1195?500.0:800.0;}
 int rowOf(int idx){return uBase+((idx%uCount)+uCount)%uCount;}
+// One height of the table (its rows run on over the layers of the texture).
+float cellAt(int c,int row){return texelFetch(uHeights,ivec3(c,row%uRowsPer,row/uRowsPer),0).r;}
+// Its height, share of water and rock share: plain land, plain water (-20000, NaN: no
+// height), or near the shore all three in one number (near-shore.mjs, encodeShore).
+vec3 cell(int c,int row){float v=cellAt(c,row);if(v>-9000.0)return vec3(v,0.0,-1.0);if(!(v<-25000.0))return vec3(0.0,1.0,-1.0);
+ float k=-v-30000.0,q=floor(k/20.0+0.5),r=floor(q/1024.0);return vec3(20.0*q-k,(q-1024.0*r)/1023.0,r/3.0);}
+// The table row of a ray drawn: the first and last ray of a run of fine rays are the
+// 0.25 deg rays there, so the run meets the 0.25 deg strips beside it on the same
+// vertices (no wall or crack at the seam).
+int drawnRow(int idx){return uBase>0&&(idx==uIdx0||idx==uIdxEnd)?((idx/5)%uCoarseN+uCoarseN)%uCoarseN:rowOf(idx);}
 // Mapped water (or no height) within 72 m to one side, across the line of sight.
-bool waterBeside(int c,int idx,int st){for(int k=1;k<=6;k++){float h=texelFetch(uHeights,ivec2(c,rowOf(idx+k*st)),0).r;if(!(h>-9000.0))return true;}return false;}
-float hAt(int c,int row){float h=texelFetch(uHeights,ivec2(c,row),0).r;return h==h&&h>-9000.0?h:0.0;}
+bool waterBeside(int c,int idx,int st){for(int k=1;k<=6;k++){if(cell(c,rowOf(idx+k*st)).y>0.5)return true;}return false;}
+float hAt(int c,int row){vec3 h=cell(c,row);return h.y>0.5?0.0:h.x;}
 void main(){
- int c=gl_VertexID>>1,side=gl_VertexID&1,idx=uIdx0+gl_InstanceID+side,row=rowOf(idx);
- // The first and last ray of a run of fine rays are the 0.25 deg rays there: the run meets
- // the 0.25 deg strips beside it on the same vertices (no wall or crack at the seam).
- if(uBase>0&&(idx==uIdx0||idx==uIdxEnd))row=((idx/5)%uCoarseN+uCoarseN)%uCoarseN;
- float d=distAt(c),h=texelFetch(uHeights,ivec2(c,row),0).r,az=uAz0+float(gl_InstanceID+side)*uStep;
- float water=h==h&&h>-9000.0?0.0:1.0;if(water>0.5)h=0.0;
+ // One more pair of vertices than samples: the ground of the first one (2 m) goes on to the
+ // observer's feet, so looking down shows no other fill.
+ int c=max((gl_VertexID>>1)-1,0),side=gl_VertexID&1,left=uIdx0+gl_InstanceID,idx=left+side,row=drawnRow(idx);
+ float d=gl_VertexID<2?0.1:distAt(c),az=uAz0+float(gl_InstanceID+side)*uStep;
+ vec3 here=cell(c,row);float water=here.y,h=water>0.5?0.0:here.x;
  float s=(h-uEye-d*d/(2.0*R))/d;
  float x=uW*0.5+(az-uViewAz)*uScale,y=uH*0.5+(uPitchY-asinh(s)/DEG)*uScale;
  float z=clamp(log(max(d,1.0))/log(400000.0),0.0,1.0);
  gl_Position=vec4(x/uW*2.0-1.0,1.0-y/uH*2.0,z*2.0-1.0,1.0);
- vDist=d;vElev=h;vRow=float(row);vKind=water;vAz=az;vShade=0.0;vSnowAdj=0.0;vRock=0.0;
- // A small rock in the sea (water close by on both sides): rock-coloured by day, not green.
- if(uDay>0.0&&water<0.5&&d<8000.0&&h<60.0){int st=max(1,int(12.0/(d*uStep*DEG)));if(waterBeside(c,idx,st)&&waterBeside(c,idx,-st))vRock=1.0;}
+ vDist=d;vElev=h;vRows=ivec2(drawnRow(left),drawnRow(left+1));vSide=float(side);vKind=water;vAz=az;vShade=0.0;vSnowAdj=0.0;vRock=0.0;
+ // A small rock in the sea (water close by on both sides; within 400 m near-shore.mjs tells): rock-coloured by day, not green.
+ if(here.z>=0.0)vRock=uDay>0.0?here.z:0.0;
+ else if(uDay>0.0&&water<0.5&&d>=400.0&&d<8000.0&&h<60.0){int st=max(1,int(12.0/(d*uStep*DEG)));if(waterBeside(c,idx,st)&&waterBeside(c,idx,-st))vRock=1.0;}
  if((uShadeOn>0.5||uSnowOn>0.5)&&water<0.5){
   // The face's slope east and north, from the heights around this point over a width
   // that grows with the distance (no noise of single samples or rays), so the light
@@ -71,11 +82,12 @@ void main(){
 const FS=`#version 300 es
 precision highp float;
 precision highp sampler2D;
-in float vRock;in float vDist;in float vElev;in float vRow;in float vKind;in float vAz;in float vShade;in float vSnowAdj;
+precision highp sampler2DArray;
+in float vRock;in float vDist;in float vElev;flat in highp ivec2 vRows;in float vSide;in float vKind;in float vAz;in float vShade;in float vSnowAdj;
 uniform sampler2D uU0,uU1,uU2;uniform vec3 uUHalf,uUN,uUHave,uUFade;uniform vec2 uUOff0,uUOff1,uUOff2;uniform float uCrisp,uSunAz,uUnits;
 
-uniform sampler2D uLut;uniform sampler2D uHaze;uniform sampler2D uShadow;uniform sampler2D uSky;
-uniform float uShadeK,uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uRows,uHorizonY,uSunAlt,uSunLit;
+uniform sampler2D uLut;uniform sampler2D uHaze;uniform sampler2DArray uShadow;uniform highp int uRowsPer;uniform sampler2D uSky;
+uniform float uShadeK,uDebug,uDLo,uDHi,uYTop,uSpan,uH,uW,uDusk,uSnowLine,uGs,uSunX,uSunY,uDegree,uShadowOn,uHorizonY,uSunAlt,uSunLit;
 uniform float uDay;uniform vec3 uRock;uniform vec3 uDark,uGlow,uDeep,uLight;
 const float DEG_=0.017453292519943295;
 // The face under uv: of the four cells around it, the bilinear weights of cells with the
@@ -106,6 +118,10 @@ float distIndex(float d){
  if(d<=150000.0)return 1034.0+(d-70000.0)/500.0;
  return 1194.0+(d-150000.0)/800.0;
 }
+// The shadow margin at this point: between the strip's own two rays (never between table
+// rows that only happen to be neighbours) and along the ray between distance samples.
+float marginRow(int row){return texture(uShadow,vec3((distIndex(vDist)+0.5)/1435.0,(float(row%uRowsPer)+0.5)/float(uRowsPer),float(row/uRowsPer))).r;}
+float margin(){return mix(marginRow(vRows.x),marginRow(vRows.y),vSide);}
 void main(){
  // depth colour: halfway (log) between the point's distance and its distance group's
  // (2*1.65^k .. 2*1.65^(k+1), as the 2D painter's layers)
@@ -162,14 +178,14 @@ void main(){
    // looks the same as the shadow it casts. It takes away only the light the face would
    // get: little where the sun grazes it (else every bump there shows as a patch).
    if(uShadowOn>0.0){
-    float m=texture(uShadow,vec2((distIndex(vDist)+0.5)/1435.0,(vRow+0.5)/uRows)).r;
+    float m=margin();
     if(m==m&&m>-4.0)sh=mix(sh,min(sh,-0.6),uShadowOn*smoothstep(-0.27,0.27,m)*smoothstep(0.0,0.35,lit));
    }
    c*=1.0+uShadeK*sh*(1.0-(uCrisp>0.5?0.35:0.7)*D);}
   float vt=clamp(0.12*D*D*D,0.0,0.12)*max(0.25,uDusk);c+=(hz-c)*vt;
   if(uGs>0.0){float dx=(px-uSunX)/uDegree,dy=(py-uSunY)/uDegree,q=uGs*exp(-(dx*dx+2.2*dy*dy)/200.0)*D*D;if(q>0.004)c+=(uGlow-c)*q;}
  }
- if(uDebug>0.5&&uDebug<2.5){float m=texture(uShadow,vec2((distIndex(vDist)+0.5)/1435.0,(vRow+0.5)/uRows)).r;c=m>0.0?vec3(255.0,60.0,60.0):vec3(60.0,60.0,255.0);c*=0.5+0.5*clamp(abs(m)/2.0,0.0,1.0);if(uDebug>1.5)c=vec3(fract(vRow/5.0)*255.0,fract(distIndex(vDist)/10.0)*255.0,0.0);}
+ if(uDebug>0.5&&uDebug<2.5){float m=margin();c=m>0.0?vec3(255.0,60.0,60.0):vec3(60.0,60.0,255.0);c*=0.5+0.5*clamp(abs(m)/2.0,0.0,1.0);if(uDebug>1.5)c=vec3(fract(mix(float(vRows.x),float(vRows.y),vSide)/5.0)*255.0,fract(distIndex(vDist)/10.0)*255.0,0.0);}
  o=vec4(c/255.0,1.0);
 }`;
 
@@ -179,22 +195,37 @@ void main(){
 // ±20 km at ~40 m, ±80 km at ~160 m, bilinear), with the earth's curvature, as the
 // 2D painter's margins (terrain-shadow.mjs) but on the DEM itself rather than the
 // 0.25 deg rays. Out: degrees the terrain rises above the sun (-5: nothing).
+export const KEEP=[1.5,6];
 const QVS=`#version 300 es
 in vec2 aQ;void main(){gl_Position=vec4(aQ,0.0,1.0);}`;
 const SFS=`#version 300 es
 precision highp float;
-uniform sampler2D uH0,uH1,uH2;uniform vec3 uHalf;uniform float uN,uSunAz,uSunAlt,uTop;
+uniform sampler2D uH0,uH1,uH2,uS0,uS1,uS2;uniform vec3 uHalf;uniform vec2 uKeep;uniform float uRow0,uN,uSunAz,uSunAlt,uTop;
 out vec4 o;
 const float DEG=0.017453292519943295,R=6371000.0/(1.0-0.13);
 // Bilinear by hand: full float heights cannot be filtered everywhere, and half floats
 // (1 m steps above 1024 m) would make false shadows from near ground.
-float lvl(sampler2D t,float hs,vec2 p){
- ivec2 n=textureSize(t,0);vec2 q=clamp(vec2(p.x+hs,hs-p.y)/(2.0*hs)*vec2(n)-0.5,vec2(0),vec2(n)-1.001),f=fract(q);ivec2 i=ivec2(q);
- return mix(mix(texelFetch(t,i,0).r,texelFetch(t,i+ivec2(1,0),0).r,f.x),mix(texelFetch(t,i+ivec2(0,1),0).r,texelFetch(t,i+ivec2(1,1),0).r,f.x),f.y);
+float lvl(sampler2D t,float hs,vec2 p,int l){
+ ivec2 n=textureSize(t,l);vec2 q=clamp(vec2(p.x+hs,hs-p.y)/(2.0*hs)*vec2(n)-0.5,vec2(0),vec2(n)-1.001),f=fract(q);ivec2 i=ivec2(q);
+ return mix(mix(texelFetch(t,i,l).r,texelFetch(t,i+ivec2(1,0),l).r,f.x),mix(texelFetch(t,i+ivec2(0,1),l).r,texelFetch(t,i+ivec2(1,1),l).r,f.x),f.y);
 }
-float hAt(vec2 p){float m=max(abs(p.x),abs(p.y));if(m<uHalf.x*0.995)return lvl(uH0,uHalf.x,p);if(m<uHalf.y*0.995)return lvl(uH1,uHalf.y,p);if(m<uHalf.z*0.995)return lvl(uH2,uHalf.z,p);return -1e4;}
+float hAt(vec2 p){float m=max(abs(p.x),abs(p.y));if(m<uHalf.x*0.995)return lvl(uH0,uHalf.x,p,0);if(m<uHalf.y*0.995)return lvl(uH1,uHalf.y,p,0);if(m<uHalf.z*0.995)return lvl(uH2,uHalf.z,p,0);return -1e4;}
+// The same with every 4 x 4 (l 0) or 8 x 8 cells (l 1) averaged: the mountains without
+// their small ridges.
+float hWide(vec2 p,int l){float m=max(abs(p.x),abs(p.y));if(m<uHalf.x*0.98)return lvl(uS0,uHalf.x,p,l);if(m<uHalf.y*0.98)return lvl(uS1,uHalf.y,p,l);if(m<uHalf.z*0.98)return lvl(uS2,uHalf.z,p,l);return -1e4;}
+// How far (deg) those mountains rise above the sun at p, plus the leeway k.
+float wideMargin(vec2 p,vec2 s,float cell,int l,float k){
+ float e=hWide(p,l),tanSun=tan(uSunAlt*DEG),far=tan((uSunAlt-k-0.3)*DEG),b=-1e9;
+ for(float t=cell*(l==0?4.0:8.0);t<160000.0;t*=1.06){
+  if((uTop-e)/t-t/(2.0*R)<max(far,b))break;
+  float h=hWide(p+s*t,l);if(h<-9000.0)break;
+  b=max(b,(h-e)/t-t/(2.0*R));
+  if(b>tanSun)break;
+ }
+ return b<-1e8?-5.0:atan(b)/DEG-uSunAlt+k;
+}
 void main(){
- float c=floor(gl_FragCoord.x),row=floor(gl_FragCoord.y);
+ float c=floor(gl_FragCoord.x),row=uRow0+floor(gl_FragCoord.y);
  float d=c<400.0?2.0+2.0*c:c<440.0?805.0+5.0*(c-400.0):c<540.0?1010.0+10.0*(c-440.0):c<690.0?2025.0+40.0*(c-540.0):c<1035.0?8080.0+180.0*(c-690.0):c<1195.0?70500.0+500.0*(c-1035.0):150800.0+800.0*(c-1195.0);
  float az=(row<uN?row*360.0/uN:(row-uN)*0.05)*DEG;
  vec2 p=vec2(sin(az),cos(az))*d,s=vec2(sin(uSunAz*DEG),cos(uSunAz*DEG));
@@ -208,7 +239,14 @@ void main(){
   best=max(best,(h-e)/t-t/(2.0*R));
   if(best>tanSun+0.02)break;
  }
- o=vec4(best<-1e8?-5.0:atan(best)/DEG-uSunAlt,0.0,0.0,1.0);
+ float margin=best<-1e8?-5.0:atan(best)/DEG-uSunAlt;
+ // A shadow stays only where the mountains without their small ridges cast one too, or
+ // nearly (within uKeep degrees, more where more is averaged, so a large shadow keeps its
+ // true edge): the scattered little shadows of small ridges on a lit slope go (owner,
+ // 2026-12-29).
+ if(margin>-0.3)margin=min(margin,wideMargin(p,s,cell,0,uKeep.x));
+ if(margin>-0.3)margin=min(margin,wideMargin(p,s,cell,1,uKeep.y));
+ o=vec4(margin,0.0,0.0,1.0);
 }`;
 
 // Software WebGL (SwiftShader, llvmpipe, a "major performance caveat"): the GPU picture
@@ -220,8 +258,14 @@ export function softwareGL(){
   g.getExtension('WEBGL_lose_context')?.loseContext();
   return /swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(r)?r:''}catch(e){return String(e)}
 }
-// The renderer on the page. null when WebGL2 is missing.
-export function createGLTerrain(){
+// The ray tables are 8,640 rows long, more than many GPUs take in one texture (8,192 on
+// integrated ones, 4,096 on some phones): they are cut into layers of `per` rows. The
+// pieces of rows a..b-1: [layer, first row in it, rows, offset from a].
+export const tableLayers=(rows,maxSize)=>{const layers=Math.ceil(rows/maxSize);return {per:Math.ceil(rows/layers),layers}};
+export function rowPieces(a,b,per){const out=[];for(let r=a;r<b;){const l=Math.floor(r/per),e=Math.min(b,(l+1)*per);out.push([l,r-l*per,e-r,r-a]);r=e}return out}
+// The renderer on the page. null when WebGL2 is missing. maxSize (checks): as if the GPU
+// took no larger textures.
+export function createGLTerrain({maxSize=Infinity,keep=KEEP}={}){
  const canvas=document.createElement('canvas');
  const gl=canvas.getContext('webgl2',{premultipliedAlpha:true,antialias:true,alpha:true,preserveDrawingBuffer:false});
  if(!gl)return null;
@@ -235,35 +279,39 @@ export function createGLTerrain(){
  const SU={},su=n=>SU[n]??=gl.getUniformLocation(sprog,n),qvao=gl.createVertexArray(),qbuf=gl.createBuffer(),fb=gl.createFramebuffer();
  gl.bindVertexArray(qvao);gl.bindBuffer(gl.ARRAY_BUFFER,qbuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
  {const l=gl.getAttribLocation(sprog,'aQ');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0)}
- const tex=filter=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t};
- const lutT=tex(gl.LINEAR),hazeT=tex(gl.LINEAR),shadowT=tex(gl.LINEAR),skyT=tex(gl.LINEAR),heightsT=tex(gl.NEAREST),uT=[tex(gl.LINEAR),tex(gl.LINEAR),tex(gl.LINEAR)],hT=[tex(gl.NEAREST),tex(gl.NEAREST),tex(gl.NEAREST)];let hm=null;
- let rows=1,units=null;
+ const A2=gl.TEXTURE_2D_ARRAY,most=Math.min(maxSize,gl.getParameter(gl.MAX_TEXTURE_SIZE));
+ const tex=(filter,T=gl.TEXTURE_2D)=>{const t=gl.createTexture();gl.bindTexture(T,t);gl.texParameteri(T,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(T,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(T,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(T,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t};
+ let per=1,layers=1;const setRows=n=>({per,layers}=tableLayers(n,most));
+ const lutT=tex(gl.LINEAR),hazeT=tex(gl.LINEAR),shadowT=tex(gl.LINEAR,A2),skyT=tex(gl.LINEAR),heightsT=tex(gl.NEAREST,A2),uT=[tex(gl.LINEAR),tex(gl.LINEAR),tex(gl.LINEAR)],hT=Array.from({length:6},()=>tex(gl.NEAREST));let hm=null;
+ let units=null;
  const lut=new Uint8Array(256*3*4),haze=new Uint8Array(3600*4);let lutKey='',hazeKey='';
  return {
   canvas,
+  // (checks) how the tables are cut, and any WebGL error since the last call
+  info:()=>({per,layers,error:gl.getError()}),
   // The height table: nRows rays of SHADOW_COLS heights (m; water -20000, NaN unknown).
-  resetHeights(nRows){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,null)},
+  resetHeights(nRows){setRows(nRows);gl.bindTexture(A2,heightsT);gl.texImage3D(A2,0,gl.R32F,SHADOW_COLS,per,layers,0,gl.RED,gl.FLOAT,null)},
   // Slope units (slope-units.mjs): per level a grid n x n of the face's mean slope.
   // One level of faces (n x n, the face's mean slope per cell), centred on (lat, lon).
   setUnitsLevel(m){const a=m.grads;units??=[null,null,null];units[m.level]={lat:m.lat,lon:m.lon,n:m.n,half:m.half,at:performance.now()};gl.bindTexture(gl.TEXTURE_2D,uT[m.level]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,m.n,m.n,0,gl.RG,a instanceof Float32Array?gl.FLOAT:gl.HALF_FLOAT,a instanceof Float32Array?a:new Uint16Array(a.buffer,a.byteOffset,a.length))},
   unitsLevels:()=>units,unitsFading:()=>!!units?.some(q=>q&&performance.now()-q.at<200),
-  setHeightRows(row0,heights){gl.bindTexture(gl.TEXTURE_2D,heightsT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,row0,SHADOW_COLS,heights.length/SHADOW_COLS,gl.RED,gl.FLOAT,heights)},
+  setHeightRows(row0,heights){gl.bindTexture(A2,heightsT);for(const [l,r,n,o] of rowPieces(row0,row0+heights.length/SHADOW_COLS,per))gl.texSubImage3D(A2,0,0,r,l,SHADOW_COLS,n,1,gl.RED,gl.FLOAT,heights.subarray(o*SHADOW_COLS,(o+n)*SHADOW_COLS))},
   // The shadow table: nRows rows (rays) of SHADOW_COLS margins (deg, NaN unknown).
-  resetShadow(nRows){rows=nRows;gl.bindTexture(gl.TEXTURE_2D,shadowT);gl.texImage2D(gl.TEXTURE_2D,0,gl.R16F,SHADOW_COLS,nRows,0,gl.RED,gl.FLOAT,new Float32Array(SHADOW_COLS*nRows).fill(-5))},
+  resetShadow(nRows){setRows(nRows);gl.bindTexture(A2,shadowT);gl.texImage3D(A2,0,gl.R16F,SHADOW_COLS,per,layers,0,gl.RED,gl.FLOAT,new Float32Array(SHADOW_COLS*per*layers).fill(-5))},
   // Unknown margins as no shadow (-5): a NaN would spread over its neighbours in the
   // filtered lookup and cut straight edges.
-  // The heights around the point (three levels, Float32Array n x n each, row 0 north).
-  setHeights(m){hm=m;m.levels.forEach((a,i)=>{gl.bindTexture(gl.TEXTURE_2D,hT[i]);gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,m.ns[i],m.ns[i],0,gl.RED,gl.FLOAT,a)})},
+  // The heights around the point (three levels, Float32Array n x n each, row 0 north;
+  // wide: the same averaged over 4 x 4 and 8 x 8 cells).
+  setHeights(m){hm=m;[...m.levels.map(a=>[a]),...m.wide].forEach((a,i)=>{gl.bindTexture(gl.TEXTURE_2D,hT[i]);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,a.length-1);if(a.length>1)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST_MIPMAP_NEAREST);a.forEach((q,l)=>{const n=Math.sqrt(q.length);gl.texImage2D(gl.TEXTURE_2D,l,gl.R32F,n,n,0,gl.RED,gl.FLOAT,q)})})},
   hasHeights:()=>!!hm,canShadow:()=>!!cbf,
   // Cast shadows for table rows r0..r1-1 for the sun (az, alt in degrees).
   shadowRows(r0,r1,sunAz,sunAlt,nCoarse){
    if(!hm||!cbf||r1<=r0)return;
-   gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,shadowT,0);
-   gl.viewport(0,0,SHADOW_COLS,rows);gl.enable(gl.SCISSOR_TEST);gl.scissor(0,r0,SHADOW_COLS,r1-r0);gl.disable(gl.DEPTH_TEST);
+   gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.viewport(0,0,SHADOW_COLS,per);gl.enable(gl.SCISSOR_TEST);gl.disable(gl.DEPTH_TEST);
    gl.useProgram(sprog);gl.bindVertexArray(qvao);
-   hT.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(su('uH'+i),i)});
-   gl.uniform3f(su('uHalf'),hm.halves[0],hm.halves[1],hm.halves[2]);gl.uniform1f(su('uN'),nCoarse);gl.uniform1f(su('uSunAz'),sunAz);gl.uniform1f(su('uSunAlt'),sunAlt);gl.uniform1f(su('uTop'),hm.top);
-   gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+   hT.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(su((i<3?'uH':'uS')+i%3),i)});
+   gl.uniform3f(su('uHalf'),hm.halves[0],hm.halves[1],hm.halves[2]);gl.uniform1f(su('uN'),nCoarse);gl.uniform1f(su('uSunAz'),sunAz);gl.uniform1f(su('uSunAlt'),sunAlt);gl.uniform1f(su('uTop'),hm.top);gl.uniform2f(su('uKeep'),keep[0],keep[1]);
+   for(const [l,r,n] of rowPieces(r0,r1,per)){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,shadowT,0,l);gl.uniform1f(su('uRow0'),l*per);gl.scissor(0,r,SHADOW_COLS,n);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
    gl.disable(gl.SCISSOR_TEST);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.bindVertexArray(vao);
   },
   draw(p){
@@ -276,12 +324,12 @@ export function createGLTerrain(){
    if(p.lutKey!==lutKey){lutKey=p.lutKey;for(let k=0;k<256;k++){const T=pa.tone(k/255);[T.top,T.bottom,T.snow].forEach((c,r)=>{const o=(r*256+k)*4;lut[o]=Math.min(255,c[0]);lut[o+1]=Math.min(255,c[1]);lut[o+2]=Math.min(255,c[2]);lut[o+3]=255})}gl.bindTexture(gl.TEXTURE_2D,lutT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,256,3,0,gl.RGBA,gl.UNSIGNED_BYTE,lut)}
    if(p.hazeKey!==hazeKey){hazeKey=p.hazeKey;for(let k=0;k<3600;k++){const c=pa.veilColor(k/10);haze[k*4]=c[0];haze[k*4+1]=c[1];haze[k*4+2]=c[2];haze[k*4+3]=255}gl.bindTexture(gl.TEXTURE_2D,hazeT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,3600,1,0,gl.RGBA,gl.UNSIGNED_BYTE,haze)}
    if(p.sky){gl.bindTexture(gl.TEXTURE_2D,skyT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,p.sky)}
-   [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky'],[heightsT,'uHeights'],[uT[0],'uU0'],[uT[1],'uU1'],[uT[2],'uU2']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
+   [[lutT,'uLut'],[hazeT,'uHaze'],[shadowT,'uShadow'],[skyT,'uSky'],[heightsT,'uHeights'],[uT[0],'uU0'],[uT[1],'uU1'],[uT[2],'uU2']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(t===shadowT||t===heightsT?A2:gl.TEXTURE_2D,t);gl.uniform1i(u(n),i)});
    const f=(n,v)=>gl.uniform1f(u(n),v),v3=(n,v)=>gl.uniform3f(u(n),v[0],v[1],v[2]);
    f('uViewAz',p.view.az);f('uDay',pa.day);v3('uRock',pa.style.rock);f('uEye',p.eye);f('uShadeOn',p.shade>0?1:0);f('uShadeK',p.shade||0);f('uCrisp',p.crisp?1:0);f('uSnowOn',Number.isFinite(pa.snowLine)?1:0);f('uUnits',units?1:0);
    {const L=units??[null,null,null],off=(q,i)=>{const v=q?[(p.lon-q.lon)*111320*Math.cos(q.lat*DEG),(p.lat-q.lat)*111320]:[0,0];gl.uniform2f(u('uUOff'+i),v[0],v[1])};L.forEach(off);
     const fa=q=>q?Math.min(1,(performance.now()-q.at)/200):1;gl.uniform3f(u('uUFade'),fa(L[0]),fa(L[1]),fa(L[2]));
-    gl.uniform3f(u('uUHave'),L[0]?1:0,L[1]?1:0,L[2]?1:0);gl.uniform3f(u('uUHalf'),L[0]?.half??5000,L[1]?.half??20000,L[2]?.half??80000);gl.uniform3f(u('uUN'),L[0]?.n??1024,L[1]?.n??1024,L[2]?.n??2048)}f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);f('uRows',rows);
+    gl.uniform3f(u('uUHave'),L[0]?1:0,L[1]?1:0,L[2]?1:0);gl.uniform3f(u('uUHalf'),L[0]?.half??5000,L[1]?.half??20000,L[2]?.half??80000);gl.uniform3f(u('uUN'),L[0]?.n??1024,L[1]?.n??1024,L[2]?.n??2048)}f('uSunAz',p.sunAz);f('uSunAlt',pa.sun.alt);f('uPitchY',Math.asinh(Math.tan(p.view.pitch*DEG))/DEG);f('uScale',scale);f('uW',W);f('uH',H);gl.uniform1i(u('uRowsPer'),per);
    f('uDLo',p.dLo);f('uDHi',p.dHi);f('uYTop',p.yTop*p.dpr);f('uSpan',Math.max(1,H-p.yTop*p.dpr));
    f('uDusk',p.dusk);f('uDebug',p.debug||0);f('uSnowLine',Number.isFinite(pa.snowLine)?pa.snowLine:1e9);f('uGs',pa.glowStrength);
    f('uSunX',p.sunX*p.dpr);f('uSunY',p.sunY*p.dpr);f('uDegree',scale);f('uShadowOn',p.shadow);f('uHorizonY',p.horizonY*p.dpr);
@@ -289,7 +337,7 @@ export function createGLTerrain(){
    v3('uDark',pa.style.cool);v3('uGlow',pa.light.map(v=>Math.max(v,1)));v3('uDeep',[38,58,78]);v3('uLight',pa.light);
    // p.runs: [base row, row count, first ray index, rays, first azimuth, step]
    const iu=(n,v)=>gl.uniform1i(u(n),v);
-   for(const [base,cnt,idx0,n,az0,step] of p.runs){iu('uBase',base);iu('uCount',cnt);iu('uIdx0',idx0);iu('uIdxEnd',idx0+n);iu('uCoarseN',p.coarseN||1440);f('uAz0',az0);f('uStep',step);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*SHADOW_COLS,n)}
+   for(const [base,cnt,idx0,n,az0,step] of p.runs){iu('uBase',base);iu('uCount',cnt);iu('uIdx0',idx0);iu('uIdxEnd',idx0+n);iu('uCoarseN',p.coarseN||1440);f('uAz0',az0);f('uStep',step);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*(SHADOW_COLS+1),n)}
    return canvas;
   },
   lost:()=>gl.isContextLost()

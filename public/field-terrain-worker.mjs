@@ -1,5 +1,6 @@
 import {getTile,tileStats} from './terrain-store.mjs';
 import {packSurfaces,packedBuffers,concatPacked} from './profile-flat.mjs';
+import {nearShore,applyShore,NEAR_HALF} from './near-shore.mjs';
 import {slopeUnits} from './slope-units.mjs';
 import {faceSlopes,SMOOTH_M} from './surface-normals.mjs';
 import {refineRidges,planRidgeRays,mergeRaySamples,selectRidgeWindows,findSkylinePeaks,peakZoom,RIDGE_POLICY,PEAK_POLICY} from './adaptive-terrain.mjs';
@@ -376,22 +377,38 @@ async function handleFine(d){
   rows[k+O]=fixed}
  // The rows as they are (heights in metres along each ray, water marked), for the GPU's
  // grid (gl-terrain.mjs): rays k0-M..k1+M, so the slopes at the run's ends have neighbours.
- const count=k1-k0+1+2*M,heights=new Float32Array(count*n);
- for(let r=0;r<count;r++){const k=k0-M+r,row=rows[k+O];if(row)heights.set(row,r*n);else heights.fill(NaN,r*n,(r+1)*n);markWater(base,heights,r*n,k*FINE)}
+ const near=await shoreNear(base),count=k1-k0+1+2*M,heights=new Float32Array(count*n);
+ for(let r=0;r<count;r++){const k=k0-M+r,row=rows[k+O];if(row)heights.set(row,r*n);else heights.fill(NaN,r*n,(r+1)*n);markWater(base,heights,r*n,k*FINE,near)}
  postMessage({type:'fine',fid:d.fid,key:base.key,k0:k0-M,count,heights,ms:{heights:tHeights-t0,computed:need.length,filled:fineFilled}},[heights.buffer]);
 }
 // Water on a ray (the nearest 0.25 deg ray's mapped water): heights -20000, so the GPU
 // draws it as water at sea level. No DEM value (NaN) is water too, there.
 const WATER=-20000;let fineFilled=0;
-function markWater(base,out,o,az){
- const N0=base.heights.length,i=Math.round(az/(360/N0))%N0,ranges=base.water?.[(i+N0)%N0];if(!ranges?.length)return;
- const dist=base.distances;for(let x=0;x<dist.length;x++){const d=dist[x];for(const [a,b] of ranges)if(d>=a&&d<=b){out[o+x]=WATER;break}}
+function markWater(base,out,o,az,near=null){
+ const N0=base.heights.length,i=Math.round(az/(360/N0))%N0,ranges=base.water?.[(i+N0)%N0],dist=base.distances;
+ if(near)applyShore(near,out,o,dist,az);
+ if(!ranges?.length)return;
+ for(let x=0;x<dist.length;x++){const d=dist[x];if(out[o+x]<-25000)continue;for(const [a,b] of ranges)if(d>=a&&d<=b){out[o+x]=WATER;break}}
+}
+// The water's edge around the point (near-shore.mjs), made once per point, only on a low
+// shore: some ray meets water or has no height within its reach. null: the rays' own water
+// is drawn (also when a tile fails: tried again with the next request).
+let nearKey='',nearField=null;
+function shoreNear(base){
+ if(nearKey===base.key)return nearField;
+ nearKey=base.key;nearField=null;
+ if(!(base.ground>=-5&&base.ground<=60))return null;
+ const D=base.distances;let m=0;while(m<D.length&&D[m]<NEAR_HALF)m++;
+ const wet=base.water?.some(q=>q.some(([a])=>a<NEAR_HALF))||base.heights.some(h=>{for(let x=0;x<m;x++)if(!Number.isFinite(h[x]))return true;return false});
+ if(!wet)return null;
+ const key=base.key,failed=()=>{if(nearKey===key)nearKey='';return null};let bad=false;
+ return nearField=nearShore(base.target,k=>getTile(k,{onFailure:()=>{bad=true},onRetry:()=>{}})).then(f=>bad?failed():f.any?f:null,failed);
 }
 // The 0.25 deg rays all round, as the fine rows above.
-function handleGridBase(d){
+async function handleGridBase(d){
  const base=retainedBase;if(!base||base.key!==pointKey(d)){postMessage({type:'gridBase',gid:d.gid,missing:true});return}
- const N0=base.heights.length,n=base.distances.length,heights=new Float32Array(N0*n);
- for(let i=0;i<N0;i++){heights.set(base.heights[i],i*n);markWater(base,heights,i*n,i*360/N0)}
+ const near=await shoreNear(base),N0=base.heights.length,n=base.distances.length,heights=new Float32Array(N0*n);
+ for(let i=0;i<N0;i++){heights.set(base.heights[i],i*n);markWater(base,heights,i*n,i*360/N0,near)}
  postMessage({type:'gridBase',gid:d.gid,key:base.key,rays:N0,cols:n,heights},[heights.buffer]);
 }
 // ---- Heights around the point for the GPU's cast shadows (gl-terrain.mjs) ----
@@ -419,11 +436,14 @@ async function heightLevel(lat,lon,{half,z,n},isCurrent){
    out[j*n+i]=h(ix,iy)*(1-u)*(1-v)+h(ix+1,iy)*u*(1-v)+h(ix,iy+1)*(1-u)*v+h(ix+1,iy+1)*u*v}}
  return out;
 }
+// Every k x k cells averaged.
+export function widen(a,n,k){const m=n/k,out=new Float32Array(m*m);for(let y=0;y<n;y++)for(let x=0;x<n;x++)out[Math.floor(y/k)*m+Math.floor(x/k)]+=a[y*n+x]/(k*k);return out}
 async function handleHeightmap(d){
  const id=generation,isCurrent=()=>id===generation,t0=now(),levels=[];
  for(const L of HM_LEVELS){const a=await heightLevel(d.lat,d.lon,L,isCurrent);if(!a){postMessage({type:'heightmap',hid:d.hid,missing:true});return}levels.push(a)}
+ const wide=levels.map((a,i)=>{const n=HM_LEVELS[i].n,w=widen(a,n,4);return [w,widen(w,n/4,2)]});
  let top=-Infinity;for(const a of levels)for(let i=0;i<a.length;i++)if(a[i]>top)top=a[i];
- postMessage({type:'heightmap',hid:d.hid,lat:d.lat,lon:d.lon,ns:HM_LEVELS.map(L=>L.n),levels,halves:HM_LEVELS.map(L=>L.half),top,ms:now()-t0},levels.map(a=>a.buffer));
+ postMessage({type:'heightmap',hid:d.hid,lat:d.lat,lon:d.lon,ns:HM_LEVELS.map(L=>L.n),levels,halves:HM_LEVELS.map(L=>L.half),top,wide,ms:now()-t0},[...levels,...wide.flat()].map(a=>a.buffer));
 }
 // Slope units (slope-units.mjs) on the same three levels, for the crisp light and shade:
 // each level's faces scale with its cells, so near faces follow small ridges and far
@@ -663,7 +683,7 @@ function handleShadow(d){
 export async function handleTerrainRequest(e,rayCount=N){
  if(e.data.mode==='shadow'){handleShadow(e.data);return}
  if(e.data.mode==='fine'){handleFine(e.data).catch(err=>postMessage({type:'fine',fid:e.data.fid,missing:true,error:String(err.stack||err)}));return}
- if(e.data.mode==='gridBase'){handleGridBase(e.data);return}
+ if(e.data.mode==='gridBase'){handleGridBase(e.data).catch(err=>postMessage({type:'gridBase',gid:e.data.gid,missing:true,error:String(err)}));return}
  if(e.data.mode==='units'){handleUnits(e.data).catch(err=>postMessage({type:'units',uid:e.data.uid,missing:true,error:String(err)}));return}
  if(e.data.mode==='heightmap'){handleHeightmap(e.data).catch(err=>postMessage({type:'heightmap',hid:e.data.hid,missing:true,error:String(err)}));return}
  const {id,lat,lon,height,mode,force,cancel}=e.data;
