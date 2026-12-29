@@ -896,6 +896,17 @@ export function createGLTerrain(){const canvas=document.createElement('canvas');
    console.log('GPU picture turned back and forth:',JSON.stringify({stops,empty,fine:fineN}));
    assert.ok(fineN>3&&empty===0&&stops.every(v=>v<=3),'no fine ray without heights and no sky below the skyline while turning: '+JSON.stringify({stops,empty,fine:fineN}));
    await p3.close();}
+  // The ray tables fit GPUs that take textures of 8,192 (SwiftShader here) and 4,096 only
+  // (?glmax): no WebGL error (a table too long was refused, and every mountain drawn flat),
+  // and the same picture whichever way they are cut.
+  {const shots=[];for(const max of [8192,4096]){const p4=await context.newPage(),warned=[];p4.on('console',m=>{if(/INVALID_VALUE|GL_INVALID/.test(m.text()))warned.push(m.text())});
+    await p4.goto('http://127.0.0.1:'+server.address().port+'/field/?scene=amaharashi&gl=1&glnear&glmax='+max);
+    await p4.waitForFunction(()=>{const g=window.__glStats;return g?.fine?.length>0&&g.units?.length>=3&&g.heightmap&&!g.fallback},null,{timeout:180000*TS});
+    // still: no more fine rays on the way
+    for(let n=-1;;){const k=await p4.evaluate(()=>window.__glStats.fine.length);if(k===n)break;n=k;await p4.waitForTimeout(3000*TS)}
+    const g=await p4.evaluate(()=>window.__fieldLandCheck().gl);assert.ok(g.per<=max&&g.per*g.layers>=8640&&g.error===0&&!warned.length,'ray tables within '+max+': '+JSON.stringify([g,warned.slice(0,3)]));
+    shots.push(await p4.locator('#ridge').evaluate(c=>Array.from(c.getContext('2d').getImageData(0,0,c.width,c.height).data)));await p4.close()}
+   const off=shots[0].filter((v,i)=>Math.abs(v-shots[1][i])>2).length;console.log('GPU picture with smaller textures, differing values:',off);assert.ok(shots[0].length===shots[1].length&&off<50,'the same picture with smaller textures: '+off);}
  }
 
  console.log(only?'Parts '+only.join(',')+' passed':live?'LIVE GSI smoke passed; not an accuracy reference':'Chromium synthetic DEM integration passed');
